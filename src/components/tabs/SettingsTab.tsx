@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { useStore } from "@/lib/store";
 import * as api from "@/lib/api";
-import { formatHotkey, DEFAULT_HOTKEY, DOUBLE_TAP_OPTIONS, IS_MAC } from "@/lib/utils";
+import { formatHotkey, hotkeyRejection, DEFAULT_HOTKEY, DOUBLE_TAP_OPTIONS, IS_MAC, IS_LINUX, languageChoices } from "@/lib/utils";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -56,12 +57,16 @@ function comboFromEvent(e: KeyboardEvent): string | null {
     name = KEY_NAMES[key] ?? null;
   }
   if (!name) return null;
-  if (mods.length === 0 && !/^f(1[3-9]|2[0-4])$/.test(name)) return null;
   return [...mods, name].join("+");
 }
 
+// All releases, not /latest: the newest release is not always one that ships
+// CUDA builds. Allowed for the opener in src-tauri/capabilities/default.json.
+const RELEASES_PAGE = "https://github.com/Muhammad-Waleed381/OpenDictate/releases";
+
 // The CUDA build is the only one that can use a GPU, and it exists for
-// Linux and Windows, so CoreML is not offered.
+// Linux (Windows once sherpa-onnx publishes a Windows CUDA archive again),
+// so CoreML is not offered.
 const GPU_MODES = [
   { value: "off", label: "Off (CPU)" },
   { value: "auto", label: "Auto" },
@@ -96,6 +101,11 @@ function HotkeyCapture() {
     const combo = comboFromEvent(e);
     if (!combo) {
       setError("Unsupported key. Try letters, digits, F1-F24, or arrows with a modifier");
+      return;
+    }
+    const rejection = hotkeyRejection(combo);
+    if (rejection) {
+      setError(rejection);
       return;
     }
     setError(null);
@@ -179,7 +189,7 @@ function HotkeyCapture() {
             : "Click Capture, then press your combination."}
       </p>
       {error && (
-        <div className="rounded-md bg-destructive/10 px-3 py-2 text-[13px] text-destructive ">
+        <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-[13px] text-destructive ">
           {error}
         </div>
       )}
@@ -208,6 +218,16 @@ const LANGUAGE_NAMES: Record<string, string> = {
   vi: "Vietnamese",
 };
 
+/** English name of a language code, for codes outside LANGUAGE_NAMES. */
+function languageName(code: string): string {
+  if (LANGUAGE_NAMES[code]) return LANGUAGE_NAMES[code];
+  try {
+    return new Intl.DisplayNames(["en"], { type: "language" }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
 const DOCK_POSITIONS: Record<string, string> = {
   bottom_right: "Bottom right",
   bottom_center: "Bottom center",
@@ -234,6 +254,14 @@ export function SettingsTab() {
   const settings = useStore((s) => s.settings);
   const dockVisibility: api.DockVisibility = settings?.dock_visibility ?? "always";
   const gpuBuild = useStore((s) => s.models?.gpu_build ?? false);
+  const catalog = useStore((s) => s.catalog);
+  const activeModel = catalog.find(
+    (m) => m.id === (settings?.stt_model || "parakeet-tdt-ctc-110m-int8"),
+  );
+  const languages = languageChoices(activeModel, Object.keys(LANGUAGE_NAMES));
+  const languageOptions = [...languages.codes].sort((a, b) =>
+    languageName(a).localeCompare(languageName(b)),
+  );
   const [savingInputTarget, setSavingInputTarget] = useState(false);
   const themePref = useTheme((s) => s.pref);
   const setThemePref = useTheme((s) => s.setPref);
@@ -377,16 +405,22 @@ export function SettingsTab() {
     }
   };
 
-  const handleTimeoutChange = async (sec: number) => {
+  const timeoutTimer = useRef<number | null>(null);
+
+  // A drag fires on every step: show each value at once, save the last one.
+  const handleTimeoutChange = (sec: number) => {
     const current = useStore.getState().settings;
     if (!current) return;
     useStore.getState().patchSettings({ handsfree_silence_timeout_sec: sec });
-    try {
-      await api.setSettings({ handsfree_silence_timeout_sec: sec });
-    } catch (e) {
-      toast.error(`Could not save timeout: ${String(e)}`);
-      await syncSavedSettings();
-    }
+    if (timeoutTimer.current) window.clearTimeout(timeoutTimer.current);
+    timeoutTimer.current = window.setTimeout(async () => {
+      try {
+        await api.setSettings({ handsfree_silence_timeout_sec: sec });
+      } catch (e) {
+        toast.error(`Could not save timeout: ${String(e)}`);
+        await syncSavedSettings();
+      }
+    }, 150);
   };
 
   const handlePolishProviderChange = async (provider: string | null) => {
@@ -1018,23 +1052,27 @@ export function SettingsTab() {
           <Select
             value={settings?.language ?? "auto"}
             onValueChange={handleLanguageChange}
+            disabled={!languages.enabled}
           >
             <SelectTrigger className="w-full" id="language">
               <SelectValue>
                 {settings?.language === "auto" || settings?.language == null
                   ? "Auto (system default)"
-                  : (LANGUAGE_NAMES[settings.language] ?? settings.language)}
+                  : languageName(settings.language)}
               </SelectValue>
             </SelectTrigger>
             <SelectContent className="w-full">
               <SelectItem value="auto">Auto (system default)</SelectItem>
-              {Object.entries(LANGUAGE_NAMES).map(([code, name]) => (
+              {languageOptions.map((code) => (
                 <SelectItem key={code} value={code}>
-                  {name}
+                  {languageName(code)}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
+          {languages.hint && (
+            <p className="text-xs text-muted-foreground">{languages.hint}</p>
+          )}
         </div>
 
         <div className="sm:col-span-2">
@@ -1099,20 +1137,22 @@ export function SettingsTab() {
           </Select>
         </div>
       ) : (
-        !IS_MAC && (
+        // CUDA builds are Linux-only for now: sherpa-onnx 2.0.3 publishes no
+        // Windows CUDA archive.
+        IS_LINUX && (
           <div className="flex items-center justify-between gap-2">
             <div className="flex flex-col gap-1">
               <Label>GPU acceleration</Label>
               <p className="text-xs text-muted-foreground">
-                This version runs on the CPU. To use an NVIDIA GPU, install the CUDA version of
-                OpenDictate from the releases page.
+                This version runs on the CPU. To use an NVIDIA GPU, install the CUDA build: the
+                files ending in -cuda on the releases page, published from v0.4.2 onward.
               </p>
             </div>
             <Button
               size="sm"
               variant="outline"
               onClick={() =>
-                api.openUpdatePage().catch((e) => toast.error(`Could not open the releases page: ${String(e)}`))
+                openUrl(RELEASES_PAGE).catch((e) => toast.error(`Could not open the releases page: ${String(e)}`))
               }
             >
               Get the CUDA version

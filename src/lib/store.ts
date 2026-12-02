@@ -69,6 +69,14 @@ interface OpenDictateStore {
   refreshAll: () => Promise<void>;
 }
 
+type RefreshGroup = "settings" | "data" | "mics";
+
+/** Orders overlapping `refreshAll` calls; see there. */
+const refreshSequence: { issued: number; applied: Record<RefreshGroup, number> } = {
+  issued: 0,
+  applied: { settings: 0, data: 0, mics: 0 },
+};
+
 export const useStore = create<OpenDictateStore>()((set, get) => ({
   level: 0,
   overlayState: null,
@@ -329,33 +337,54 @@ export const useStore = create<OpenDictateStore>()((set, get) => ({
     // Fetch settings independently and always apply it, so a failure in any
     // other call (stats, catalog, etc.) can't block the UI from reflecting
     // the real backend state.
+    //
+    // Overlapping refreshes (a settings save while the app opens, two quick
+    // saves) can settle out of order. Each refresh takes a sequence number,
+    // and each group of results is applied only when no newer refresh has
+    // applied that group already, so an old snapshot can never restore
+    // deleted history or revert newer state.
+    const seq = ++refreshSequence.issued;
+    const isNewest = (group: RefreshGroup) => {
+      if (seq < refreshSequence.applied[group]) return false;
+      refreshSequence.applied[group] = seq;
+      return true;
+    };
     const revision = get().settingsRevision;
     const recordingRevision = get().recordingRevision;
+    // Microphones come from the audio server, which can hang: they are
+    // fetched on their own so a slow listing never holds back the rest.
+    const micsDone = Promise.all([
+      api.listMics().catch(() => []),
+      api.getMic().catch(() => null),
+    ]).then(([mics, mic]) => {
+      if (isNewest("mics")) set({ mics, mic });
+    });
     const settings = await api.getSettings().catch(() => null);
-    if (settings && get().settingsRevision === revision) set({ settings });
-    const [models, catalog, history, dictionary, snippets, mics, mic, recording, stats] =
+    if (settings && get().settingsRevision === revision && isNewest("settings")) set({ settings });
+    const [models, catalog, history, dictionary, snippets, recording, stats] =
       await Promise.all([
         api.getModelsStatus().catch(() => null),
         api.getModelsCatalog().catch(() => []),
         // History is shown as soon as it arrives on first load instead of
-        // waiting for the slowest call, such as a stuck audio server.
+        // waiting for the slowest call.
         api
           .getHistory()
           .then((history) => {
-            if (!get().hydrated) set({ history });
+            if (!get().hydrated && seq >= refreshSequence.applied.data) set({ history });
             return history;
           })
           .catch(() => []),
         api.getDictionary().catch(() => []),
         api.listSnippets().catch(() => []),
-        api.listMics().catch(() => []),
-        api.getMic().catch(() => null),
         api.isRecording().catch(() => false),
         api.getWordStats().catch(() => null),
       ]);
-    set({ models, catalog, history, dictionary, snippets, mics, mic, stats,
-      ...(get().recordingRevision === recordingRevision ? { recording } : {}),
-    });
-    set({ hydrated: true });
+    if (isNewest("data")) {
+      set({ models, catalog, history, dictionary, snippets, stats,
+        ...(get().recordingRevision === recordingRevision ? { recording } : {}),
+      });
+      set({ hydrated: true });
+    }
+    await micsDone;
   },
 }));

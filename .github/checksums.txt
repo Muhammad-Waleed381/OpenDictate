@@ -1,0 +1,22 @@
+# SHA-256 of every binary the release workflows download, in `sha256sum`
+# format ("<hash>  <file name>"). A download whose name is not listed here is
+# refused, so this file is also the list of archives the build may use.
+# Hashes come from the `digest` field of the GitHub release API, e.g.
+#   gh api repos/k2-fsa/sherpa-onnx/releases/tags/v2.0.3 \
+#     --jq '.assets[] | .name + " " + .digest'
+# When sherpa-onnx is upgraded in Cargo.lock, add the new version's archives.
+
+# tauri-apps/binary-releases, release "apprun-old" (cached for the AppImage)
+f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f  AppRun-x86_64
+
+# k2-fsa/sherpa-onnx v1.13.4 (.github/actions/cuda-libs)
+75bfb51f58a3f7e0e1be66f702ddb509463444f0f4b11a823f85039b6e3b9119  sherpa-onnx-v1.13.4-cuda-12.x-cudnn-9.x-linux-x64-gpu.tar.bz2
+11b56076060c109e16d85eba3acfb03f6d0c4a738ecd2a99dd45eb689b2051a4  sherpa-onnx-v1.13.4-cuda-12.x-cudnn-9.x-win-x64-cuda.tar.bz2
+41f8b180cec12950ade499632a1ac6e8b9b41cc503d63b939598329aecf2a4a6  sherpa-onnx-v1.13.4-win-x64-shared-MD-Release-lib.tar.bz2
+
+# k2-fsa/sherpa-onnx v2.0.3 (.github/actions/cuda-libs)
+# The Linux CUDA archive name now carries the ONNX Runtime version. v2.0.3
+# publishes no Windows CUDA archive, so the Windows CUDA build cannot be made
+# from it.
+240afaa2788151d03be43da257c90c95400f298b8bc81e6934534cb97a25b483  sherpa-onnx-v2.0.3-cuda-12.x-cudnn-9.x-onnxruntime1.28.2-linux-x64-gpu.tar.bz2
+4c5f21e6c72ae45cb66138bfe953f573413461a2d45553baf7843f3bec1db288  sherpa-onnx-v2.0.3-win-x64-shared-MD-Release-lib.tar.bz2

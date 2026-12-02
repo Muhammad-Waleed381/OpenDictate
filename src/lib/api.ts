@@ -10,6 +10,12 @@ export interface ModelsStatus {
   gpu_active: boolean;
   /** True in the CUDA build; the standard build can only use the CPU. */
   gpu_build?: boolean;
+  /**
+   * The execution provider the loaded STT engine really runs on ("cpu",
+   * "cuda", "coreml"); null before an engine has loaded. Absent from older
+   * backends, so callers fall back to `gpu_mode`.
+   */
+  active_provider?: string | null;
   streaming_rtf_x100: number;
 }
 
@@ -24,6 +30,14 @@ export interface ModelInfo {
   installed: boolean;
   available: boolean;
   streaming: boolean;
+  /** ISO 639 codes the model transcribes; empty means any language. */
+  languages?: string[];
+  /** The model detects the spoken language by itself. */
+  language_auto?: boolean;
+  /** The model honours the Language setting. */
+  language_forced?: boolean;
+  /** Installed from an archive the catalog has replaced; download to update. */
+  outdated?: boolean;
 }
 
 export type DockVisibility = "always" | "while_dictating" | "never";
@@ -469,6 +483,11 @@ export function onRecordingChanged(
   return listen<{ recording: boolean }>("recording-changed", (event) =>
     cb(event.payload)
   );
+}
+
+/** Emitted by the backend after a settings change, whichever window made it. */
+export function onSettingsChanged(cb: () => void): Promise<UnlistenFn> {
+  return listen<unknown>("settings-changed", () => cb());
 }
 
 export function onDockPosition(

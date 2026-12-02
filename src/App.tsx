@@ -22,6 +22,23 @@ import { ModelsTab } from "@/components/tabs/ModelsTab";
 
 
 
+/**
+ * A terminal model event (ready, cancelled, error). When this window started
+ * the installation, `downloadModel` is still awaiting `ensure_model` and its
+ * `finally` owns the cleanup: finishing here first would clear
+ * `cancellingModels` before the rejection arrives and turn a cancel into a
+ * reported failure. Installs started elsewhere are finished here.
+ */
+function settleModelEvent(file: string | undefined) {
+  const store = useStore.getState();
+  if (!file || !store.modelDownloads.includes(file)) {
+    if (file) store.finishModel(file);
+    store.removeModelProgress("silero-vad-v4");
+    store.removeModelProgress("silero_vad");
+  }
+  store.refreshModelState().catch(() => {});
+}
+
 function useOpenDictateEvents() {
   useEffect(() => {
     const store = useStore.getState();
@@ -37,24 +54,9 @@ function useOpenDictateEvents() {
       api.onOverlayState((payload) => store.setOverlayState(payload)),
       api.onAudioLevel((payload) => store.setLevel(payload.rms)),
       api.onModelProgress((payload) => store.addModelProgress(payload)),
-      api.onModelCancelled((payload) => {
-        store.finishModel(payload.file);
-        store.removeModelProgress("silero-vad-v4");
-        store.removeModelProgress("silero_vad");
-        store.refreshModelState().catch(() => {});
-      }),
-      api.onModelError((payload) => {
-        store.finishModel(payload.file);
-        store.removeModelProgress("silero-vad-v4");
-        store.removeModelProgress("silero_vad");
-        store.refreshModelState().catch(() => {});
-      }),
-      api.onModelsReady((payload) => {
-        if (payload.file) store.finishModel(payload.file);
-        store.removeModelProgress("silero-vad-v4");
-        store.removeModelProgress("silero_vad");
-        store.refreshModelState().catch(() => {});
-      }),
+      api.onModelCancelled((payload) => settleModelEvent(payload.file)),
+      api.onModelError((payload) => settleModelEvent(payload.file)),
+      api.onModelsReady((payload) => settleModelEvent(payload.file)),
       api.onHistoryUpdated(() =>
         api
           .getHistory()
@@ -178,6 +180,9 @@ export function MainApp() {
       useStore.setState({
         lastResult: { ...payload, duration_ms: payload.duration_ms ?? 0 },
       });
+      // The engine is loaded lazily on the first dictation, so this is when
+      // the provider it actually runs on (CPU, CUDA, CoreML) becomes known.
+      useStore.getState().refreshModels().catch(() => {});
     });
     return () => {
       unlistenPromise.then((fn) => fn()).catch(() => {});
@@ -218,7 +223,30 @@ export function DockApp() {
   useOpenDictateEvents();
 
   useEffect(() => {
-    api.getSettings().then((s) => useStore.getState().setSettings(s)).catch(() => {});
+    // The dock is its own window with its own store: it reloads settings
+    // whenever any window changes them, so the hotkey in its tooltip and
+    // its position stay current.
+    let requested = 0;
+    const load = () => {
+      const request = ++requested;
+      api
+        .getSettings()
+        .then((s) => {
+          if (request === requested) useStore.getState().setSettings(s);
+        })
+        .catch(() => {});
+    };
+    load();
+    let active = true;
+    let unlisten: UnlistenFn | undefined;
+    api
+      .onSettingsChanged(load)
+      .then((off) => (active ? (unlisten = off) : off()))
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
   }, []);
 
   return (

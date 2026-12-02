@@ -13,7 +13,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useRecording } from "@/lib/useRecording";
-import { cn, DEFAULT_HOTKEY, formatHotkey, tailForDisplay } from "@/lib/utils";
+import { cn, DEFAULT_HOTKEY, formatHotkey, meterValue, tailForDisplay } from "@/lib/utils";
 import { Check, Mic, Sparkles, Square, Undo2 } from "lucide-react";
 import { milestoneCopy, nextMilestone, formatSpan, secondsSaved, wordCount } from "@/lib/delight";
 import { toast } from "@/components/ui/toast";
@@ -37,7 +37,6 @@ const micLabel = (mic: string | null, mics: api.MicDevice[]): string => {
 };
 
 /** RMS is small for ordinary speech; a square root makes the meter readable. */
-const meterValue = (level: number) => Math.min(1, Math.sqrt(Math.max(0, level)) * 1.8);
 
 function StatusChip({ ok, children }: { ok: boolean; children: React.ReactNode }) {
   return (
@@ -95,7 +94,9 @@ function ReadyStrip() {
   const progress = activeModel
     ? modelProgress.find((p) => p.file === activeModel.id)
     : undefined;
-  const micReady = mics.length > 0;
+  // The backend always lists a "System default" entry (id "default"), even
+  // with no input device at all; only a real device makes the mic ready.
+  const micReady = mics.some((m) => m.id !== "default");
   const modelReady = !!activeModel?.installed;
 
   const handleMicChange = async (name: string | null) => {
@@ -326,7 +327,11 @@ function DictationStage() {
   useEffect(() => {
     if (lastResult === seenResult.current) return;
     seenResult.current = lastResult;
-    if (!lastResult || lastResult.error || !lastResult.text.trim()) return;
+    if (!lastResult || lastResult.error || !lastResult.text.trim()) {
+      // An error or an empty result replaces the success message at once.
+      setLanded(null);
+      return;
+    }
     setLanded(lastResult);
     const timer = window.setTimeout(() => setLanded(null), 4500);
     return () => window.clearTimeout(timer);

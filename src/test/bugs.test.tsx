@@ -13,14 +13,21 @@ import { HistoryTab } from "@/components/tabs/HistoryTab";
 import { SnippetsTab } from "@/components/tabs/SnippetsTab";
 import { SettingsTab } from "@/components/tabs/SettingsTab";
 import { DockApp, MainApp } from "@/App";
-import { UpdatePrompt, UpdateSettings } from "@/components/UpdatePrompt";
+import { UpdatePrompt, UpdateSettings, useUpdateInstall } from "@/components/UpdatePrompt";
+import { HeatmapTab } from "@/components/tabs/HeatmapTab";
+import { ModelsTab } from "@/components/tabs/ModelsTab";
 import { deferred, model, settings, status } from "./fixtures";
-import { wordsWorthLearning } from "@/lib/utils";
+import { activityThresholds, hotkeyRejection, meterValue, wordsWorthLearning } from "@/lib/utils";
 import { formatSpan, milestoneCopy, nextMilestone, secondsSaved } from "@/lib/delight";
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: ipc.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: ipc.listen }));
+// The plugin is an external package, so it does not see the mock above.
+vi.mock("@tauri-apps/plugin-opener", () => ({
+  openUrl: (url: string) => ipc.invoke("plugin:opener|open_url", { url }),
+  revealItemInDir: (paths: string) => ipc.invoke("plugin:opener|reveal_item_in_dir", { paths }),
+}));
 const listeners = new Map<string, Set<(event: { payload: unknown }) => void>>();
 let unlisteners: ReturnType<typeof vi.fn>[];
 function emit(event: string, payload: unknown) {
@@ -49,6 +56,7 @@ beforeEach(() => {
   useStore.setState({ settings: { ...settings }, models: { ...status }, hydrated: true,
     mics: [{ id: "mic", label: "Microphone" }], mic: "mic" });
   useToastStore.setState({ items: [] });
+  useUpdateInstall.setState(useUpdateInstall.getInitialState(), true);
   listeners.clear();
   unlisteners = [];
   ipc.invoke.mockImplementation(defaultInvoke);
@@ -347,12 +355,15 @@ describe("model lifecycle regressions", () => {
     expect(screen.queryByText("Connecting…")).not.toBeInTheDocument();
   });
 
-  it("points the CPU build to the CUDA version instead of offering GPU modes it cannot use", () => {
+  it("points the CPU build to the CUDA version instead of offering GPU modes it cannot use", async () => {
     useStore.setState({ models: { ...status, gpu_build: false } });
     render(<SettingsTab />);
     expect(screen.queryByRole("combobox", { name: "GPU acceleration" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Get the CUDA version" }));
-    expect(ipc.invoke).toHaveBeenCalledWith("open_update_page");
+    // All releases, not /latest: the newest release may have no CUDA build.
+    await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("plugin:opener|open_url", {
+      url: "https://github.com/Muhammad-Waleed381/OpenDictate/releases",
+    }));
   });
 
   it("offers Off, Auto and CUDA in the CUDA build, defaulting to Auto", async () => {
@@ -720,11 +731,15 @@ describe("interaction regressions", () => {
       // Only the first rows are drawn; the rest appear as the list end scrolls into view.
       // Plain DOM queries keep this fast: role queries over 500 rows take a minute in jsdom.
       const rows = () => container.querySelectorAll("tbody tr").length;
+      const scrollListEnd = (globalThis as unknown as { scrollListEnd: () => void }).scrollListEnd;
       expect(rows()).toBe(50);
       expect(screen.queryByText("Show older dictations")).not.toBeInTheDocument();
-      for (let i = 0; i < 10 && !screen.queryByText("Show older dictations"); i++) {
-        act(() => (globalThis as unknown as { scrollListEnd: () => void }).scrollListEnd());
-      }
+      act(() => scrollListEnd());
+      expect(rows()).toBe(100);
+      // Reaching the end in one render instead of eight keeps this test far
+      // below the timeout on a loaded machine: drawing 500 rows step by step
+      // re-renders nearly 3,000 of them.
+      act(() => { for (let i = 0; i < 8; i++) scrollListEnd(); });
       expect(rows()).toBe(500);
       fireEvent.click(screen.getByText("Show older dictations"));
       await waitFor(() => expect(screen.queryByText("Loading…")).not.toBeInTheDocument());
@@ -734,7 +749,9 @@ describe("interaction regressions", () => {
       expect(rows()).toBe(501);
       // A short page means the end of history: the button does not come back.
       expect(screen.queryByText("Show older dictations")).not.toBeInTheDocument();
-    });
+      // Mounting 500 table rows in jsdom takes a second or two however it is
+      // done; the margin is for a machine busy with other work.
+    }, 15_000);
 
     it("hides Show older when everything fits on one page", () => {
       useStore.setState({ history: [entry(1)] });
@@ -947,5 +964,282 @@ describe("company filtering and logos", () => {
     // Badge on the card contains Meta
     const metaElements = screen.getAllByText("Meta");
     expect(metaElements.length).toBeGreaterThanOrEqual(2); // One in filter toolbar, one in model card badge
+  });
+});
+
+describe("review 2026-12 regressions", () => {
+  const dayKey = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const wordStats = (daily: { day: string; words: number }[]) => ({
+    daily, total_words: daily.reduce((sum, d) => sum + d.words, 0), total_sessions: daily.length,
+    streak_days: 1, best_day: null, best_words: 0,
+  });
+
+  describe("model cancellation", () => {
+    it("reports a cancel as cancelled when model-cancelled arrives before ensure_model rejects", async () => {
+      const install = deferred<void>();
+      ipc.invoke.mockImplementation((command: string) =>
+        command === "ensure_model" ? install.promise : defaultInvoke(command));
+      render(<DockApp />);
+      await act(async () => {});
+      const download = useStore.getState().downloadModel("some-model");
+      await act(async () => { await useStore.getState().cancelModel("some-model"); });
+      // The backend announces the cancellation first...
+      emit("model-cancelled", { file: "some-model" });
+      // ...but the installation still owns its state until ensure_model settles.
+      expect(useStore.getState().cancellingModels).toEqual(["some-model"]);
+      expect(useStore.getState().modelDownloads).toEqual(["some-model"]);
+      await act(async () => install.reject("model download cancelled"));
+      await expect(download).resolves.toBe(false);
+      expect(useStore.getState().modelDownloads).toEqual([]);
+      expect(useStore.getState().cancellingModels).toEqual([]);
+    });
+
+    it("still finishes an installation this window did not start", async () => {
+      render(<DockApp />);
+      await act(async () => {});
+      act(() => useStore.getState().addModelProgress({ file: "elsewhere", received: 5, total: 10 }));
+      emit("model-cancelled", { file: "elsewhere" });
+      expect(useStore.getState().modelProgress).toEqual([]);
+    });
+  });
+
+  it("shares one update install between the popup and Settings, so a failure shows in both", async () => {
+    let reject: (e: Error) => void = () => {};
+    ipc.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "check_for_update") {
+        return Promise.resolve({ current_version: "0.3.3", latest_version: "0.4.0", update_available: true, can_install: true });
+      }
+      if (cmd === "install_update") return new Promise((_, r) => (reject = r));
+      return defaultInvoke(cmd);
+    });
+    render(<><UpdatePrompt /><UpdateSettings /></>);
+    const popup = await screen.findByRole("complementary", { name: "Update available" });
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    await screen.findByRole("button", { name: "Download and install" });
+    fireEvent.click(within(popup).getByRole("button", { name: "Update now" }));
+    // Settings follows the install started in the popup instead of offering a second one.
+    expect(screen.queryByRole("button", { name: "Download and install" })).not.toBeInTheDocument();
+    expect(listeners.get("update-progress")?.size).toBe(1);
+    emit("update-progress", { stage: "downloading", downloaded: 50, total: 100 });
+    expect(screen.getAllByText("Downloading… 50%")).toHaveLength(2);
+    await act(async () => reject(new Error("the download did not match its checksum")));
+    expect(screen.getAllByRole("alert")).toHaveLength(2);
+    // Neither is left without a way forward.
+    expect(screen.getAllByRole("button", { name: "Download" })).toHaveLength(2);
+    expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === "install_update")).toHaveLength(1);
+  });
+
+  describe("global hotkey", () => {
+    it("needs a modifier other than Shift, except for function keys", () => {
+      expect(hotkeyRejection("shift+a")).toMatch(/Shift alone/);
+      expect(hotkeyRejection("shift+space")).toMatch(/Shift alone/);
+      expect(hotkeyRejection("a")).not.toBeNull();
+      expect(hotkeyRejection("f5")).not.toBeNull();
+      expect(hotkeyRejection("f13")).toBeNull();
+      expect(hotkeyRejection("f24")).toBeNull();
+      expect(hotkeyRejection("shift+f5")).toBeNull();
+      expect(hotkeyRejection("ctrl+shift+a")).toBeNull();
+      expect(hotkeyRejection("super+k")).toBeNull();
+      expect(hotkeyRejection("alt+space")).toBeNull();
+    });
+
+    it("refuses Shift+A with a hint and accepts Shift+F5", async () => {
+      render(<SettingsTab />);
+      fireEvent.click(screen.getByRole("button", { name: "Capture" }));
+      const input = await screen.findByLabelText("Press a key combination");
+      await act(async () => {
+        fireEvent.keyDown(input, { key: "A", code: "KeyA", shiftKey: true });
+      });
+      expect(screen.getByText(/Shift alone is not enough/)).toBeInTheDocument();
+      expect(ipc.invoke).not.toHaveBeenCalledWith("set_settings", expect.anything());
+      await act(async () => {
+        fireEvent.keyDown(input, { key: "F5", code: "F5", shiftKey: true });
+      });
+      expect(ipc.invoke).toHaveBeenCalledWith("set_settings", { settings: { hotkey: "shift+f5" } });
+    });
+  });
+
+  it("measures the microphone test on Home's scale, so normal speech is not 'too quiet'", async () => {
+    render(<MicTest />);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Start" })); });
+    // About -30 dBFS: ordinary speech, which read as "Peak 3%" on the raw scale.
+    act(() => useStore.setState({ level: 0.03 }));
+    const shown = `Peak ${Math.round(meterValue(0.03) * 100)}%`;
+    await waitFor(() => expect(screen.getByText(shown)).toBeInTheDocument());
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Stop" })); });
+    expect(await screen.findByText("Mic working")).toBeInTheDocument();
+  });
+
+  describe("refreshAll", () => {
+    const entry = { id: 7, text: "deleted since", created_at: "1", duration_ms: 0, source: "dictate" };
+
+    it("never applies an older snapshot over a newer one", async () => {
+      const slowHistory = deferred<unknown[]>();
+      let calls = 0;
+      ipc.invoke.mockImplementation((cmd: string) => {
+        if (cmd !== "get_history") return defaultInvoke(cmd);
+        calls += 1;
+        return calls === 1 ? slowHistory.promise : Promise.resolve([]);
+      });
+      useStore.setState({ history: [entry] });
+      const older = useStore.getState().refreshAll();
+      const newer = useStore.getState().refreshAll();
+      await act(async () => { await newer; });
+      expect(useStore.getState().history).toEqual([]);
+      await act(async () => { slowHistory.resolve([entry]); await older; });
+      expect(useStore.getState().history).toEqual([]);
+    });
+
+    it("does not wait for a slow microphone list before applying the rest", async () => {
+      const mics = deferred<unknown[]>();
+      ipc.invoke.mockImplementation((cmd: string) => {
+        if (cmd === "list_mics") return mics.promise;
+        if (cmd === "get_dictionary") return Promise.resolve([{ id: 1, word: "Kubernetes", created_at: "1" }]);
+        return defaultInvoke(cmd);
+      });
+      const refresh = useStore.getState().refreshAll();
+      await waitFor(() => expect(useStore.getState().dictionary).toHaveLength(1));
+      await act(async () => { mics.resolve([{ id: "usb", label: "USB mic" }]); await refresh; });
+      expect(useStore.getState().mics).toEqual([{ id: "usb", label: "USB mic" }]);
+    });
+  });
+
+  describe("debounced saves", () => {
+    it("recolours the heatmap at once and saves only the colour the drag ends on", () => {
+      vi.useFakeTimers();
+      try {
+        const { container } = render(<HeatmapTab />);
+        const picker = container.querySelector<HTMLInputElement>('input[type="color"]')!;
+        for (const hex of ["#111111", "#222222", "#333333"]) fireEvent.change(picker, { target: { value: hex } });
+        expect(useStore.getState().settings?.heatmap_color).toBe("#333333");
+        expect(ipc.invoke).not.toHaveBeenCalledWith("set_settings", expect.anything());
+        act(() => { vi.advanceTimersByTime(300); });
+        const saves = ipc.invoke.mock.calls.filter(([cmd]) => cmd === "set_settings");
+        expect(saves).toEqual([["set_settings", { settings: { heatmap_color: "#333333" } }]]);
+        // No full refresh for a colour.
+        expect(ipc.invoke).not.toHaveBeenCalledWith("get_history");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("saves the Handsfree timeout once when the slider stops", () => {
+      useStore.setState({ settings: { ...settings, handsfree_mode: true } });
+      vi.useFakeTimers();
+      try {
+        const { container } = render(<SettingsTab />);
+        const slider = container.querySelector<HTMLInputElement>("#timeout-slider")!;
+        for (const value of ["10", "15", "20"]) fireEvent.change(slider, { target: { value } });
+        expect(useStore.getState().settings?.handsfree_silence_timeout_sec).toBe(20);
+        act(() => { vi.advanceTimersByTime(150); });
+        const saves = ipc.invoke.mock.calls.filter(([cmd, args]) =>
+          cmd === "set_settings" && "handsfree_silence_timeout_sec" in (args as { settings: object }).settings);
+        expect(saves).toEqual([["set_settings", { settings: { handsfree_silence_timeout_sec: 20 } }]]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it("drops the 'Inserted' message when an error follows it", () => {
+    render(<HomeTab />);
+    act(() => useStore.setState({ lastResult: { text: "hello world", duration_ms: 0, injected: true } }));
+    expect(screen.getByText(/Inserted · 2 words/)).toBeInTheDocument();
+    act(() => useStore.setState({ lastResult: { text: "", duration_ms: 0, error: "No focused target" } }));
+    expect(screen.queryByText(/Inserted · 2 words/)).not.toBeInTheDocument();
+  });
+
+  describe("activity heatmap", () => {
+    it("scales intensity to the user's own days but never below the old steps", () => {
+      expect(activityThresholds([])).toEqual([2, 5, 10]);
+      expect(activityThresholds([1, 2, 3, 0, 0])).toEqual([2, 5, 10]);
+      const heavy = Array.from({ length: 100 }, (_, i) => (i + 1) * 20);
+      expect(activityThresholds(heavy)).toEqual([500, 1000, 1500]);
+    });
+
+    it("labels every day for screen readers and moves between days with the arrow keys", () => {
+      const today = new Date();
+      const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+      useStore.setState({ stats: wordStats([{ day: dayKey(today), words: 12 }, { day: dayKey(yesterday), words: 1 }]) });
+      render(<HeatmapTab />);
+      const todayCell = screen.getByRole("img", { name: /: 12 words$/ });
+      // One tab stop for the grid, on today.
+      expect(todayCell).toHaveAttribute("tabindex", "0");
+      expect(screen.getByRole("img", { name: /: 1 word$/ })).toHaveAttribute("tabindex", "-1");
+      act(() => todayCell.focus());
+      fireEvent.keyDown(todayCell, { key: "ArrowUp" });
+      const focused = document.activeElement as HTMLElement;
+      expect(focused).toHaveAccessibleName(/: 1 word$/);
+      expect(focused).toHaveAttribute("tabindex", "0");
+      // The tooltip follows the keyboard, not only the mouse.
+      expect(screen.getByText("1 word")).toBeInTheDocument();
+    });
+
+    it("moves 'today' forward at midnight while the tab stays open", () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        vi.setSystemTime(new Date(2026, 0, 10, 23, 59, 0));
+        useStore.setState({ stats: wordStats([]) });
+        render(<HeatmapTab />);
+        const last = () => { const cells = screen.getAllByRole("img"); return cells[cells.length - 1]; };
+        expect(last()).toHaveAccessibleName(/Jan 10, 2026/);
+        act(() => { vi.advanceTimersByTime(2 * 60 * 1000); });
+        expect(last()).toHaveAccessibleName(/Jan 11, 2026/);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it("does not call the microphone ready when only the System default entry exists", () => {
+    useStore.setState({ mics: [{ id: "default", label: "System default" }], mic: null });
+    const { unmount } = render(<HomeTab />);
+    expect(screen.getByText("Needs setup")).toBeInTheDocument();
+    unmount();
+    useStore.setState({ mics: [{ id: "default", label: "System default" }, { id: "usb", label: "USB mic" }] });
+    render(<HomeTab />);
+    expect(screen.queryByText("Needs setup")).not.toBeInTheDocument();
+  });
+
+  it("shows the real hotkey in the dock tooltip and follows changes made in another window", async () => {
+    let hotkey = "ctrl+alt+space";
+    ipc.invoke.mockImplementation((cmd: string) =>
+      cmd === "get_settings" ? Promise.resolve({ ...settings, hotkey }) : defaultInvoke(cmd));
+    render(<DockApp />);
+    const button = screen.getByRole("button", { name: "Start recording" });
+    await waitFor(() => expect(button).toHaveAttribute("title", "Start recording (Ctrl+Alt+Space)"));
+    hotkey = "ctrl+shift+d";
+    emit("settings-changed", {});
+    await waitFor(() => expect(button).toHaveAttribute("title", "Start recording (Ctrl+Shift+D)"));
+  });
+
+  describe("execution provider", () => {
+    it("shows the provider the engine runs on instead of the saved mode", () => {
+      useStore.setState({ models: { ...status, gpu_mode: "auto", active_provider: "cpu" } });
+      const { unmount } = render(<ModelsTab />);
+      expect(screen.getByText("Running on: CPU")).toBeInTheDocument();
+      // "auto" fell back to the CPU: no GPU chip.
+      expect(screen.queryByText(/^GPU:/)).not.toBeInTheDocument();
+      unmount();
+      useStore.setState({ models: { ...status, gpu_mode: "auto", gpu_active: true, active_provider: "cuda" } });
+      render(<ModelCard />);
+      expect(screen.getByText("GPU: CUDA")).toBeInTheDocument();
+    });
+
+    it("falls back to the saved mode when the backend does not report a provider", () => {
+      useStore.setState({ models: { ...status, gpu_mode: "auto", gpu_active: false } });
+      render(<ModelsTab />);
+      expect(screen.getByText("GPU: AUTO")).toBeInTheDocument();
+    });
+
+    it("refreshes the model status after a transcription", async () => {
+      window.history.replaceState(null, "", "/");
+      render(<MainApp />);
+      await act(async () => {});
+      ipc.invoke.mockClear();
+      emit("transcript", { text: "hello", injected: true });
+      await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("models_status"));
+    });
   });
 });
