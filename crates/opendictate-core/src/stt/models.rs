@@ -1,11 +1,15 @@
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use bzip2::read::BzDecoder;
 use serde::Serialize;
 use tar::Archive;
 
+use super::engine::ModelKind;
 use crate::error::{CoreError, Result};
 
 pub const DEFAULT_MODEL: &str = "parakeet-tdt-ctc-110m";
@@ -14,40 +18,57 @@ pub const VAD_FILENAME: &str = "silero_vad.onnx";
 pub const STT_MODEL_ID: &str = "parakeet-tdt-ctc-110m-int8";
 pub const VAD_MODEL_ID: &str = "silero-vad-v4";
 pub const PARAKEET_TDT_06B_MODEL_ID: &str = "parakeet-tdt-0.6b-v3";
+pub const PARAKEET_TDT_V2_MODEL_ID: &str = "parakeet-tdt-0.6b-v2";
+pub const PARAKEET_TDT_ULTRA_MODEL_ID: &str = "parakeet-tdt-0.6b-ultra";
+pub const PARAKEET_TDT_110M_TRANSDUCER_MODEL_ID: &str = "parakeet-tdt-110m-transducer-int8";
 pub const PARAKEET_UNIFIED_EN_MODEL_ID: &str = "parakeet-unified-en-0.6b";
 pub const PARAKEET_STREAMING_MODEL_ID: &str = "parakeet-unified-en-0.6b-int8-streaming-560ms";
+/// Kept stable although the archive moved from fp32 to int8: existing
+/// installs keep working and are offered the int8 archive as an update.
 pub const FASTCONFORMER_STREAMING_80MS_MODEL_ID: &str = "nemo-streaming-fastconformer-ctc-en-80ms";
+pub const NEMOTRON_STREAMING_EN_MODEL_ID: &str = "nemotron-speech-streaming-en-0.6b-160ms";
+pub const NEMOTRON_35_STREAMING_MODEL_ID: &str = "nemotron-3.5-asr-streaming-0.6b-560ms";
 pub const WHISPER_TINY_MODEL_ID: &str = "whisper-tiny-en";
 pub const WHISPER_BASE_MODEL_ID: &str = "whisper-base-en";
 pub const WHISPER_SMALL_MODEL_ID: &str = "whisper-small-en";
 pub const WHISPER_TURBO_MODEL_ID: &str = "whisper-turbo-en";
 pub const WHISPER_MEDIUM_MODEL_ID: &str = "whisper-medium-en";
+pub const WHISPER_BASE_MULTI_MODEL_ID: &str = "whisper-base";
+pub const WHISPER_SMALL_MULTI_MODEL_ID: &str = "whisper-small";
+pub const WHISPER_DISTIL_LARGE_V35_MODEL_ID: &str = "whisper-distil-large-v3.5";
+/// Kept stable across the v1 -> v2 archive swap (see
+/// [`FASTCONFORMER_STREAMING_80MS_MODEL_ID`]).
 pub const OMNILINGUAL_ASR_MODEL_ID: &str = "omnilingual-asr-1600-languages-300m-ctc-int8";
 pub const COHERE_TRANSCRIBE_MODEL_ID: &str = "cohere-transcribe-14-lang-int8";
+pub const CANARY_180M_FLASH_MODEL_ID: &str = "canary-180m-flash-int8";
+pub const QWEN3_ASR_MODEL_ID: &str = "qwen3-asr-0.6b-int8";
+pub const MOONSHINE_TINY_MODEL_ID: &str = "moonshine-tiny-en";
+pub const MOONSHINE_BASE_MODEL_ID: &str = "moonshine-base-en";
+pub const SENSE_VOICE_MODEL_ID: &str = "sense-voice-small-int8";
 
-const PARAKEET_INT8_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8.tar.bz2";
-const PARAKEET_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000.tar.bz2";
-const PARAKEET_TDT_06B_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2";
-const PARAKEET_UNIFIED_EN_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2";
-const PARAKEET_STREAMING_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-560ms.tar.bz2";
-const FASTCONFORMER_STREAMING_80MS_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms.tar.bz2";
+macro_rules! asr_archive {
+    ($name:literal) => {
+        concat!(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/",
+            $name
+        )
+    };
+}
+
+const PARAKEET_INT8_ARCHIVE: &str =
+    asr_archive!("sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8.tar.bz2");
+const PARAKEET_ARCHIVE: &str =
+    asr_archive!("sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000.tar.bz2");
+const PARAKEET_ARCHIVE_SHA256: &str =
+    "c3305c7f9ca024ede34c091dba69a2970152553af49c68035f72a942bbfbe645";
+const PARAKEET_ARCHIVE_SIZE: u64 = 434_206_949;
 /// Internal live-caption engine: a 20M-param zipformer transducer that decodes
 /// faster than real time even on low-power CPUs. Not user-selectable; it only
 /// ever powers partial captions while an accuracy model produces the final
 /// transcript.
 pub const CAPTION_MODEL_ID: &str = "streaming-zipformer-en-20m-2023-02-17";
-const CAPTION_MODEL_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2";
 pub const KWS_MODEL_ID: &str = "kws-zipformer-gigaspeech-3.3m-2024-01-01";
-const KWS_MODEL_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2";
-const SILERO_VAD_URL: &str =
-    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
-const WHISPER_TINY_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2";
-const WHISPER_BASE_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.en.tar.bz2";
-const WHISPER_SMALL_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-small.en.tar.bz2";
-const WHISPER_TURBO_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-turbo.tar.bz2";
-const WHISPER_MEDIUM_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-medium.en.tar.bz2";
-const OMNILINGUAL_ASR_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12.tar.bz2";
-const COHERE_TRANSCRIBE_ARCHIVE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01.tar.bz2";
+const SILERO_VAD_URL: &str = asr_archive!("silero_vad.onnx");
 
 const MODEL_MIN_BYTES: u64 = 1_000_000;
 /// Zipformer streaming decoders/joiners are genuinely small (a few hundred
@@ -58,6 +79,9 @@ const TOKENS_MIN_BYTES: u64 = 100;
 /// truncated/garbage downloads as "installed".
 const VAD_MIN_BYTES: u64 = 500_000;
 const WHISPER_PART_MIN_BYTES: u64 = 5_000_000;
+/// Written into an installed model directory: the archive it came from. A
+/// catalog entry whose archive changed reports the install as outdated.
+const SOURCE_MARKER: &str = ".opendictate-source";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelInfo {
@@ -71,7 +95,118 @@ pub struct ModelInfo {
     pub installed: bool,
     pub available: bool,
     pub streaming: bool,
+    /// ISO 639 codes the model transcribes. Empty means "any language"
+    /// (Omnilingual's 1600+).
+    pub languages: Vec<String>,
+    /// The model detects the spoken language by itself ("Auto" works).
+    pub language_auto: bool,
+    /// The model honours a chosen language from the Language setting.
+    pub language_forced: bool,
+    /// Installed from an archive the catalog has since replaced; downloading
+    /// again installs the new archive in place.
+    pub outdated: bool,
 }
+
+/// How a catalog entry is installed and which engine decodes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Family {
+    DefaultCtc,
+    Transducer,
+    Whisper,
+    Omnilingual,
+    Cohere,
+    Canary,
+    Qwen3,
+    Moonshine,
+    SenseVoice,
+    StreamingTransducer,
+    StreamingCtc,
+    Caption,
+    Kws,
+    Vad,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Languages {
+    codes: &'static [&'static str],
+    auto: bool,
+    forced: bool,
+}
+
+const ENGLISH: Languages = Languages {
+    codes: &["en"],
+    auto: false,
+    forced: false,
+};
+const NONE: Languages = Languages {
+    codes: &[],
+    auto: false,
+    forced: false,
+};
+/// Parakeet TDT v3 / Ultra: 25 European languages, detected automatically.
+const PARAKEET_EU: Languages = Languages {
+    codes: &[
+        "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt",
+        "mt", "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
+    ],
+    auto: true,
+    forced: false,
+};
+const WHISPER_MULTI: Languages = Languages {
+    codes: &[
+        "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv",
+        "it", "id", "hi", "fi", "vi", "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no",
+        "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa", "lv", "bn", "sr",
+        "az", "sl", "kn", "et", "mk", "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw",
+        "gl", "mr", "pa", "si", "km", "sn", "yo", "so", "af", "oc", "ka", "be", "tg", "sd", "gu",
+        "am", "yi", "lo", "uz", "fo", "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl",
+        "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su", "yue",
+    ],
+    auto: true,
+    forced: true,
+};
+const COHERE_LANGS: Languages = Languages {
+    codes: &[
+        "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
+    ],
+    auto: false,
+    forced: true,
+};
+const CANARY_LANGS: Languages = Languages {
+    codes: super::engine::CANARY_LANGUAGES,
+    auto: false,
+    forced: true,
+};
+const QWEN3_LANGS: Languages = Languages {
+    codes: &[
+        "zh", "en", "yue", "ar", "de", "fr", "es", "pt", "id", "it", "ko", "ru", "th", "vi", "ja",
+        "tr", "hi", "ms", "nl", "sv", "da", "fi", "pl", "cs", "fil", "fa", "el", "hu", "mk", "ro",
+    ],
+    auto: true,
+    forced: true,
+};
+const SENSE_VOICE_LANGS: Languages = Languages {
+    codes: super::engine::SENSE_VOICE_LANGUAGES,
+    auto: true,
+    forced: true,
+};
+/// Nemotron 3.5 ASR Streaming: language prompts present in the model's
+/// metadata (base codes; sherpa maps "de" to its "de-DE" prompt).
+const NEMOTRON_35_LANGS: Languages = Languages {
+    codes: NEMOTRON_35_LANGUAGE_CODES,
+    auto: true,
+    forced: true,
+};
+pub const NEMOTRON_35_LANGUAGE_CODES: &[&str] = &[
+    "ar", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hi", "hr", "hu", "it",
+    "ja", "ko", "lt", "lv", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk",
+    "vi", "zh",
+];
+const OMNILINGUAL_LANGS: Languages = Languages {
+    codes: &[],
+    auto: true,
+    forced: false,
+};
 
 struct ModelDef {
     id: &'static str,
@@ -79,10 +214,19 @@ struct ModelDef {
     kind: &'static str,
     engine_key: Option<&'static str>,
     company: Option<&'static str>,
+    /// Exact archive size from the GitHub release API.
     size_bytes: u64,
     url: &'static str,
+    /// SHA-256 of the archive, from the release API's `digest` (or computed
+    /// once for assets uploaded before GitHub published digests).
+    sha256: Option<&'static str>,
     available: bool,
     streaming: bool,
+    family: Family,
+    languages: Languages,
+    /// Archive file names this entry used before. An install from one of
+    /// them (or with no source marker, for pre-marker installs) is outdated.
+    replaced_archives: bool,
 }
 
 const MODELS: &[ModelDef] = &[
@@ -94,8 +238,12 @@ const MODELS: &[ModelDef] = &[
         company: Some("NVIDIA"),
         size_bytes: 104_337_827,
         url: PARAKEET_INT8_ARCHIVE,
+        sha256: Some("17f945007b52ccd8b7200ffc7c5652e9e8e961dfdf479cefcabd06cf5703630b"),
         available: true,
         streaming: false,
+        family: Family::DefaultCtc,
+        languages: ENGLISH,
+        replaced_archives: false,
     },
     ModelDef {
         id: CAPTION_MODEL_ID,
@@ -103,12 +251,16 @@ const MODELS: &[ModelDef] = &[
         kind: "caption",
         engine_key: None,
         company: Some("Next-gen Kaldi"),
-        size_bytes: 29_000_000,
-        url: CAPTION_MODEL_ARCHIVE,
+        size_bytes: 127_887_156,
+        url: asr_archive!("sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2"),
+        sha256: Some("9c559283e8498d3fe95913c79ca1cb454bb26281ac2b102b41306c7d752765d9"),
         available: true,
         // Not a user-selectable STT model; `streaming` flags selectable
         // engines only. This one powers live captions internally.
         streaming: false,
+        family: Family::Caption,
+        languages: ENGLISH,
+        replaced_archives: false,
     },
     ModelDef {
         id: VAD_MODEL_ID,
@@ -118,8 +270,12 @@ const MODELS: &[ModelDef] = &[
         company: Some("Silero"),
         size_bytes: 643_854,
         url: SILERO_VAD_URL,
+        sha256: Some("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
         available: true,
         streaming: false,
+        family: Family::Vad,
+        languages: NONE,
+        replaced_archives: false,
     },
     ModelDef {
         id: KWS_MODEL_ID,
@@ -127,10 +283,14 @@ const MODELS: &[ModelDef] = &[
         kind: "kws",
         engine_key: None,
         company: Some("Next-gen Kaldi"),
-        size_bytes: 15_800_000,
-        url: KWS_MODEL_ARCHIVE,
+        size_bytes: 17_626_723,
+        url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2",
+        sha256: Some("f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a"),
         available: true,
         streaming: false,
+        family: Family::Kws,
+        languages: ENGLISH,
+        replaced_archives: false,
     },
     ModelDef {
         id: PARAKEET_STREAMING_MODEL_ID,
@@ -139,9 +299,43 @@ const MODELS: &[ModelDef] = &[
         engine_key: Some("parakeet-streaming"),
         company: Some("NVIDIA"),
         size_bytes: 501_360_769,
-        url: PARAKEET_STREAMING_ARCHIVE,
+        url: asr_archive!("sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-streaming-560ms.tar.bz2"),
+        sha256: Some("dd2c2698f102eafbf0ee54bdfd7cd842ec00fa6cf2475cbbb048887f794ff52e"),
         available: true,
         streaming: true,
+        family: Family::StreamingTransducer,
+        languages: ENGLISH,
+        replaced_archives: false,
+    },
+    ModelDef {
+        id: NEMOTRON_STREAMING_EN_MODEL_ID,
+        name: "Nemotron Speech Streaming EN 0.6B (160ms)",
+        kind: "stt",
+        engine_key: Some("nemotron-streaming"),
+        company: Some("NVIDIA"),
+        size_bytes: 463_945_198,
+        url: asr_archive!("sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25.tar.bz2"),
+        sha256: Some("0ae73a41cd51599dc7cac9ac083d9d35de53d762ca45923505fde47a3751814b"),
+        available: true,
+        streaming: true,
+        family: Family::StreamingTransducer,
+        languages: ENGLISH,
+        replaced_archives: false,
+    },
+    ModelDef {
+        id: NEMOTRON_35_STREAMING_MODEL_ID,
+        name: "Nemotron 3.5 ASR Streaming 0.6B (Multilingual)",
+        kind: "stt",
+        engine_key: Some("nemotron-streaming"),
+        company: Some("NVIDIA"),
+        size_bytes: 475_271_763,
+        url: asr_archive!("sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11.tar.bz2"),
+        sha256: Some("c6bf5e0df765f9d5b43bc9e0536d4b4b3e7d40bdf5ecf13e45f134c51c05ae3a"),
+        available: true,
+        streaming: true,
+        family: Family::StreamingTransducer,
+        languages: NEMOTRON_35_LANGS,
+        replaced_archives: false,
     },
     ModelDef {
         id: FASTCONFORMER_STREAMING_80MS_MODEL_ID,
@@ -149,10 +343,60 @@ const MODELS: &[ModelDef] = &[
         kind: "stt",
         engine_key: Some("fastconformer-streaming"),
         company: Some("NVIDIA"),
-        size_bytes: 125_000_000,
-        url: FASTCONFORMER_STREAMING_80MS_ARCHIVE,
+        size_bytes: 99_459_493,
+        url: asr_archive!("sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms-int8.tar.bz2"),
+        sha256: Some("479759fbd5c69c909e7175d7773105a1bfabf82fa533de68c546c89d85f234e8"),
         available: true,
         streaming: true,
+        family: Family::StreamingCtc,
+        languages: ENGLISH,
+        // Was the 432 MB fp32 archive.
+        replaced_archives: true,
+    },
+    ModelDef {
+        id: MOONSHINE_TINY_MODEL_ID,
+        name: "Moonshine Tiny (en)",
+        kind: "stt",
+        engine_key: Some("moonshine"),
+        company: Some("Useful Sensors"),
+        size_bytes: 29_858_559,
+        url: asr_archive!("sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27.tar.bz2"),
+        sha256: Some("9ec31b342d8fa3240c3b81b8f82e1cf7e3ac467c93ca5a999b741d5887164f8d"),
+        available: true,
+        streaming: false,
+        family: Family::Moonshine,
+        languages: ENGLISH,
+        replaced_archives: false,
+    },
+    ModelDef {
+        id: MOONSHINE_BASE_MODEL_ID,
+        name: "Moonshine Base (en)",
+        kind: "stt",
+        engine_key: Some("moonshine"),
+        company: Some("Useful Sensors"),
+        size_bytes: 111_266_225,
+        url: asr_archive!("sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2"),
+        sha256: Some("43232c1d13013d37317163baec3135bd771a186a4356f28c889bab453bb0e891"),
+        available: true,
+        streaming: false,
+        family: Family::Moonshine,
+        languages: ENGLISH,
+        replaced_archives: false,
+    },
+    ModelDef {
+        id: PARAKEET_TDT_110M_TRANSDUCER_MODEL_ID,
+        name: "Parakeet TDT 110M Transducer (int8)",
+        kind: "stt",
+        engine_key: Some("parakeet"),
+        company: Some("NVIDIA"),
+        size_bytes: 108_035_095,
+        url: asr_archive!("sherpa-onnx-nemo-parakeet_tdt_transducer_110m-en-36000-int8.tar.bz2"),
+        sha256: Some("f628312e9fdf8686374cb01a69425c41732529d540860311f16f37cbc32cfe9b"),
+        available: true,
+        streaming: false,
+        family: Family::Transducer,
+        languages: ENGLISH,
+        replaced_archives: false,
     },
     ModelDef {
         id: WHISPER_TINY_MODEL_ID,
@@ -161,9 +405,46 @@ const MODELS: &[ModelDef] = &[
         engine_key: Some("whisper"),
         company: Some("OpenAI"),
         size_bytes: 118_071_777,
-        url: WHISPER_TINY_ARCHIVE,
+        url: asr_archive!("sherpa-onnx-whisper-tiny.en.tar.bz2"),
+        sha256: WHISPER_TINY_EN_SHA256,
         available: true,
         streaming: false,
+        family: Family::Whisper,
+        languages: ENGLISH,
+        replaced_archives: false,
+    },
+    ModelDef {
+        id: CANARY_180M_FLASH_MODEL_ID,
+        name: "Canary 180M Flash (en/de/es/fr)",
+        kind: "stt",
+        engine_key: Some("canary"),
+        company: Some("NVIDIA"),
+        size_bytes: 153_692_328,
+        url: asr_archive!("sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8.tar.bz2"),
+        sha256: Some("7a38ed8b13f014ad632b09ff8d22e0c6f1359dd046af9235d281dfae841b9ab9"),
+        available: true,
+        streaming: false,
+        family: Family::Canary,
+        languages: CANARY_LANGS,
+        replaced_archives: false,
+    },
+    ModelDef {
+        id: SENSE_VOICE_MODEL_ID,
+        name: "SenseVoice Small (zh/en/ja/ko/yue)",
+        kind: "stt",
+        engine_key: Some("sense-voice"),
+        company: Some("Alibaba FunASR"),
+        // The original FunAudioLLM/SenseVoiceSmall export. The 2025-09-09
+        // archive is a Cantonese fine-tune (ASLP-lab WSYue-ASR) and garbles
+        // English and Japanese.
+        size_bytes: 163_002_883,
+        url: asr_archive!("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2"),
+        sha256: Some("7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e"),
+        available: true,
+        streaming: false,
+        family: Family::SenseVoice,
+        languages: SENSE_VOICE_LANGS,
+        replaced_archives: false,
     },
     ModelDef {
         id: WHISPER_BASE_MODEL_ID,
@@ -172,20 +453,89 @@ const MODELS: &[ModelDef] = &[
         engine_key: Some("whisper"),
         company: Some("OpenAI"),
         size_bytes: 208_576_005,
-        url: WHISPER_BASE_ARCHIVE,
+        url: asr_archive!("sherpa-onnx-whisper-base.en.tar.bz2"),
+        sha256: WHISPER_BASE_EN_SHA256,
         available: true,
         streaming: false,
+        family: Family::Whisper,
+        languages: ENGLISH,
+        replaced_archives: false,
     },
     ModelDef {
-        id: PARAKEET_TDT_06B_MODEL_ID,
-        name: "Parakeet TDT 0.6B (Multilingual)",
+        id: WHISPER_BASE_MULTI_MODEL_ID,
+        name: "Whisper Base (Multilingual)",
+        kind: "stt",
+        engine_key: Some("whisper"),
+        company: Some("OpenAI"),
+        size_bytes: 207_557_382,
+        url: asr_archive!("sherpa-onnx-whisper-base.tar.bz2"),
+        sha256: WHISPER_BASE_SHA256,
+        available: true,
+        streaming: false,
+        family: Family::Whisper,
+        languages: WHISPER_MULTI,
+        replaced_archives: false,
+    },
+    ModelDef {
+        id: OMNILINGUAL_ASR_MODEL_ID,
+        name: "Omnilingual ASR 300M v2 (1600+ Languages)",
+        kind: "stt",
+        engine_key: Some("omnilingual"),
+        company: Some("Meta"),
+        size_bytes: 292_313_120,
+        url: asr_archive!("sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-v2-int8-2026-02-05.tar.bz2"),
+        sha256: Some("951b32409aade32bd525310bb39e9666773ba3fc611a39e817f620936d76c631"),
+        available: true,
+        streaming: false,
+        family: Family::Omnilingual,
+        languages: OMNILINGUAL_LANGS,
+        // Was the v1 archive (…-ctc-int8-2025-11-12).
+        replaced_archives: true,
+    },
+    ModelDef {
+        id: PARAKEET_TDT_V2_MODEL_ID,
+        name: "Parakeet TDT 0.6B v2 (English)",
         kind: "stt",
         engine_key: Some("parakeet"),
         company: Some("NVIDIA"),
-        size_bytes: 487_170_055,
-        url: PARAKEET_TDT_06B_ARCHIVE,
+        size_bytes: 482_440_461,
+        url: asr_archive!("sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2"),
+        sha256: Some("6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714"),
         available: true,
         streaming: false,
+        family: Family::Transducer,
+        languages: ENGLISH,
+        replaced_archives: false,
+    },
+    ModelDef {
+        id: PARAKEET_TDT_06B_MODEL_ID,
+        name: "Parakeet TDT 0.6B v3 (Multilingual)",
+        kind: "stt",
+        engine_key: Some("parakeet"),
+        company: Some("NVIDIA"),
+        size_bytes: 487_211_443,
+        url: asr_archive!("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2"),
+        sha256: Some("1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9"),
+        available: true,
+        streaming: false,
+        family: Family::Transducer,
+        languages: PARAKEET_EU,
+        replaced_archives: false,
+    },
+    ModelDef {
+        id: PARAKEET_TDT_ULTRA_MODEL_ID,
+        name: "Parakeet TDT 0.6B Ultra (Multilingual)",
+        kind: "stt",
+        engine_key: Some("parakeet"),
+        company: Some("NVIDIA"),
+        size_bytes: 487_134_290,
+        url: asr_archive!("sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8.tar.bz2"),
+        sha256: Some("d216b71d7f628b3f2f2a20ee7ead39ff0b075984959eb4bf6ddf8dc8da737c09"),
+        available: true,
+        streaming: false,
+        family: Family::Transducer,
+        languages: PARAKEET_EU,
+        replaced_archives: false,
     },
     ModelDef {
         id: PARAKEET_UNIFIED_EN_MODEL_ID,
@@ -194,9 +544,28 @@ const MODELS: &[ModelDef] = &[
         engine_key: Some("parakeet"),
         company: Some("NVIDIA"),
         size_bytes: 501_350_460,
-        url: PARAKEET_UNIFIED_EN_ARCHIVE,
+        url: asr_archive!("sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2"),
+        sha256: Some("99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150"),
         available: true,
         streaming: false,
+        family: Family::Transducer,
+        languages: ENGLISH,
+        replaced_archives: false,
+    },
+    ModelDef {
+        id: WHISPER_DISTIL_LARGE_V35_MODEL_ID,
+        name: "Whisper Distil Large v3.5 (en)",
+        kind: "stt",
+        engine_key: Some("whisper"),
+        company: Some("OpenAI"),
+        size_bytes: 528_659_059,
+        url: asr_archive!("sherpa-onnx-whisper-distil-large-v3.5.tar.bz2"),
+        sha256: Some("ec874c7346d24ef8063e05430ede616d66d80a410360283099d0bdf659187b1d"),
+        available: true,
+        streaming: false,
+        family: Family::Whisper,
+        languages: ENGLISH,
+        replaced_archives: false,
     },
     ModelDef {
         id: WHISPER_TURBO_MODEL_ID,
@@ -205,9 +574,13 @@ const MODELS: &[ModelDef] = &[
         engine_key: Some("whisper"),
         company: Some("OpenAI"),
         size_bytes: 563_790_207,
-        url: WHISPER_TURBO_ARCHIVE,
+        url: asr_archive!("sherpa-onnx-whisper-turbo.tar.bz2"),
+        sha256: WHISPER_TURBO_SHA256,
         available: true,
         streaming: false,
+        family: Family::Whisper,
+        languages: WHISPER_MULTI,
+        replaced_archives: false,
     },
     ModelDef {
         id: WHISPER_SMALL_MODEL_ID,
@@ -216,31 +589,43 @@ const MODELS: &[ModelDef] = &[
         engine_key: Some("whisper"),
         company: Some("OpenAI"),
         size_bytes: 635_693_775,
-        url: WHISPER_SMALL_ARCHIVE,
+        url: asr_archive!("sherpa-onnx-whisper-small.en.tar.bz2"),
+        sha256: WHISPER_SMALL_EN_SHA256,
         available: true,
         streaming: false,
+        family: Family::Whisper,
+        languages: ENGLISH,
+        replaced_archives: false,
     },
     ModelDef {
-        id: WHISPER_MEDIUM_MODEL_ID,
-        name: "Whisper Medium (en)",
+        id: WHISPER_SMALL_MULTI_MODEL_ID,
+        name: "Whisper Small (Multilingual)",
         kind: "stt",
         engine_key: Some("whisper"),
         company: Some("OpenAI"),
-        size_bytes: 1_905_872_689,
-        url: WHISPER_MEDIUM_ARCHIVE,
+        size_bytes: 639_387_718,
+        url: asr_archive!("sherpa-onnx-whisper-small.tar.bz2"),
+        sha256: WHISPER_SMALL_SHA256,
         available: true,
         streaming: false,
+        family: Family::Whisper,
+        languages: WHISPER_MULTI,
+        replaced_archives: false,
     },
     ModelDef {
-        id: OMNILINGUAL_ASR_MODEL_ID,
-        name: "Omnilingual ASR 300M (1600+ Languages)",
+        id: QWEN3_ASR_MODEL_ID,
+        name: "Qwen3-ASR 0.6B (int8)",
         kind: "stt",
-        engine_key: Some("omnilingual"),
-        company: Some("Meta"),
-        size_bytes: 292_571_207,
-        url: OMNILINGUAL_ASR_ARCHIVE,
+        engine_key: Some("qwen3"),
+        company: Some("Alibaba Qwen"),
+        size_bytes: 878_702_423,
+        url: asr_archive!("sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2"),
+        sha256: Some("393f8a14e2f5fb96746aaab342997a40641001fbd5bf9592a080a8329178ee96"),
         available: true,
         streaming: false,
+        family: Family::Qwen3,
+        languages: QWEN3_LANGS,
+        replaced_archives: false,
     },
     ModelDef {
         id: COHERE_TRANSCRIBE_MODEL_ID,
@@ -249,11 +634,46 @@ const MODELS: &[ModelDef] = &[
         engine_key: Some("cohere"),
         company: Some("Cohere"),
         size_bytes: 1_699_791_751,
-        url: COHERE_TRANSCRIBE_ARCHIVE,
+        url: asr_archive!("sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01.tar.bz2"),
+        sha256: Some("bd582588d50685a795dcd2807ab77e11361b8312d96c53884682def45ab4206d"),
         available: true,
         streaming: false,
+        family: Family::Cohere,
+        languages: COHERE_LANGS,
+        replaced_archives: false,
+    },
+    ModelDef {
+        id: WHISPER_MEDIUM_MODEL_ID,
+        name: "Whisper Medium (en)",
+        kind: "stt",
+        engine_key: Some("whisper"),
+        company: Some("OpenAI"),
+        size_bytes: 1_905_872_689,
+        url: asr_archive!("sherpa-onnx-whisper-medium.en.tar.bz2"),
+        sha256: WHISPER_MEDIUM_EN_SHA256,
+        available: true,
+        streaming: false,
+        family: Family::Whisper,
+        languages: ENGLISH,
+        replaced_archives: false,
     },
 ];
+
+// These archives predate GitHub's published asset digests. The values were
+// computed from the release assets on 2026-12-03; `None` means not pinned.
+const WHISPER_TINY_EN_SHA256: Option<&str> =
+    Some("2bd6cf965c8bb3e068ef9fa2191387ee63a9dfa2a4e37582a8109641c20005dd");
+const WHISPER_BASE_EN_SHA256: Option<&str> =
+    Some("475bc7052ce299c007f6d5d5407ba8601f819a2867f6eecee510ed17df581542");
+const WHISPER_BASE_SHA256: Option<&str> =
+    Some("911b2083efd7c0dca2ac3b358b75222660dc09fb716d64fbfc417ba6c99ff3de");
+const WHISPER_SMALL_EN_SHA256: Option<&str> =
+    Some("0cdba2b8aaab69e04847f3427cc9709574112e67913a1a84b7fec3a8729faa9a");
+const WHISPER_SMALL_SHA256: Option<&str> =
+    Some("486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6");
+const WHISPER_TURBO_SHA256: Option<&str> =
+    Some("b11acbbcd660b44a8e0df33724feb5aaa709cf65668f2823d59f656312544f22");
+const WHISPER_MEDIUM_EN_SHA256: Option<&str> = None;
 
 fn model_def(id: &str) -> Option<&'static ModelDef> {
     MODELS.iter().find(|m| m.id == id)
@@ -346,15 +766,12 @@ pub fn model_dir_for(id: &str) -> PathBuf {
     }
 }
 
+fn family(id: &str) -> Option<Family> {
+    model_def(id).map(|def| def.family)
+}
+
 pub fn is_whisper_model(id: &str) -> bool {
-    matches!(
-        id,
-        WHISPER_TINY_MODEL_ID
-            | WHISPER_BASE_MODEL_ID
-            | WHISPER_SMALL_MODEL_ID
-            | WHISPER_TURBO_MODEL_ID
-            | WHISPER_MEDIUM_MODEL_ID
-    )
+    family(id) == Some(Family::Whisper)
 }
 
 pub fn caption_model_dir() -> PathBuf {
@@ -362,30 +779,72 @@ pub fn caption_model_dir() -> PathBuf {
 }
 
 pub fn is_caption_model_ready() -> bool {
-    let dir = caption_model_dir();
-    valid_file_size(&dir.join("encoder.onnx"), STREAMING_PART_MIN_BYTES).is_some()
-        && valid_file_size(&dir.join("decoder.onnx"), STREAMING_PART_MIN_BYTES).is_some()
-        && valid_file_size(&dir.join("joiner.onnx"), STREAMING_PART_MIN_BYTES).is_some()
-        && valid_file_size(&dir.join("tokens.txt"), TOKENS_MIN_BYTES).is_some()
+    is_model_installed(CAPTION_MODEL_ID)
 }
 
+/// Selectable models decoded by the online (streaming) recognizer.
 pub fn is_streaming_model(id: &str) -> bool {
-    matches!(
-        id,
-        PARAKEET_STREAMING_MODEL_ID | FASTCONFORMER_STREAMING_80MS_MODEL_ID
-    )
+    model_def(id).is_some_and(|def| def.streaming)
 }
 
 pub fn is_transducer_model(id: &str) -> bool {
-    matches!(id, PARAKEET_TDT_06B_MODEL_ID | PARAKEET_UNIFIED_EN_MODEL_ID)
+    family(id) == Some(Family::Transducer)
 }
 
 pub fn is_omnilingual_model(id: &str) -> bool {
-    id == OMNILINGUAL_ASR_MODEL_ID
+    family(id) == Some(Family::Omnilingual)
 }
 
 pub fn is_cohere_model(id: &str) -> bool {
-    id == COHERE_TRANSCRIBE_MODEL_ID
+    family(id) == Some(Family::Cohere)
+}
+
+/// The offline engine that decodes `id`. Streaming, caption, KWS and VAD
+/// entries have none. Unknown ids get the default Parakeet CTC engine, which
+/// is what the app has always done for them.
+pub fn engine_kind(id: &str) -> ModelKind {
+    match family(id) {
+        Some(Family::Whisper) => ModelKind::Whisper,
+        Some(Family::Transducer) => ModelKind::NemoTransducer,
+        Some(Family::Omnilingual) => ModelKind::OmnilingualCtc,
+        Some(Family::Cohere) => ModelKind::CohereTranscribe,
+        Some(Family::Canary) => ModelKind::Canary,
+        Some(Family::Qwen3) => ModelKind::Qwen3Asr,
+        Some(Family::Moonshine) => ModelKind::Moonshine,
+        Some(Family::SenseVoice) => ModelKind::SenseVoice,
+        _ => ModelKind::NemoCtc,
+    }
+}
+
+/// The language to hand the engine for `id`, given the Language setting.
+/// English-only models always get "en" (a Whisper-style multilingual
+/// tokenizer would otherwise translate or garble), models that cannot take a
+/// language get "auto", and the rest get the setting.
+pub fn effective_language(id: &str, setting: &str) -> String {
+    let Some(def) = model_def(id) else {
+        return setting.to_string();
+    };
+    let setting = setting.trim();
+    if def.languages.codes == ["en"] {
+        return "en".to_string();
+    }
+    if !def.languages.forced {
+        return "auto".to_string();
+    }
+    setting.to_string()
+}
+
+/// Language tag for a multilingual streaming model's session, `None` to let
+/// it detect (or for a model with no language prompt).
+pub fn streaming_language(id: &str, setting: &str) -> Option<String> {
+    let def = model_def(id)?;
+    let setting = setting.trim();
+    (def.streaming
+        && def.languages.forced
+        && !setting.is_empty()
+        && setting != "auto"
+        && def.languages.codes.contains(&setting))
+    .then(|| setting.to_string())
 }
 
 fn valid_file_size(path: &Path, min_bytes: u64) -> Option<u64> {
@@ -393,98 +852,289 @@ fn valid_file_size(path: &Path, min_bytes: u64) -> Option<u64> {
     (metadata.is_file() && metadata.len() >= min_bytes).then_some(metadata.len())
 }
 
-fn is_nemo_ctc_ready(id: &str) -> bool {
-    let dir = model_dir_for(id);
-    let model = valid_file_size(&dir.join("model.int8.onnx"), MODEL_MIN_BYTES)
-        .or_else(|| valid_file_size(&dir.join("model.onnx"), MODEL_MIN_BYTES));
-    model.is_some() && valid_file_size(&dir.join("tokens.txt"), TOKENS_MIN_BYTES).is_some()
+fn is_safe_relative_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.bytes().any(|b| b < 0x20 || b == 0x7f)
 }
 
-fn is_parakeet_ready() -> bool {
-    let dir = stt_model_dir();
-    let model = valid_file_size(&dir.join("model.int8.onnx"), MODEL_MIN_BYTES)
-        .or_else(|| valid_file_size(&dir.join("model.onnx"), MODEL_MIN_BYTES));
-    model.is_some() && valid_file_size(&dir.join("tokens.txt"), TOKENS_MIN_BYTES).is_some()
+/// Scans an ONNX protobuf file for `TensorProto.external_data` `location` entries
+/// (`StringStringEntryProto { key: "location", value: "<filename>" }`) using a
+/// bounded streaming buffer so large models do not allocate hundreds of MB.
+pub(crate) fn onnx_external_data_files(onnx_path: &Path) -> std::io::Result<Vec<String>> {
+    scan_onnx_external_data(File::open(onnx_path)?, EXTERNAL_DATA_SCAN_CHUNK)
 }
 
-fn is_whisper_ready(id: &str) -> bool {
-    let dir = model_dir_for(id);
-    if !dir.exists() {
-        return false;
-    }
-    let has_part = |needle: &str| -> bool {
-        if valid_file_size(&dir.join(format!("{needle}.onnx")), WHISPER_PART_MIN_BYTES).is_some() {
-            return true;
-        }
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            entries.flatten().any(|e| {
-                let n = e.file_name().to_string_lossy().to_lowercase();
-                n.ends_with(".onnx")
-                    && n.contains(needle)
-                    && valid_file_size(&e.path(), WHISPER_PART_MIN_BYTES).is_some()
-            })
+const EXTERNAL_DATA_SCAN_CHUNK: usize = 256 * 1024;
+const EXTERNAL_DATA_MARKER: &[u8] = b"\x0a\x08location\x12";
+/// Longest location record the scanner accepts: marker, a two-byte varint and
+/// a 256-byte name. Every match that starts before the last `OVERLAP` bytes of
+/// the buffer is therefore complete, and the rest is carried to the next read.
+const EXTERNAL_DATA_SCAN_OVERLAP: usize = 512;
+
+fn scan_onnx_external_data(mut reader: impl Read, chunk_size: usize) -> std::io::Result<Vec<String>> {
+    const OVERLAP: usize = EXTERNAL_DATA_SCAN_OVERLAP;
+    let finder = memchr::memmem::Finder::new(EXTERNAL_DATA_MARKER);
+    let mut buf = vec![0u8; chunk_size + OVERLAP];
+    let mut carry = 0usize;
+    let mut locations = Vec::new();
+    let mut seen = HashSet::new();
+
+    loop {
+        // A short read is not the end of the file: only `0` is.
+        let n = match reader.read(&mut buf[carry..carry + chunk_size]) {
+            Ok(n) => n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let eof = n == 0;
+        let total = carry + n;
+        let data = &buf[..total];
+        // Matches starting in the carried tail are handled on the next pass,
+        // when the bytes after them have arrived. At EOF everything is final.
+        let limit = if eof {
+            total
         } else {
-            false
+            total.saturating_sub(OVERLAP)
+        };
+
+        for start in finder.find_iter(data) {
+            if start >= limit {
+                break;
+            }
+            let mut pos = start + EXTERNAL_DATA_MARKER.len();
+            // Protobuf base-128 varint length; names longer than 256 bytes
+            // are not filenames this app accepts.
+            let mut str_len = 0usize;
+            let mut shift = 0u32;
+            let mut valid_varint = false;
+            while pos < total && shift < 21 {
+                let byte = data[pos];
+                pos += 1;
+                str_len |= ((byte & 0x7f) as usize) << shift;
+                if byte & 0x80 == 0 {
+                    valid_varint = true;
+                    break;
+                }
+                shift += 7;
+            }
+            if valid_varint && (1..=256).contains(&str_len) && pos + str_len <= total {
+                if let Ok(name) = std::str::from_utf8(&data[pos..pos + str_len]) {
+                    if is_safe_relative_filename(name) && seen.insert(name.to_string()) {
+                        locations.push(name.to_string());
+                    }
+                }
+            }
         }
-    };
-    let has_tokens = valid_file_size(&dir.join("tokens.txt"), TOKENS_MIN_BYTES).is_some()
-        || std::fs::read_dir(&dir).map_or(false, |entries| {
+
+        if eof {
+            break;
+        }
+        carry = total - limit;
+        buf.copy_within(limit..total, 0);
+    }
+
+    Ok(locations)
+}
+
+type ExternalDataCache = HashMap<PathBuf, (u64, Option<SystemTime>, Vec<String>)>;
+
+fn cached_onnx_external_data_files(onnx_path: &Path) -> Option<Vec<String>> {
+    static CACHE: OnceLock<Mutex<ExternalDataCache>> = OnceLock::new();
+    let meta = std::fs::metadata(onnx_path).ok()?;
+    let len = meta.len();
+    let modified = meta.modified().ok();
+    let key = onnx_path.to_path_buf();
+
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_len, cached_mod, refs)) = guard.get(&key) {
+            if *cached_len == len && *cached_mod == modified {
+                return Some(refs.clone());
+            }
+        }
+    }
+
+    let refs = onnx_external_data_files(onnx_path).ok()?;
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, (len, modified, refs.clone()));
+    }
+    Some(refs)
+}
+
+/// Returns the first missing or empty external ONNX data filename referenced by
+/// `onnx_path`, or `None` when all referenced external weights are present.
+pub(crate) fn missing_onnx_external_data(onnx_path: &Path) -> Option<String> {
+    let dir = onnx_path.parent()?;
+    cached_onnx_external_data_files(onnx_path)?
+        .into_iter()
+        .find(|rel_name| valid_file_size(&dir.join(rel_name), 1).is_none())
+}
+
+/// The model file whose name contains `needle`, at least `min` bytes,
+/// preferring `<needle>.int8.onnx`/`<needle>.onnx` and then int8 builds.
+fn find_part(dir: &Path, needle: &str, extensions: &[&str], min: u64) -> Option<PathBuf> {
+    for ext in extensions {
+        for name in [format!("{needle}.int8{ext}"), format!("{needle}{ext}")] {
+            let candidate = dir.join(name);
+            if valid_file_size(&candidate, min).is_some() {
+                return Some(candidate);
+            }
+        }
+    }
+    let mut hits: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                let lower = n.to_lowercase();
+                extensions.iter().any(|ext| lower.ends_with(ext))
+                    && lower.contains(needle)
+                    && valid_file_size(p, min).is_some()
+            })
+        })
+        .collect();
+    hits.sort_by_key(|p| {
+        (
+            !p.to_string_lossy().to_lowercase().contains(".int8."),
+            p.clone(),
+        )
+    });
+    hits.into_iter().next()
+}
+
+fn has_tokens_file(dir: &Path) -> bool {
+    valid_file_size(&dir.join("tokens.txt"), TOKENS_MIN_BYTES).is_some()
+        || std::fs::read_dir(dir).is_ok_and(|entries| {
             entries.flatten().any(|e| {
                 let n = e.file_name().to_string_lossy().to_lowercase();
                 n.contains("tokens")
                     && n.ends_with(".txt")
                     && valid_file_size(&e.path(), TOKENS_MIN_BYTES).is_some()
             })
-        });
-
-    has_part("encoder") && has_part("decoder") && has_tokens
+        })
 }
 
-fn is_transducer_ready(id: &str) -> bool {
-    let dir = model_dir_for(id);
-    valid_file_size(&dir.join("encoder.onnx"), MODEL_MIN_BYTES).is_some()
+/// Every ONNX file found is complete (no missing external weights).
+fn external_data_complete(parts: &[&Path]) -> bool {
+    parts
+        .iter()
+        .all(|part| missing_onnx_external_data(part).is_none())
+}
+
+fn is_nemo_ctc_ready_in(dir: &Path) -> bool {
+    let model = valid_file_size(&dir.join("model.int8.onnx"), MODEL_MIN_BYTES)
+        .map(|_| dir.join("model.int8.onnx"))
+        .or_else(|| {
+            valid_file_size(&dir.join("model.onnx"), MODEL_MIN_BYTES).map(|_| dir.join("model.onnx"))
+        });
+    model.is_some_and(|m| external_data_complete(&[&m]))
+        && valid_file_size(&dir.join("tokens.txt"), TOKENS_MIN_BYTES).is_some()
+}
+
+fn is_whisper_ready_in(dir: &Path) -> bool {
+    let encoder = find_part(dir, "encoder", &[".onnx"], WHISPER_PART_MIN_BYTES);
+    let decoder = find_part(dir, "decoder", &[".onnx"], WHISPER_PART_MIN_BYTES);
+    match (encoder, decoder) {
+        (Some(encoder), Some(decoder)) => {
+            external_data_complete(&[&encoder, &decoder]) && has_tokens_file(dir)
+        }
+        _ => false,
+    }
+}
+
+fn is_transducer_ready_in(dir: &Path) -> bool {
+    let encoder = dir.join("encoder.onnx");
+    valid_file_size(&encoder, MODEL_MIN_BYTES).is_some()
+        && valid_file_size(&dir.join("decoder.onnx"), STREAMING_PART_MIN_BYTES).is_some()
+        && valid_file_size(&dir.join("joiner.onnx"), STREAMING_PART_MIN_BYTES).is_some()
+        && valid_file_size(&dir.join("tokens.txt"), TOKENS_MIN_BYTES).is_some()
+        && external_data_complete(&[&encoder])
+}
+
+fn is_caption_ready_in(dir: &Path) -> bool {
+    valid_file_size(&dir.join("encoder.onnx"), STREAMING_PART_MIN_BYTES).is_some()
         && valid_file_size(&dir.join("decoder.onnx"), STREAMING_PART_MIN_BYTES).is_some()
         && valid_file_size(&dir.join("joiner.onnx"), STREAMING_PART_MIN_BYTES).is_some()
         && valid_file_size(&dir.join("tokens.txt"), TOKENS_MIN_BYTES).is_some()
 }
 
+/// Encoder-decoder models (Cohere, Canary): `encoder*.onnx`, `decoder*.onnx`
+/// with their external weights, and a tokens file.
+fn is_encoder_decoder_ready_in(dir: &Path) -> bool {
+    let encoder = find_part(dir, "encoder", &[".onnx"], MODEL_MIN_BYTES);
+    let decoder = find_part(dir, "decoder", &[".onnx"], MODEL_MIN_BYTES);
+    match (encoder, decoder) {
+        (Some(encoder), Some(decoder)) => {
+            external_data_complete(&[&encoder, &decoder]) && has_tokens_file(dir)
+        }
+        _ => false,
+    }
+}
+
+fn is_qwen3_ready_in(dir: &Path) -> bool {
+    let parts = [
+        find_part(dir, "conv_frontend", &[".onnx"], STREAMING_PART_MIN_BYTES),
+        find_part(dir, "encoder", &[".onnx"], MODEL_MIN_BYTES),
+        find_part(dir, "decoder", &[".onnx"], MODEL_MIN_BYTES),
+    ];
+    let tokenizer = dir.join("tokenizer");
+    let tokenizer_ok = std::fs::read_dir(&tokenizer).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|e| e.path().is_file() && valid_file_size(&e.path(), 1).is_some())
+    });
+    tokenizer_ok
+        && parts.iter().all(Option::is_some)
+        && external_data_complete(&parts.iter().flatten().map(PathBuf::as_path).collect::<Vec<_>>())
+}
+
+fn is_moonshine_ready_in(dir: &Path) -> bool {
+    find_part(dir, "encoder", &[".ort", ".onnx"], STREAMING_PART_MIN_BYTES).is_some()
+        && find_part(dir, "decoder", &[".ort", ".onnx"], STREAMING_PART_MIN_BYTES).is_some()
+        && valid_file_size(&dir.join("tokens.txt"), TOKENS_MIN_BYTES).is_some()
+}
+
 pub fn is_omnilingual_ready(id: &str) -> bool {
-    is_nemo_ctc_ready(id)
+    is_nemo_ctc_ready_in(&model_dir_for(id))
 }
 
 pub fn is_cohere_ready(id: &str) -> bool {
-    let dir = model_dir_for(id);
-    if !dir.exists() {
+    is_encoder_decoder_ready_in(&model_dir_for(id))
+}
+
+/// Whether `dir` holds a usable install of catalog entry `id`. Installs are
+/// checked in their staging directory before they replace the live one.
+fn is_model_ready_in(id: &str, dir: &Path) -> bool {
+    let Some(family) = family(id) else {
+        return false;
+    };
+    if !dir.is_dir() {
         return false;
     }
-    let has_part = |needle: &str| -> bool {
-        if valid_file_size(&dir.join(format!("{needle}.int8.onnx")), MODEL_MIN_BYTES).is_some()
-            || valid_file_size(&dir.join(format!("{needle}.onnx")), MODEL_MIN_BYTES).is_some()
-        {
-            return true;
+    match family {
+        Family::DefaultCtc | Family::Omnilingual | Family::StreamingCtc => {
+            is_nemo_ctc_ready_in(dir)
         }
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            entries.flatten().any(|e| {
-                let n = e.file_name().to_string_lossy().to_lowercase();
-                n.ends_with(".onnx")
-                    && n.contains(needle)
-                    && valid_file_size(&e.path(), MODEL_MIN_BYTES).is_some()
-            })
-        } else {
-            false
+        Family::SenseVoice => is_nemo_ctc_ready_in(dir),
+        Family::Transducer | Family::StreamingTransducer => is_transducer_ready_in(dir),
+        Family::Caption => is_caption_ready_in(dir),
+        Family::Kws => {
+            valid_tokens_file(&dir.join("tokens.txt"))
+                && KWS_PART_NAMES
+                    .iter()
+                    .all(|part| kws_model_file(dir, part).is_some())
         }
-    };
-    let has_tokens = valid_file_size(&dir.join("tokens.txt"), TOKENS_MIN_BYTES).is_some()
-        || std::fs::read_dir(&dir).map_or(false, |entries| {
-            entries.flatten().any(|e| {
-                let n = e.file_name().to_string_lossy().to_lowercase();
-                n.contains("tokens")
-                    && n.ends_with(".txt")
-                    && valid_file_size(&e.path(), TOKENS_MIN_BYTES).is_some()
-            })
-        });
-
-    has_part("encoder") && has_part("decoder") && has_tokens
+        Family::Whisper => is_whisper_ready_in(dir),
+        Family::Cohere | Family::Canary => is_encoder_decoder_ready_in(dir),
+        Family::Qwen3 => is_qwen3_ready_in(dir),
+        Family::Moonshine => is_moonshine_ready_in(dir),
+        Family::Vad => false,
+    }
 }
 
 pub fn kws_model_dir() -> PathBuf {
@@ -554,20 +1204,34 @@ pub fn is_stt_model_ready() -> bool {
 
 pub fn is_model_installed(id: &str) -> bool {
     match id {
-        STT_MODEL_ID => is_parakeet_ready(),
         VAD_MODEL_ID => is_vad_ready(),
-        KWS_MODEL_ID => is_kws_ready(),
-        FASTCONFORMER_STREAMING_80MS_MODEL_ID => is_nemo_ctc_ready(id),
-        PARAKEET_TDT_06B_MODEL_ID | PARAKEET_UNIFIED_EN_MODEL_ID => is_transducer_ready(id),
-        PARAKEET_STREAMING_MODEL_ID | CAPTION_MODEL_ID => is_transducer_ready(id),
-        WHISPER_TINY_MODEL_ID
-        | WHISPER_BASE_MODEL_ID
-        | WHISPER_SMALL_MODEL_ID
-        | WHISPER_TURBO_MODEL_ID
-        | WHISPER_MEDIUM_MODEL_ID => is_whisper_ready(id),
-        OMNILINGUAL_ASR_MODEL_ID => is_omnilingual_ready(id),
-        COHERE_TRANSCRIBE_MODEL_ID => is_cohere_ready(id),
-        _ => false,
+        _ => is_model_ready_in(id, &model_dir_for(id)),
+    }
+}
+
+/// The archive file name a catalog URL points at.
+fn archive_name(url: &str) -> &str {
+    url.rsplit('/').next().unwrap_or(url)
+}
+
+/// Installed, but from an archive the catalog has since replaced. Downloading
+/// the model again installs the new archive in place of the old one.
+pub fn is_model_outdated(id: &str) -> bool {
+    let Some(def) = model_def(id) else {
+        return false;
+    };
+    if def.family == Family::Vad || !is_model_installed(id) {
+        return false;
+    }
+    match std::fs::read_to_string(model_dir_for(id).join(SOURCE_MARKER)) {
+        Ok(source) => {
+            let source = source.trim();
+            source != archive_name(def.url)
+                && !(id == STT_MODEL_ID && source == archive_name(PARAKEET_ARCHIVE))
+        }
+        // Installed before markers existed: only entries whose archive
+        // changed since then are out of date.
+        Err(_) => def.replaced_archives,
     }
 }
 
@@ -624,6 +1288,10 @@ pub fn catalog() -> Vec<ModelInfo> {
             installed: is_model_installed(def.id),
             available: def.available,
             streaming: def.streaming,
+            languages: def.languages.codes.iter().map(|c| c.to_string()).collect(),
+            language_auto: def.languages.auto,
+            language_forced: def.languages.forced,
+            outdated: is_model_outdated(def.id),
         })
         .collect()
 }
@@ -641,6 +1309,32 @@ fn copy_model_file(src: &Path, dst: &Path) -> std::io::Result<()> {
         .open(dst)?;
     std::io::copy(&mut input, &mut output)?;
     Ok(())
+}
+
+/// How long a download may go without receiving a byte before the attempt is
+/// abandoned (and resumed). GitHub's CDN stalls for several seconds at times;
+/// 5 s restarted large downloads that would have recovered.
+const DOWNLOAD_INACTIVITY: std::time::Duration = std::time::Duration::from_secs(30);
+/// Attempts per download; later attempts resume with an HTTP Range request.
+const DOWNLOAD_ATTEMPTS: usize = 4;
+#[cfg(not(test))]
+const DOWNLOAD_BACKOFF_MS: [u64; DOWNLOAD_ATTEMPTS - 1] = [1_000, 3_000, 8_000];
+#[cfg(test)]
+const DOWNLOAD_BACKOFF_MS: [u64; DOWNLOAD_ATTEMPTS - 1] = [10, 20, 40];
+
+/// What a finished download must match.
+#[derive(Clone, Copy)]
+struct Expected<'a> {
+    sha256: &'a str,
+    size: u64,
+}
+
+fn cancelled_error() -> CoreError {
+    CoreError::Download("download cancelled by user".to_string())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn download_to(url: &str, dest: &Path) -> Result<()> {
@@ -661,13 +1355,7 @@ pub fn download_to_with_progress_cancel(
     on_progress: &mut dyn FnMut(u64, u64),
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<()> {
-    download_with_timeout(
-        url,
-        dest,
-        on_progress,
-        is_cancelled,
-        std::time::Duration::from_secs(5),
-    )
+    download_with_timeout(url, dest, on_progress, is_cancelled, DOWNLOAD_INACTIVITY)
 }
 
 fn download_with_timeout(
@@ -677,66 +1365,48 @@ fn download_with_timeout(
     is_cancelled: &dyn Fn() -> bool,
     inactivity: std::time::Duration,
 ) -> Result<()> {
+    download_verified(url, dest, None, on_progress, is_cancelled, inactivity)
+}
+
+/// One attempt failed in a way another attempt may fix.
+enum AttemptError {
+    Retry(CoreError),
+    Fatal(CoreError),
+}
+
+/// Parses `Content-Range: bytes <start>-<end>/<total>` into (start, total).
+fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
+    let rest = value.trim().strip_prefix("bytes ")?;
+    let (range, total) = rest.split_once('/')?;
+    let start = range.split_once('-')?.0.trim().parse().ok()?;
+    Some((start, total.trim().parse().ok()))
+}
+
+/// Downloads `url` to `dest` through `<dest>.part`, retrying with backoff and
+/// resuming with HTTP Range after a dropped connection or a stall. With
+/// `expected`, the size and SHA-256 must match before `dest` is written.
+fn download_verified(
+    url: &str,
+    dest: &Path,
+    expected: Option<Expected<'_>>,
+    on_progress: &mut dyn FnMut(u64, u64),
+    is_cancelled: &dyn Fn() -> bool,
+    inactivity: std::time::Duration,
+) -> Result<()> {
+    use sha2::Digest;
     if is_cancelled() {
-        return Err(CoreError::Download(
-            "download cancelled by user".to_string(),
-        ));
+        return Err(cancelled_error());
     }
     if let Some(parent) = dest.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(CoreError::Io)?;
         }
     }
-
-    let (agent, body_started) = super::download::agent_with_inactivity_timeout(inactivity);
-
-    let user_agent = concat!(
-        "OpenDictate/",
-        env!("CARGO_PKG_VERSION"),
-        " (Desktop; Tauri)"
-    );
-    let response = agent
-        .get(url)
-        .header("User-Agent", user_agent)
-        .call()
-        .map_err(|e| {
-            if is_cancelled() {
-                CoreError::Download("download cancelled by user".into())
-            } else {
-                CoreError::Download(format!("failed to fetch {url}: {e}"))
-            }
-        })?;
-    body_started.store(true, std::sync::atomic::Ordering::Relaxed);
-
-    if is_cancelled() {
-        return Err(CoreError::Download(
-            "download cancelled by user".to_string(),
-        ));
-    }
-
-    let total = response
-        .headers()
-        .get("content-length")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
-
-    // Immediately emit initial progress so the UI progress bar appears right away.
-    on_progress(0, total);
-
-    if is_cancelled() {
-        return Err(CoreError::Download(
-            "download cancelled by user".to_string(),
-        ));
-    }
-
     let part_name = match dest.file_name() {
         Some(name) => format!("{}.part", name.to_string_lossy()),
         None => "download.part".to_string(),
     };
     let part_path = dest.with_file_name(part_name);
-
-    let mut body = response.into_body().into_reader();
     // O_EXCL: never follow a link planted at the part path. A stale part file
     // from an earlier attempt is removed and the exclusive open is retried.
     let mut file = match std::fs::OpenOptions::new()
@@ -754,69 +1424,211 @@ fn download_with_timeout(
         }
         Err(error) => return Err(error.into()),
     };
-    let mut received = 0u64;
-    let mut chunk = [0u8; 64 * 1024];
-    let mut last_progress_emit = std::time::Instant::now();
-    let mut last_emitted_bytes = 0u64;
 
-    let download_result = (|| -> Result<()> {
+    let user_agent = concat!(
+        "OpenDictate/",
+        env!("CARGO_PKG_VERSION"),
+        " (Desktop; Tauri)"
+    );
+    let mut hasher = sha2::Sha256::new();
+    let mut received = 0u64;
+    let mut total = expected.map_or(0, |e| e.size);
+    let mut announced = false;
+
+    let mut attempt_once = |file: &mut File,
+                            hasher: &mut sha2::Sha256,
+                            received: &mut u64,
+                            total: &mut u64|
+     -> std::result::Result<(), AttemptError> {
+        let (agent, body_started) = super::download::agent_with_inactivity_timeout(inactivity);
+        let mut request = agent.get(url).header("User-Agent", user_agent);
+        if *received > 0 {
+            request = request.header("Range", &format!("bytes={received}-"));
+        }
+        let response = match request.call() {
+            Ok(response) => response,
+            Err(_) if is_cancelled() => return Err(AttemptError::Fatal(cancelled_error())),
+            // 416: the range starts at or past the end; start over.
+            Err(ureq::Error::StatusCode(416)) if *received > 0 => {
+                file.set_len(0).and_then(|_| {
+                    use std::io::Seek;
+                    file.seek(std::io::SeekFrom::Start(0)).map(|_| ())
+                })
+                .map_err(|e| AttemptError::Fatal(e.into()))?;
+                *hasher = sha2::Sha256::new();
+                *received = 0;
+                return Err(AttemptError::Retry(CoreError::Download(format!(
+                    "{url} rejected the resume range"
+                ))));
+            }
+            Err(ureq::Error::StatusCode(code))
+                if (400..500).contains(&code) && code != 408 && code != 429 =>
+            {
+                return Err(AttemptError::Fatal(CoreError::Download(format!(
+                    "failed to fetch {url}: HTTP {code}"
+                ))));
+            }
+            Err(e) => {
+                return Err(AttemptError::Retry(CoreError::Download(format!(
+                    "failed to fetch {url}: {e}"
+                ))))
+            }
+        };
+        body_started.store(true, std::sync::atomic::Ordering::Relaxed);
+        if is_cancelled() {
+            return Err(AttemptError::Fatal(cancelled_error()));
+        }
+
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        };
+        let content_length = header("content-length").and_then(|s| s.parse::<u64>().ok());
+        if response.status().as_u16() == 206 {
+            match header("content-range").as_deref().and_then(parse_content_range) {
+                Some((start, size)) if start == *received => {
+                    if let Some(size) = size {
+                        *total = size;
+                    }
+                }
+                _ => {
+                    return Err(AttemptError::Fatal(CoreError::Download(format!(
+                        "{url} answered a resume with the wrong range"
+                    ))))
+                }
+            }
+        } else {
+            // A full response: the server ignored the Range header (or this is
+            // the first attempt). Start the file over.
+            if *received > 0 {
+                use std::io::Seek;
+                file.set_len(0)
+                    .and_then(|_| file.seek(std::io::SeekFrom::Start(0)).map(|_| ()))
+                    .map_err(|e| AttemptError::Fatal(e.into()))?;
+                *hasher = sha2::Sha256::new();
+                *received = 0;
+            }
+            if let Some(length) = content_length {
+                *total = length;
+            }
+        }
+
+        if !announced {
+            // Emit progress right away so the UI progress bar appears.
+            on_progress(*received, *total);
+            announced = true;
+        }
+        if is_cancelled() {
+            return Err(AttemptError::Fatal(cancelled_error()));
+        }
+
+        let mut body = response.into_body().into_reader();
+        let mut chunk = vec![0u8; 64 * 1024];
+        let mut last_progress_emit = std::time::Instant::now();
+        let mut last_emitted_bytes = *received;
+        let mut last_logged = *received / (64 * 1024 * 1024);
         loop {
             if is_cancelled() {
-                return Err(CoreError::Download(
-                    "download cancelled by user".to_string(),
-                ));
+                return Err(AttemptError::Fatal(cancelled_error()));
             }
             let n = match std::io::Read::read(&mut body, &mut chunk) {
                 Ok(0) => break,
                 Ok(n) => n,
-                Err(e) => {
-                    if is_cancelled() {
-                        return Err(CoreError::Download(
-                            "download cancelled by user".to_string(),
-                        ));
-                    }
-                    return Err(CoreError::Io(e));
-                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) if is_cancelled() => return Err(AttemptError::Fatal(cancelled_error())),
+                Err(e) => return Err(AttemptError::Retry(CoreError::Io(e))),
             };
-            if is_cancelled() {
-                return Err(CoreError::Download(
-                    "download cancelled by user".to_string(),
-                ));
-            }
-            file.write_all(&chunk[..n])?;
-            received += n as u64;
+            file.write_all(&chunk[..n])
+                .map_err(|e| AttemptError::Fatal(e.into()))?;
+            hasher.update(&chunk[..n]);
+            *received += n as u64;
 
-            let elapsed = last_progress_emit.elapsed();
-            if elapsed.as_millis() >= 50
-                || received - last_emitted_bytes >= 256 * 1024
-                || (total > 0 && received >= total)
+            if last_progress_emit.elapsed().as_millis() >= 50
+                || *received - last_emitted_bytes >= 256 * 1024
+                || (*total > 0 && *received >= *total)
             {
-                on_progress(received, total);
+                on_progress(*received, *total);
                 last_progress_emit = std::time::Instant::now();
-                last_emitted_bytes = received;
+                last_emitted_bytes = *received;
             }
-
-            if received.is_multiple_of(4 * 1024 * 1024) {
-                log::info!("downloaded {received} bytes -> {}", dest.display());
+            if *received / (64 * 1024 * 1024) != last_logged {
+                last_logged = *received / (64 * 1024 * 1024);
+                log::info!("downloaded {} bytes -> {}", *received, dest.display());
             }
         }
-        file.flush()?;
+        if *total > 0 && *received < *total {
+            return Err(AttemptError::Retry(CoreError::Download(format!(
+                "connection closed after {} of {} bytes",
+                *received, *total
+            ))));
+        }
         Ok(())
-    })();
+    };
 
-    drop(file);
-    drop(body);
-
-    if let Err(err) = download_result {
-        let _ = std::fs::remove_file(&part_path);
-        return Err(err);
+    let mut outcome = Err(CoreError::Download(format!("failed to fetch {url}")));
+    for attempt in 0..DOWNLOAD_ATTEMPTS {
+        match attempt_once(&mut file, &mut hasher, &mut received, &mut total) {
+            Ok(()) => {
+                outcome = Ok(());
+                break;
+            }
+            Err(AttemptError::Fatal(error)) => {
+                outcome = Err(error);
+                break;
+            }
+            Err(AttemptError::Retry(error)) => {
+                log::warn!(
+                    "download attempt {} of {DOWNLOAD_ATTEMPTS} for {url} failed at {received} bytes: {error}",
+                    attempt + 1
+                );
+                outcome = Err(error);
+                let Some(backoff) = DOWNLOAD_BACKOFF_MS.get(attempt) else {
+                    break;
+                };
+                let until =
+                    std::time::Instant::now() + std::time::Duration::from_millis(*backoff);
+                while std::time::Instant::now() < until {
+                    if is_cancelled() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                if is_cancelled() {
+                    outcome = Err(cancelled_error());
+                    break;
+                }
+            }
+        }
     }
-
-    if is_cancelled() {
+    let outcome = outcome.and_then(|()| file.flush().map_err(CoreError::Io));
+    drop(file);
+    let outcome = outcome.and_then(|()| {
+        if is_cancelled() {
+            return Err(cancelled_error());
+        }
+        if let Some(expected) = expected {
+            if received != expected.size {
+                return Err(CoreError::Download(format!(
+                    "{url}: expected {} bytes, received {received}",
+                    expected.size
+                )));
+            }
+            let actual = hex(&hasher.clone().finalize());
+            if !actual.eq_ignore_ascii_case(expected.sha256) {
+                return Err(CoreError::Download(format!(
+                    "{url}: SHA-256 mismatch (expected {}, got {actual})",
+                    expected.sha256
+                )));
+            }
+        }
+        Ok(())
+    });
+    if let Err(error) = outcome {
         let _ = std::fs::remove_file(&part_path);
-        return Err(CoreError::Download(
-            "download cancelled by user".to_string(),
-        ));
+        return Err(error);
     }
 
     on_progress(received, total);
@@ -915,466 +1727,546 @@ fn clean_after(archive_path: &Path, extract_dir: &Path) {
     let _ = std::fs::remove_dir_all(extract_dir);
 }
 
-fn install_stt_model(
-    on_progress: &mut dyn FnMut(&str, u64, u64),
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<bool> {
-    let base = models_dir();
-    std::fs::create_dir_all(&base).map_err(CoreError::Io)?;
-    let archive_path = base.join("parakeet-tdt-ctc-110m.tar.bz2");
-    let extract_dir = base.join(".extract");
-
-    let res = (|| -> Result<bool> {
-        for url in [PARAKEET_INT8_ARCHIVE, PARAKEET_ARCHIVE] {
-            if is_cancelled() {
-                return Err(CoreError::Download(
-                    "download cancelled by user".to_string(),
-                ));
-            }
-            log::info!("downloading {url} -> {}", archive_path.display());
-            if download_to_with_progress_cancel(
-                url,
-                &archive_path,
-                &mut |received, total| on_progress(STT_MODEL_ID, received, total),
-                is_cancelled,
-            )
-            .is_err()
-            {
-                if is_cancelled() {
-                    return Err(CoreError::Download(
-                        "download cancelled by user".to_string(),
-                    ));
-                }
-                log::warn!("download failed for {url}, trying next archive");
-                continue;
-            }
-            if extract_dir.exists() {
-                std::fs::remove_dir_all(&extract_dir).map_err(CoreError::Io)?;
-            }
-            if let Err(e) = extract_archive(&archive_path, &extract_dir, is_cancelled) {
-                if is_cancelled() {
-                    return Err(CoreError::Download(
-                        "download cancelled by user".to_string(),
-                    ));
-                }
-                log::warn!("extraction failed: {e}");
-                continue;
-            }
-
-            let mut files = Vec::new();
-            collect_files(&extract_dir, &mut files);
-            let model_file = files
-                .iter()
-                .find(|p| p.file_name().is_some_and(|n| n == "model.int8.onnx"))
-                .or_else(|| {
-                    files
-                        .iter()
-                        .find(|p| p.file_name().is_some_and(|n| n == "model.onnx"))
-                });
-            let tokens_file = files
-                .iter()
-                .find(|p| p.file_name().is_some_and(|n| n == "tokens.txt"));
-
-            if let (Some(model), Some(tokens)) = (model_file, tokens_file) {
-                if is_cancelled() {
-                    return Err(CoreError::Download(
-                        "download cancelled by user".to_string(),
-                    ));
-                }
-                let model_dir = stt_model_dir();
-                std::fs::create_dir_all(&model_dir).map_err(CoreError::Io)?;
-                let model_name = model.file_name().unwrap_or_default();
-                copy_model_file(model, &model_dir.join(model_name)).map_err(CoreError::Io)?;
-                copy_model_file(tokens, &model_dir.join("tokens.txt")).map_err(CoreError::Io)?;
-                log::info!(
-                    "installed {} + tokens.txt -> {}",
-                    model_name.to_string_lossy(),
-                    model_dir.display()
-                );
-                return Ok(true);
-            }
-            log::warn!("archive {} has no recognizer files, trying next", url);
-        }
-        Ok(false)
-    })();
-
-    clean_after(&archive_path, &extract_dir);
-    if res.is_err() {
-        let _ = remove_model_unlocked(STT_MODEL_ID);
-    }
-    res
+/// Where an install is assembled before it replaces the live directory.
+fn staging_dir_for(id: &str) -> PathBuf {
+    let dir = model_dir_for(id);
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| id.to_string());
+    dir.with_file_name(format!("{name}.staging"))
 }
 
-fn install_whisper_model(
-    id: &str,
-    on_progress: &mut dyn FnMut(&str, u64, u64),
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<()> {
-    let def = model_def(id).ok_or_else(|| CoreError::Download(format!("unknown model '{id}'")))?;
-    let base = models_dir();
-    std::fs::create_dir_all(&base).map_err(CoreError::Io)?;
-    let archive_path = base.join(format!("{id}.tar.bz2"));
-    let extract_dir = base.join(format!(".extract-{id}"));
+/// The previous install, kept only while the new one is renamed into place.
+fn retired_dir_for(id: &str) -> PathBuf {
+    let dir = model_dir_for(id);
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| id.to_string());
+    dir.with_file_name(format!("{name}.old"))
+}
 
-    let res = (|| -> Result<()> {
-        log::info!("downloading {} -> {}", def.url, archive_path.display());
-        download_to_with_progress_cancel(
-            def.url,
-            &archive_path,
-            &mut |received, total| on_progress(id, received, total),
-            is_cancelled,
-        )?;
-        if is_cancelled() {
-            return Err(CoreError::Download(
-                "download cancelled by user".to_string(),
-            ));
-        }
-        if extract_dir.exists() {
-            std::fs::remove_dir_all(&extract_dir).map_err(CoreError::Io)?;
-        }
-        extract_archive(&archive_path, &extract_dir, is_cancelled)?;
-        if is_cancelled() {
-            return Err(CoreError::Download(
-                "download cancelled by user".to_string(),
-            ));
-        }
+fn archive_path_for(id: &str) -> PathBuf {
+    if id == STT_MODEL_ID {
+        models_dir().join(format!("{DEFAULT_MODEL}.tar.bz2"))
+    } else {
+        models_dir().join(format!("{id}.tar.bz2"))
+    }
+}
 
-        let mut files = Vec::new();
-        collect_files(&extract_dir, &mut files);
-        let find_part = |needle: &str| {
-            let mut hits: Vec<_> = files
-                .iter()
-                .filter(|p| {
-                    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                        let lower = n.to_lowercase();
-                        lower.ends_with(".onnx")
-                            && lower.contains(needle)
-                            && valid_file_size(p, WHISPER_PART_MIN_BYTES).is_some()
-                    })
-                })
-                .cloned()
-                .collect();
-            hits.sort_by_key(|p| !p.to_string_lossy().to_lowercase().contains(".int8."));
-            hits.first().cloned()
-        };
+fn extract_dir_for(id: &str) -> PathBuf {
+    if id == STT_MODEL_ID {
+        models_dir().join(".extract")
+    } else {
+        models_dir().join(format!(".extract-{id}"))
+    }
+}
 
-        let encoder = find_part("encoder");
-        let decoder = find_part("decoder");
-        let tokens = files
+/// Everything an install of `id` may leave behind besides the model itself:
+/// the archive, its `.part`, the extraction, staging and retired dirs.
+fn install_artifacts(id: &str) -> Vec<PathBuf> {
+    if id == VAD_MODEL_ID {
+        return vec![models_dir().join(format!("{VAD_FILENAME}.part"))];
+    }
+    let archive = archive_path_for(id);
+    let part = archive.with_file_name(format!(
+        "{}.part",
+        archive.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    vec![
+        archive,
+        part,
+        extract_dir_for(id),
+        staging_dir_for(id),
+        retired_dir_for(id),
+    ]
+}
+
+/// Removes leftovers of an interrupted install. Never follows links: a
+/// planted link is unlinked, not traversed.
+fn clean_install_artifacts(id: &str) {
+    for path in install_artifacts(id) {
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => {
+                let _ = std::fs::remove_dir_all(&path);
+            }
+            Ok(_) => {
+                let _ = std::fs::remove_file(&path);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// Copies the parts an engine needs from an extracted archive into `dest`.
+type Placer = fn(id: &str, files: &[PathBuf], dest: &Path) -> Result<()>;
+
+fn move_or_copy_model_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    // Unlink first so re-installing over an existing file uses atomic rename
+    // instead of falling back to a multi-GB copy on Windows.
+    let _ = std::fs::remove_file(dst);
+    if std::fs::rename(src, dst).is_err() {
+        copy_model_file(src, dst)?;
+    }
+    Ok(())
+}
+
+/// The extracted file whose name contains `needle` with one of `extensions`,
+/// at least `min` bytes, preferring int8 builds.
+fn pick_part(files: &[PathBuf], needle: &str, extensions: &[&str], min: u64) -> Option<PathBuf> {
+    let mut hits: Vec<_> = files
+        .iter()
+        .filter(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                let lower = n.to_lowercase();
+                extensions.iter().any(|ext| lower.ends_with(ext))
+                    && lower.contains(needle)
+                    && valid_file_size(p, min).is_some()
+            })
+        })
+        .cloned()
+        .collect();
+    hits.sort_by_key(|p| {
+        (
+            !p.to_string_lossy().to_lowercase().contains(".int8."),
+            p.clone(),
+        )
+    });
+    hits.into_iter().next()
+}
+
+fn pick_named(files: &[PathBuf], name: &str) -> Option<PathBuf> {
+    files
+        .iter()
+        .find(|p| p.file_name().is_some_and(|n| n == name))
+        .cloned()
+}
+
+fn pick_tokens(files: &[PathBuf]) -> Option<PathBuf> {
+    pick_named(files, "tokens.txt").or_else(|| {
+        files
             .iter()
             .find(|p| {
                 p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
                     let lower = n.to_lowercase();
                     lower.contains("tokens") && lower.ends_with(".txt")
-                })
-            })
-            .cloned();
-
-        let (Some(encoder), Some(decoder), Some(tokens)) = (encoder, decoder, tokens) else {
-            return Err(CoreError::Download(format!(
-                "archive {id} has no encoder/decoder/tokens files"
-            )));
-        };
-
-        if is_cancelled() {
-            return Err(CoreError::Download(
-                "download cancelled by user".to_string(),
-            ));
-        }
-
-        let model_dir = model_dir_for(id);
-        std::fs::create_dir_all(&model_dir).map_err(CoreError::Io)?;
-        let move_or_copy = |src: &Path, dst: &Path| -> std::io::Result<()> {
-            if std::fs::rename(src, dst).is_err() {
-                copy_model_file(src, dst)?;
-            }
-            Ok(())
-        };
-        move_or_copy(&encoder, &model_dir.join("encoder.onnx")).map_err(CoreError::Io)?;
-        move_or_copy(&decoder, &model_dir.join("decoder.onnx")).map_err(CoreError::Io)?;
-        move_or_copy(&tokens, &model_dir.join("tokens.txt")).map_err(CoreError::Io)?;
-        log::info!("installed {id} -> {}", model_dir.display());
-        Ok(())
-    })();
-
-    clean_after(&archive_path, &extract_dir);
-    if res.is_err() {
-        let _ = remove_model_unlocked(id);
-    }
-    res
-}
-
-fn install_transducer_model(
-    id: &str,
-    on_progress: &mut dyn FnMut(&str, u64, u64),
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<()> {
-    let def = model_def(id).ok_or_else(|| CoreError::Download(format!("unknown model '{id}'")))?;
-    let base = models_dir();
-    std::fs::create_dir_all(&base).map_err(CoreError::Io)?;
-    let archive_path = base.join(format!("{id}.tar.bz2"));
-    let extract_dir = base.join(format!(".extract-{id}"));
-
-    let res = (|| -> Result<()> {
-        log::info!("downloading {} -> {}", def.url, archive_path.display());
-        download_to_with_progress_cancel(
-            def.url,
-            &archive_path,
-            &mut |received, total| on_progress(id, received, total),
-            is_cancelled,
-        )?;
-        if is_cancelled() {
-            return Err(CoreError::Download(
-                "download cancelled by user".to_string(),
-            ));
-        }
-        if extract_dir.exists() {
-            std::fs::remove_dir_all(&extract_dir).map_err(CoreError::Io)?;
-        }
-        extract_archive(&archive_path, &extract_dir, is_cancelled)?;
-        if is_cancelled() {
-            return Err(CoreError::Download(
-                "download cancelled by user".to_string(),
-            ));
-        }
-
-        let mut files = Vec::new();
-        collect_files(&extract_dir, &mut files);
-        let part = |needle: &str| {
-            let mut hits: Vec<_> = files
-                .iter()
-                .filter(|p| {
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.ends_with(".onnx") && n.contains(needle))
-                })
-                .cloned()
-                .collect();
-            hits.sort_by_key(|p| !p.to_string_lossy().to_lowercase().contains(".int8."));
-            hits.first().cloned()
-        };
-        let (Some(encoder), Some(decoder), Some(joiner), Some(tokens)) = (
-            part("encoder"),
-            part("decoder"),
-            part("joiner"),
-            files
-                .iter()
-                .find(|p| p.file_name().is_some_and(|n| n == "tokens.txt"))
-                .cloned(),
-        ) else {
-            return Err(CoreError::Download(format!(
-                "archive {id} has no encoder/decoder/joiner/tokens files"
-            )));
-        };
-
-        if is_cancelled() {
-            return Err(CoreError::Download(
-                "download cancelled by user".to_string(),
-            ));
-        }
-
-        let model_dir = model_dir_for(id);
-        std::fs::create_dir_all(&model_dir).map_err(CoreError::Io)?;
-        copy_model_file(&encoder, &model_dir.join("encoder.onnx")).map_err(CoreError::Io)?;
-        copy_model_file(&decoder, &model_dir.join("decoder.onnx")).map_err(CoreError::Io)?;
-        copy_model_file(&joiner, &model_dir.join("joiner.onnx")).map_err(CoreError::Io)?;
-        copy_model_file(&tokens, &model_dir.join("tokens.txt")).map_err(CoreError::Io)?;
-        if let Some(vocab) = files
-            .iter()
-            .find(|p| p.file_name().is_some_and(|name| name == "bpe.vocab"))
-        {
-            copy_model_file(vocab, &model_dir.join("bpe.vocab")).map_err(CoreError::Io)?;
-        }
-        log::info!("installed {id} -> {}", model_dir.display());
-        Ok(())
-    })();
-
-    clean_after(&archive_path, &extract_dir);
-    if res.is_err() {
-        let _ = remove_model_unlocked(id);
-    }
-    res
-}
-
-fn install_nemo_ctc_model(
-    id: &str,
-    on_progress: &mut dyn FnMut(&str, u64, u64),
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<()> {
-    let def = model_def(id).ok_or_else(|| CoreError::Download(format!("unknown model '{id}'")))?;
-    let base = models_dir();
-    std::fs::create_dir_all(&base).map_err(CoreError::Io)?;
-    let archive_path = base.join(format!("{id}.tar.bz2"));
-    let extract_dir = base.join(format!(".extract-{id}"));
-
-    let res = (|| -> Result<()> {
-        log::info!("downloading {} -> {}", def.url, archive_path.display());
-        download_to_with_progress_cancel(
-            def.url,
-            &archive_path,
-            &mut |received, total| on_progress(id, received, total),
-            is_cancelled,
-        )?;
-        if is_cancelled() {
-            return Err(CoreError::Download(
-                "download cancelled by user".to_string(),
-            ));
-        }
-        if extract_dir.exists() {
-            std::fs::remove_dir_all(&extract_dir).map_err(CoreError::Io)?;
-        }
-        extract_archive(&archive_path, &extract_dir, is_cancelled)?;
-        if is_cancelled() {
-            return Err(CoreError::Download(
-                "download cancelled by user".to_string(),
-            ));
-        }
-
-        let mut files = Vec::new();
-        collect_files(&extract_dir, &mut files);
-        let mut hits: Vec<_> = files
-            .iter()
-            .filter(|p| {
-                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    n.ends_with(".onnx") && (n.starts_with("model") || n.contains("conformer"))
                 })
             })
             .cloned()
-            .collect();
-        hits.sort_by_key(|p| !p.to_string_lossy().to_lowercase().contains(".int8."));
-        let model_file = hits.first().cloned();
-        let tokens_file = files
-            .iter()
-            .find(|p| p.file_name().is_some_and(|n| n == "tokens.txt"))
-            .cloned();
-
-        let (Some(model), Some(tokens)) = (model_file, tokens_file) else {
-            return Err(CoreError::Download(format!(
-                "archive {id} has no model/tokens files"
-            )));
-        };
-
-        if is_cancelled() {
-            return Err(CoreError::Download(
-                "download cancelled by user".to_string(),
-            ));
-        }
-
-        let model_dir = model_dir_for(id);
-        std::fs::create_dir_all(&model_dir).map_err(CoreError::Io)?;
-        let model_name = model.file_name().unwrap_or_default().to_owned();
-        copy_model_file(&model, &model_dir.join(model_name)).map_err(CoreError::Io)?;
-        copy_model_file(&tokens, &model_dir.join("tokens.txt")).map_err(CoreError::Io)?;
-        log::info!("installed {id} -> {}", model_dir.display());
-        Ok(())
-    })();
-
-    clean_after(&archive_path, &extract_dir);
-    if res.is_err() {
-        let _ = remove_model_unlocked(id);
-    }
-    res
+    })
 }
 
-fn install_cohere_model(
+fn missing_parts(id: &str, what: &str) -> CoreError {
+    CoreError::Download(format!("archive {id} has no {what} files"))
+}
+
+/// Places an ONNX file under `dest_name` together with the external weights
+/// it references.
+fn place_onnx(
     id: &str,
-    on_progress: &mut dyn FnMut(&str, u64, u64),
-    is_cancelled: &dyn Fn() -> bool,
+    src: &Path,
+    files: &[PathBuf],
+    dest: &Path,
+    dest_name: &str,
+    installed_ext: &mut HashSet<String>,
 ) -> Result<()> {
-    let def = model_def(id).ok_or_else(|| CoreError::Download(format!("unknown model '{id}'")))?;
-    let base = models_dir();
-    std::fs::create_dir_all(&base).map_err(CoreError::Io)?;
-    let archive_path = base.join(format!("{id}.tar.bz2"));
-    let extract_dir = base.join(format!(".extract-{id}"));
+    install_external_data_for_onnx(id, src, files, dest, installed_ext)?;
+    move_or_copy_model_file(src, &dest.join(dest_name)).map_err(CoreError::Io)
+}
 
-    let res = (|| -> Result<()> {
-        log::info!("downloading {} -> {}", def.url, archive_path.display());
-        download_to_with_progress_cancel(
-            def.url,
-            &archive_path,
-            &mut |received, total| on_progress(id, received, total),
-            is_cancelled,
-        )?;
-        if is_cancelled() {
-            return Err(CoreError::Download(
-                "download cancelled by user".to_string(),
-            ));
-        }
-        if extract_dir.exists() {
-            std::fs::remove_dir_all(&extract_dir).map_err(CoreError::Io)?;
-        }
-        extract_archive(&archive_path, &extract_dir, is_cancelled)?;
-        if is_cancelled() {
-            return Err(CoreError::Download(
-                "download cancelled by user".to_string(),
-            ));
-        }
+fn file_name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
 
-        let mut files = Vec::new();
-        collect_files(&extract_dir, &mut files);
-        let find_part = |needle: &str| {
+fn place_nemo_ctc(id: &str, files: &[PathBuf], dest: &Path) -> Result<()> {
+    let model = pick_named(files, "model.int8.onnx")
+        .or_else(|| pick_named(files, "model.onnx"))
+        .or_else(|| {
             let mut hits: Vec<_> = files
                 .iter()
                 .filter(|p| {
                     p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                        let lower = n.to_lowercase();
-                        lower.ends_with(".onnx")
-                            && lower.contains(needle)
-                            && valid_file_size(p, MODEL_MIN_BYTES).is_some()
+                        n.ends_with(".onnx") && (n.starts_with("model") || n.contains("conformer"))
                     })
                 })
                 .cloned()
                 .collect();
             hits.sort_by_key(|p| !p.to_string_lossy().to_lowercase().contains(".int8."));
-            hits.first().cloned()
-        };
+            hits.into_iter().next()
+        })
+        .ok_or_else(|| missing_parts(id, "model"))?;
+    let tokens = pick_named(files, "tokens.txt").ok_or_else(|| missing_parts(id, "tokens"))?;
+    // Engines look for model.int8.onnx / model.onnx.
+    let name = if file_name_of(&model).contains(".int8.") {
+        "model.int8.onnx"
+    } else {
+        "model.onnx"
+    };
+    let mut ext = HashSet::new();
+    place_onnx(id, &model, files, dest, name, &mut ext)?;
+    move_or_copy_model_file(&tokens, &dest.join("tokens.txt")).map_err(CoreError::Io)
+}
 
-        let encoder = find_part("encoder");
-        let decoder = find_part("decoder");
-        let tokens = files
-            .iter()
-            .find(|p| {
-                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    let lower = n.to_lowercase();
-                    lower.contains("tokens") && lower.ends_with(".txt")
-                })
-            })
-            .cloned();
+fn place_whisper(id: &str, files: &[PathBuf], dest: &Path) -> Result<()> {
+    let encoder = pick_part(files, "encoder", &[".onnx"], WHISPER_PART_MIN_BYTES);
+    let decoder = pick_part(files, "decoder", &[".onnx"], WHISPER_PART_MIN_BYTES);
+    let tokens = pick_tokens(files);
+    let (Some(encoder), Some(decoder), Some(tokens)) = (encoder, decoder, tokens) else {
+        return Err(missing_parts(id, "encoder/decoder/tokens"));
+    };
+    let mut ext = HashSet::new();
+    place_onnx(id, &encoder, files, dest, "encoder.onnx", &mut ext)?;
+    place_onnx(id, &decoder, files, dest, "decoder.onnx", &mut ext)?;
+    move_or_copy_model_file(&tokens, &dest.join("tokens.txt")).map_err(CoreError::Io)
+}
 
-        let (Some(encoder), Some(decoder), Some(tokens)) = (encoder, decoder, tokens) else {
-            return Err(CoreError::Download(format!(
-                "archive {id} has no encoder/decoder/tokens files"
-            )));
-        };
+fn place_transducer(id: &str, files: &[PathBuf], dest: &Path) -> Result<()> {
+    let part = |needle| pick_part(files, needle, &[".onnx"], 1);
+    let (Some(encoder), Some(decoder), Some(joiner), Some(tokens)) = (
+        part("encoder"),
+        part("decoder"),
+        part("joiner"),
+        pick_named(files, "tokens.txt"),
+    ) else {
+        return Err(missing_parts(id, "encoder/decoder/joiner/tokens"));
+    };
+    let mut ext = HashSet::new();
+    place_onnx(id, &encoder, files, dest, "encoder.onnx", &mut ext)?;
+    place_onnx(id, &decoder, files, dest, "decoder.onnx", &mut ext)?;
+    place_onnx(id, &joiner, files, dest, "joiner.onnx", &mut ext)?;
+    move_or_copy_model_file(&tokens, &dest.join("tokens.txt")).map_err(CoreError::Io)?;
+    if let Some(vocab) = pick_named(files, "bpe.vocab") {
+        move_or_copy_model_file(&vocab, &dest.join("bpe.vocab")).map_err(CoreError::Io)?;
+    }
+    Ok(())
+}
 
+/// Encoder-decoder models that keep their original part names (Cohere,
+/// Canary): the engine finds `encoder*.onnx` / `decoder*.onnx`.
+fn place_encoder_decoder(id: &str, files: &[PathBuf], dest: &Path) -> Result<()> {
+    let encoder = pick_part(files, "encoder", &[".onnx"], MODEL_MIN_BYTES);
+    let decoder = pick_part(files, "decoder", &[".onnx"], MODEL_MIN_BYTES);
+    let tokens = pick_tokens(files);
+    let (Some(encoder), Some(decoder), Some(tokens)) = (encoder, decoder, tokens) else {
+        return Err(missing_parts(id, "encoder/decoder/tokens"));
+    };
+    let mut ext = HashSet::new();
+    place_onnx(id, &encoder, files, dest, &file_name_of(&encoder), &mut ext)?;
+    place_onnx(id, &decoder, files, dest, &file_name_of(&decoder), &mut ext)?;
+    move_or_copy_model_file(&tokens, &dest.join("tokens.txt")).map_err(CoreError::Io)
+}
+
+fn place_qwen3(id: &str, files: &[PathBuf], dest: &Path) -> Result<()> {
+    let conv = pick_part(files, "conv_frontend", &[".onnx"], 1);
+    let encoder = pick_part(files, "encoder", &[".onnx"], MODEL_MIN_BYTES);
+    let decoder = pick_part(files, "decoder", &[".onnx"], MODEL_MIN_BYTES);
+    let (Some(conv), Some(encoder), Some(decoder)) = (conv, encoder, decoder) else {
+        return Err(missing_parts(id, "conv_frontend/encoder/decoder"));
+    };
+    let mut ext = HashSet::new();
+    place_onnx(id, &conv, files, dest, &file_name_of(&conv), &mut ext)?;
+    place_onnx(id, &encoder, files, dest, &file_name_of(&encoder), &mut ext)?;
+    place_onnx(id, &decoder, files, dest, &file_name_of(&decoder), &mut ext)?;
+    // The Hugging Face tokenizer files live in a `tokenizer/` directory.
+    let tokenizer_dest = dest.join("tokenizer");
+    std::fs::create_dir_all(&tokenizer_dest).map_err(CoreError::Io)?;
+    let mut copied = 0;
+    for file in files {
+        let in_tokenizer = file
+            .parent()
+            .and_then(|p| p.file_name())
+            .is_some_and(|n| n == "tokenizer");
+        if in_tokenizer {
+            move_or_copy_model_file(file, &tokenizer_dest.join(file_name_of(file)))
+                .map_err(CoreError::Io)?;
+            copied += 1;
+        }
+    }
+    if copied == 0 {
+        return Err(missing_parts(id, "tokenizer"));
+    }
+    Ok(())
+}
+
+fn place_moonshine(id: &str, files: &[PathBuf], dest: &Path) -> Result<()> {
+    let exts = [".ort", ".onnx"];
+    let encoder = pick_part(files, "encoder", &exts, 1);
+    let decoder = pick_part(files, "decoder", &exts, 1);
+    let tokens = pick_named(files, "tokens.txt");
+    let (Some(encoder), Some(decoder), Some(tokens)) = (encoder, decoder, tokens) else {
+        return Err(missing_parts(id, "encoder/decoder/tokens"));
+    };
+    move_or_copy_model_file(&encoder, &dest.join(file_name_of(&encoder))).map_err(CoreError::Io)?;
+    move_or_copy_model_file(&decoder, &dest.join(file_name_of(&decoder))).map_err(CoreError::Io)?;
+    move_or_copy_model_file(&tokens, &dest.join("tokens.txt")).map_err(CoreError::Io)
+}
+
+fn placer_for(id: &str) -> Option<Placer> {
+    Some(match family(id)? {
+        Family::DefaultCtc
+        | Family::Omnilingual
+        | Family::StreamingCtc
+        | Family::SenseVoice => place_nemo_ctc,
+        Family::Transducer
+        | Family::StreamingTransducer
+        | Family::Caption
+        | Family::Kws => place_transducer,
+        Family::Whisper => place_whisper,
+        Family::Cohere | Family::Canary => place_encoder_decoder,
+        Family::Qwen3 => place_qwen3,
+        Family::Moonshine => place_moonshine,
+        Family::Vad => return None,
+    })
+}
+
+/// Renames `staging` over `live`. The previous install is moved aside first
+/// and only deleted once the new one is in place, so a failure leaves a
+/// working model.
+fn swap_into_place(id: &str, staging: &Path, live: &Path) -> Result<()> {
+    let retired = retired_dir_for(id);
+    let _ = std::fs::remove_dir_all(&retired);
+    let had_live = live.exists();
+    if had_live {
+        std::fs::rename(live, &retired).map_err(CoreError::Io)?;
+    }
+    if let Err(error) = std::fs::rename(staging, live) {
+        if had_live {
+            let _ = std::fs::rename(&retired, live);
+        }
+        return Err(CoreError::Io(error));
+    }
+    let _ = std::fs::remove_dir_all(&retired);
+    Ok(())
+}
+
+/// Extracts an archive, assembles the model in its staging directory, checks
+/// it and renames it into place.
+fn install_from_archive(
+    id: &str,
+    archive_path: &Path,
+    extract_dir: &Path,
+    is_cancelled: &dyn Fn() -> bool,
+    place: Placer,
+    source: &str,
+) -> Result<()> {
+    if extract_dir.exists() {
+        std::fs::remove_dir_all(extract_dir).map_err(CoreError::Io)?;
+    }
+    extract_archive(archive_path, extract_dir, is_cancelled)?;
+    let mut files = Vec::new();
+    collect_files(extract_dir, &mut files);
+
+    let staging = staging_dir_for(id);
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging).map_err(CoreError::Io)?;
+    }
+    std::fs::create_dir_all(&staging).map_err(CoreError::Io)?;
+    let result = (|| {
+        place(id, &files, &staging)?;
         if is_cancelled() {
-            return Err(CoreError::Download(
-                "download cancelled by user".to_string(),
-            ));
+            return Err(cancelled_error());
+        }
+        if !is_model_ready_in(id, &staging) {
+            return Err(CoreError::Download(format!(
+                "archive {id} did not produce a usable model"
+            )));
+        }
+        std::fs::write(staging.join(SOURCE_MARKER), source).map_err(CoreError::Io)?;
+        swap_into_place(id, &staging, &model_dir_for(id))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    result?;
+    log::info!("installed {id} -> {}", model_dir_for(id).display());
+    Ok(())
+}
+
+/// Downloads (verified against the pinned digest) and installs one archive.
+fn download_and_install(
+    id: &str,
+    url: &str,
+    expected: Option<Expected<'_>>,
+    on_progress: &mut dyn FnMut(&str, u64, u64),
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
+    let place = placer_for(id).ok_or_else(|| CoreError::Download(format!("unknown model '{id}'")))?;
+    let base = models_dir();
+    std::fs::create_dir_all(&base).map_err(CoreError::Io)?;
+    let archive_path = archive_path_for(id);
+    let extract_dir = extract_dir_for(id);
+    let result = (|| {
+        log::info!("downloading {url} -> {}", archive_path.display());
+        download_verified(
+            url,
+            &archive_path,
+            expected,
+            &mut |received, total| on_progress(id, received, total),
+            is_cancelled,
+            DOWNLOAD_INACTIVITY,
+        )?;
+        if is_cancelled() {
+            return Err(cancelled_error());
+        }
+        install_from_archive(
+            id,
+            &archive_path,
+            &extract_dir,
+            is_cancelled,
+            place,
+            archive_name(url),
+        )
+    })();
+    clean_after(&archive_path, &extract_dir);
+    result
+}
+
+fn expected_for(def: &ModelDef) -> Option<Expected<'static>> {
+    def.sha256.map(|sha256| Expected {
+        sha256,
+        size: def.size_bytes,
+    })
+}
+
+fn install_catalog_model(
+    id: &str,
+    on_progress: &mut dyn FnMut(&str, u64, u64),
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
+    let def = model_def(id).ok_or_else(|| CoreError::Download(format!("unknown model '{id}'")))?;
+    clean_install_artifacts(id);
+    let result = download_and_install(id, def.url, expected_for(def), on_progress, is_cancelled);
+    clean_install_artifacts(id);
+    result
+}
+
+/// The default model tries its int8 archive, then the fp32 one. The error
+/// names what went wrong with the last archive tried.
+fn install_stt_model(
+    on_progress: &mut dyn FnMut(&str, u64, u64),
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
+    let def = model_def(STT_MODEL_ID).expect("default model is in the catalog");
+    let candidates = [
+        (def.url, expected_for(def)),
+        (
+            PARAKEET_ARCHIVE,
+            Some(Expected {
+                sha256: PARAKEET_ARCHIVE_SHA256,
+                size: PARAKEET_ARCHIVE_SIZE,
+            }),
+        ),
+    ];
+    clean_install_artifacts(STT_MODEL_ID);
+    let mut last_error = None;
+    for (url, expected) in candidates {
+        if is_cancelled() {
+            return Err(cancelled_error());
+        }
+        match download_and_install(STT_MODEL_ID, url, expected, on_progress, is_cancelled) {
+            Ok(()) => {
+                clean_install_artifacts(STT_MODEL_ID);
+                return Ok(());
+            }
+            Err(error) if is_cancelled() => {
+                clean_install_artifacts(STT_MODEL_ID);
+                return Err(error);
+            }
+            Err(error) => {
+                log::warn!("default model from {url} failed: {error}; trying next archive");
+                last_error = Some(error);
+            }
+        }
+    }
+    clean_install_artifacts(STT_MODEL_ID);
+    Err(CoreError::Download(format!(
+        "failed to download a usable STT model from any archive: {}",
+        last_error.map_or_else(|| "no archive tried".to_string(), |e| e.to_string())
+    )))
+}
+
+fn install_external_data_for_onnx(
+    id: &str,
+    onnx_src: &Path,
+    extracted_files: &[PathBuf],
+    model_dir: &Path,
+    installed_names: &mut HashSet<String>,
+) -> Result<()> {
+    let referenced = onnx_external_data_files(onnx_src).map_err(CoreError::Io)?;
+    let mut candidates = referenced.clone();
+    if let Some(file_name) = onnx_src.file_name().and_then(|n| n.to_str()) {
+        let companion = format!("{file_name}.data");
+        if !candidates.contains(&companion) {
+            candidates.push(companion);
+        }
+    }
+
+    let parent = onnx_src.parent();
+    for ext_name in candidates {
+        // Encoder and decoder may share one weights file. It was moved into
+        // place by the first pass, so the extracted copy is gone now.
+        if installed_names.contains(&ext_name) {
+            continue;
+        }
+        let is_required = referenced.iter().any(|r| r == &ext_name);
+        let src_data = parent
+            .map(|dir| dir.join(&ext_name))
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                extracted_files
+                    .iter()
+                    .find(|p| p.file_name().and_then(|n| n.to_str()) == Some(ext_name.as_str()))
+                    .cloned()
+            });
+
+        let Some(src_data) = src_data else {
+            if is_required {
+                return Err(CoreError::Download(format!(
+                    "archive {id} is missing external weights file '{ext_name}'"
+                )));
+            }
+            continue;
+        };
+
+        if valid_file_size(&src_data, 1).is_none() {
+            if is_required {
+                return Err(CoreError::Download(format!(
+                    "archive {id} has empty external weights file '{ext_name}'"
+                )));
+            }
+            continue;
         }
 
-        let model_dir = model_dir_for(id);
-        std::fs::create_dir_all(&model_dir).map_err(CoreError::Io)?;
-        let move_or_copy = |src: &Path, dst: &Path| -> std::io::Result<()> {
-            if std::fs::rename(src, dst).is_err() {
-                copy_model_file(src, dst)?;
-            }
-            Ok(())
-        };
-        let enc_name = encoder.file_name().unwrap_or_default().to_owned();
-        let dec_name = decoder.file_name().unwrap_or_default().to_owned();
-        move_or_copy(&encoder, &model_dir.join(enc_name)).map_err(CoreError::Io)?;
-        move_or_copy(&decoder, &model_dir.join(dec_name)).map_err(CoreError::Io)?;
-        move_or_copy(&tokens, &model_dir.join("tokens.txt")).map_err(CoreError::Io)?;
-        log::info!("installed {id} -> {}", model_dir.display());
-        Ok(())
-    })();
-
-    clean_after(&archive_path, &extract_dir);
-    if res.is_err() {
-        let _ = remove_model_unlocked(id);
+        if installed_names.insert(ext_name.clone()) {
+            move_or_copy_model_file(&src_data, &model_dir.join(&ext_name))
+                .map_err(CoreError::Io)?;
+        }
     }
-    res
+
+    Ok(())
+}
+
+/// Test hook: the Cohere install path from an archive already on disk.
+#[cfg(test)]
+fn install_cohere_from_archive(
+    id: &str,
+    archive_path: &Path,
+    extract_dir: &Path,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
+    let result = install_from_archive(
+        id,
+        archive_path,
+        extract_dir,
+        is_cancelled,
+        place_encoder_decoder,
+        "test-archive.tar.bz2",
+    );
+    let _ = std::fs::remove_dir_all(extract_dir);
+    result
 }
 
 pub fn ensure_model(id: &str, on_progress: &mut dyn FnMut(&str, u64, u64)) -> Result<()> {
@@ -1397,7 +2289,7 @@ fn ensure_with_install(
     install: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     with_model_operation(id, is_cancelled, || {
-        if is_model_installed(id) {
+        if is_model_installed(id) && !is_model_outdated(id) {
             return Ok(());
         }
         install()
@@ -1440,21 +2332,7 @@ fn checked_model_path(id: &str) -> Result<PathBuf> {
     }
     // Do not follow user-created replacement links during install or removal.
     let mut artifacts = vec![path.clone()];
-    if id == VAD_MODEL_ID {
-        artifacts.push(base.join(format!("{VAD_FILENAME}.part")));
-    } else if id == STT_MODEL_ID {
-        artifacts.extend([
-            base.join("parakeet-tdt-ctc-110m.tar.bz2"),
-            base.join("parakeet-tdt-ctc-110m.tar.bz2.part"),
-            base.join(".extract"),
-        ]);
-    } else {
-        artifacts.extend([
-            base.join(format!("{id}.tar.bz2")),
-            base.join(format!("{id}.tar.bz2.part")),
-            base.join(format!(".extract-{id}")),
-        ]);
-    }
+    artifacts.extend(install_artifacts(id));
     for artifact in artifacts {
         if std::fs::symlink_metadata(&artifact).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(CoreError::Download(format!(
@@ -1531,36 +2409,21 @@ fn ensure_model_unlocked(
         ));
     }
     match id {
-        STT_MODEL_ID => {
-            if !install_stt_model(on_progress, is_cancelled)? {
-                return Err(CoreError::Download(
-                    "failed to download a usable STT model from any archive".to_string(),
-                ));
-            }
-            Ok(())
-        }
-        FASTCONFORMER_STREAMING_80MS_MODEL_ID => {
-            install_nemo_ctc_model(id, on_progress, is_cancelled)
-        }
-        PARAKEET_TDT_06B_MODEL_ID | PARAKEET_UNIFIED_EN_MODEL_ID => {
-            install_transducer_model(id, on_progress, is_cancelled)
-        }
-        PARAKEET_STREAMING_MODEL_ID | CAPTION_MODEL_ID | KWS_MODEL_ID => {
-            install_transducer_model(id, on_progress, is_cancelled)
-        }
+        STT_MODEL_ID => install_stt_model(on_progress, is_cancelled),
         VAD_MODEL_ID => {
             log::info!("downloading silero VAD -> {}", vad_model_path().display());
-            download_to_with_progress_cancel(
+            let def = model_def(VAD_MODEL_ID).expect("VAD is in the catalog");
+            download_verified(
                 SILERO_VAD_URL,
                 &vad_model_path(),
+                expected_for(def),
                 &mut |received, total| on_progress(VAD_MODEL_ID, received, total),
                 is_cancelled,
+                DOWNLOAD_INACTIVITY,
             )?;
             if is_cancelled() {
                 let _ = std::fs::remove_file(vad_model_path());
-                return Err(CoreError::Download(
-                    "download cancelled by user".to_string(),
-                ));
+                return Err(cancelled_error());
             }
             if !is_vad_ready() {
                 return Err(CoreError::Download(format!(
@@ -1570,16 +2433,8 @@ fn ensure_model_unlocked(
             }
             Ok(())
         }
-        WHISPER_TINY_MODEL_ID
-        | WHISPER_BASE_MODEL_ID
-        | WHISPER_SMALL_MODEL_ID
-        | WHISPER_TURBO_MODEL_ID
-        | WHISPER_MEDIUM_MODEL_ID => install_whisper_model(id, on_progress, is_cancelled),
-        OMNILINGUAL_ASR_MODEL_ID => {
-            install_nemo_ctc_model(id, on_progress, is_cancelled)
-        }
-        COHERE_TRANSCRIBE_MODEL_ID => {
-            install_cohere_model(id, on_progress, is_cancelled)
+        other if model_def(other).is_some() => {
+            install_catalog_model(other, on_progress, is_cancelled)
         }
         other => Err(CoreError::Download(format!("unknown model '{other}'"))),
     }
@@ -1597,6 +2452,7 @@ pub fn remove_model_with_cancel(id: &str, is_cancelled: &dyn Fn() -> bool) -> Re
 
 fn remove_model_unlocked(id: &str) -> Result<()> {
     let path = checked_model_path(id)?;
+    clean_install_artifacts(id);
     if !path.exists() {
         return Ok(());
     }
@@ -2129,6 +2985,613 @@ mod tests {
         let cohere = updated_catalog.iter().find(|m| m.id == COHERE_TRANSCRIBE_MODEL_ID).unwrap();
         assert!(cohere.installed);
         assert_eq!(cohere.disk_bytes, 3_000_150);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cohere_requires_referenced_external_data() {
+        let tmp = fixture("cohere-external-data");
+        let cohere_dir = tmp
+            .join("opendictate")
+            .join("models")
+            .join(COHERE_TRANSCRIBE_MODEL_ID);
+        std::fs::create_dir_all(&cohere_dir).unwrap();
+
+        let mut encoder = vec![0u8; 1_500_000];
+        let ext_marker = b"\x0a\x08location\x12\x16encoder.int8.onnx.data";
+        encoder[128..128 + ext_marker.len()].copy_from_slice(ext_marker);
+        std::fs::write(cohere_dir.join("encoder.int8.onnx"), &encoder).unwrap();
+        std::fs::write(cohere_dir.join("decoder.int8.onnx"), vec![0u8; 1_500_000]).unwrap();
+        std::fs::write(cohere_dir.join("tokens.txt"), vec![0u8; 150]).unwrap();
+
+        let _root = TestModelRoot::new(&tmp);
+        assert!(
+            !is_model_installed(COHERE_TRANSCRIBE_MODEL_ID),
+            "cohere must not report installed when referenced encoder.int8.onnx.data is missing"
+        );
+
+        std::fs::write(cohere_dir.join("encoder.int8.onnx.data"), b"").unwrap();
+        assert!(
+            !is_model_installed(COHERE_TRANSCRIBE_MODEL_ID),
+            "cohere must not report installed when encoder.int8.onnx.data is empty"
+        );
+
+        std::fs::write(cohere_dir.join("encoder.int8.onnx.data"), vec![1u8; 16]).unwrap();
+        assert!(is_model_installed(COHERE_TRANSCRIBE_MODEL_ID));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn onnx_external_data_scan_handles_chunk_boundary() {
+        let tmp = fixture("cohere-chunk-boundary");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let onnx_path = tmp.join("boundary.onnx");
+        // Place the external-data marker right across the 256 KiB chunk boundary.
+        let mut bytes = vec![0u8; 262_144 + 64];
+        let ext_marker = b"\x0a\x08location\x12\x16encoder.int8.onnx.data";
+        let boundary_offset = 262_144 - 5;
+        bytes[boundary_offset..boundary_offset + ext_marker.len()].copy_from_slice(ext_marker);
+        std::fs::write(&onnx_path, &bytes).unwrap();
+
+        let refs = onnx_external_data_files(&onnx_path).unwrap();
+        assert_eq!(refs, vec!["encoder.int8.onnx.data".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn sha256_hex(data: &[u8]) -> String {
+        use sha2::Digest;
+        hex(&sha2::Sha256::digest(data))
+    }
+
+    /// Serves `body` once per connection. Connection 0 sends only `cut` bytes
+    /// and hangs up; later ones honour `Range: bytes=N-` with a 206.
+    fn flaky_server(
+        body: Vec<u8>,
+        cut: usize,
+        connections: usize,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/model.tar.bz2", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for index in 0..connections {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                    .unwrap();
+                let mut buf = [0u8; 4096];
+                let n = std::io::Read::read(&mut stream, &mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let start = request
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("range: bytes=")
+                            .map(|r| r.trim_end_matches('-').parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                requests.push(request);
+                if index == 0 {
+                    let _ = stream.write_all(
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len())
+                            .as_bytes(),
+                    );
+                    let _ = stream.write_all(&body[..cut]);
+                    let _ = stream.flush();
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    continue;
+                }
+                let header = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                    body.len() - start,
+                    start,
+                    body.len() - 1,
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body[start..]);
+                let _ = stream.flush();
+            }
+            requests
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn interrupted_download_resumes_with_range_and_verifies_sha256() {
+        let body: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let (url, server) = flaky_server(body.clone(), 70_000, 2);
+        let tmp = fixture("resume");
+        let dest = tmp.join("model.tar.bz2");
+        let digest = sha256_hex(&body);
+        let mut last = (0, 0);
+        download_verified(
+            &url,
+            &dest,
+            Some(Expected {
+                sha256: &digest,
+                size: body.len() as u64,
+            }),
+            &mut |received, total| last = (received, total),
+            &|| false,
+            std::time::Duration::from_secs(2),
+        )
+        .unwrap();
+        let requests = server.join().unwrap();
+        assert!(
+            requests[1].to_ascii_lowercase().contains("range: bytes=70000-"),
+            "second request must resume: {}",
+            requests[1]
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(last, (body.len() as u64, body.len() as u64));
+        assert!(!tmp.join("model.tar.bz2.part").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn checksum_mismatch_rejects_the_download_and_leaves_nothing() {
+        let body = vec![7u8; 4096];
+        let (url, server) = flaky_server(body.clone(), 4096, 1);
+        let tmp = fixture("bad-sha");
+        let dest = tmp.join("model.tar.bz2");
+        let wrong = sha256_hex(b"something else");
+        let error = download_verified(
+            &url,
+            &dest,
+            Some(Expected {
+                sha256: &wrong,
+                size: 4096,
+            }),
+            &mut |_, _| {},
+            &|| false,
+            std::time::Duration::from_secs(2),
+        )
+        .unwrap_err();
+        server.join().unwrap();
+        assert!(error.to_string().contains("SHA-256 mismatch"), "{error}");
+        assert!(!dest.exists());
+        assert!(!tmp.join("model.tar.bz2.part").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn client_errors_are_not_retried() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/missing", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut stream = accept_fixture(listener);
+            let _ = std::io::Read::read(&mut stream, &mut [0; 2048]);
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        });
+        let tmp = fixture("not-found");
+        let error = download_to(&url, &tmp.join("x")).unwrap_err();
+        server.join().unwrap();
+        assert!(error.to_string().contains("404"), "{error}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn write_tar_bz2(path: &Path, entries: &[(&str, Vec<u8>)]) {
+        use bzip2::write::BzEncoder;
+        let file = File::create(path).unwrap();
+        let mut builder = tar::Builder::new(BzEncoder::new(file, bzip2::Compression::fast()));
+        for (name, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, name, &data[..]).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+
+    #[test]
+    fn staged_install_replaces_the_model_only_when_the_new_one_is_complete() {
+        let tmp = fixture("staged-install");
+        let _root = TestModelRoot::new(&tmp);
+        std::fs::create_dir_all(models_dir()).unwrap();
+        let id = PARAKEET_TDT_V2_MODEL_ID;
+        let live = model_dir_for(id);
+        std::fs::create_dir_all(&live).unwrap();
+        for (name, size) in [
+            ("encoder.onnx", 2_000_000),
+            ("decoder.onnx", 200_000),
+            ("joiner.onnx", 200_000),
+            ("tokens.txt", 200),
+        ] {
+            std::fs::write(live.join(name), vec![1u8; size]).unwrap();
+        }
+        assert!(is_model_installed(id));
+
+        // An archive without a joiner must not touch the working install.
+        let broken = tmp.join("broken.tar.bz2");
+        write_tar_bz2(
+            &broken,
+            &[
+                ("m/encoder.int8.onnx", vec![2u8; 2_000_000]),
+                ("m/decoder.int8.onnx", vec![2u8; 200_000]),
+                ("m/tokens.txt", vec![b'a'; 200]),
+            ],
+        );
+        let extract = extract_dir_for(id);
+        assert!(install_from_archive(id, &broken, &extract, &|| false, place_transducer, "b").is_err());
+        assert_eq!(std::fs::read(live.join("encoder.onnx")).unwrap()[0], 1);
+        assert!(!staging_dir_for(id).exists());
+
+        let good = tmp.join("good.tar.bz2");
+        write_tar_bz2(
+            &good,
+            &[
+                ("m/encoder.int8.onnx", vec![3u8; 2_000_000]),
+                ("m/decoder.int8.onnx", vec![3u8; 200_000]),
+                ("m/joiner.int8.onnx", vec![3u8; 200_000]),
+                ("m/tokens.txt", vec![b'a'; 200]),
+                ("m/test_wavs/0.wav", vec![0u8; 64]),
+            ],
+        );
+        install_from_archive(id, &good, &extract, &|| false, place_transducer, "good.tar.bz2")
+            .unwrap();
+        assert_eq!(std::fs::read(live.join("encoder.onnx")).unwrap()[0], 3);
+        assert!(!live.join("test_wavs").exists());
+        assert!(!staging_dir_for(id).exists() && !retired_dir_for(id).exists());
+        assert_eq!(
+            std::fs::read_to_string(live.join(SOURCE_MARKER)).unwrap(),
+            "good.tar.bz2"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn llm_and_moonshine_archives_place_their_own_layouts() {
+        let tmp = fixture("place-layouts");
+        let _root = TestModelRoot::new(&tmp);
+        std::fs::create_dir_all(models_dir()).unwrap();
+        let qwen = tmp.join("qwen.tar.bz2");
+        write_tar_bz2(
+            &qwen,
+            &[
+                ("q/conv_frontend.onnx", vec![1u8; 200_000]),
+                ("q/encoder.int8.onnx", vec![1u8; 1_200_000]),
+                ("q/decoder.int8.onnx", vec![1u8; 1_200_000]),
+                ("q/tokenizer/vocab.json", b"{}".to_vec()),
+                ("q/tokenizer/merges.txt", b"a b".to_vec()),
+                ("q/tokenizer/tokenizer_config.json", b"{}".to_vec()),
+                ("q/test_wavs/en.wav", vec![0u8; 64]),
+            ],
+        );
+        install_from_archive(
+            QWEN3_ASR_MODEL_ID,
+            &qwen,
+            &extract_dir_for(QWEN3_ASR_MODEL_ID),
+            &|| false,
+            place_qwen3,
+            "qwen.tar.bz2",
+        )
+        .unwrap();
+        let dir = model_dir_for(QWEN3_ASR_MODEL_ID);
+        assert!(dir.join("tokenizer/merges.txt").is_file());
+        assert!(dir.join("conv_frontend.onnx").is_file());
+        assert!(is_model_installed(QWEN3_ASR_MODEL_ID));
+
+        let moon = tmp.join("moon.tar.bz2");
+        write_tar_bz2(
+            &moon,
+            &[
+                ("m/encoder_model.ort", vec![1u8; 200_000]),
+                ("m/decoder_model_merged.ort", vec![1u8; 200_000]),
+                ("m/tokens.txt", vec![b'a'; 200]),
+                ("m/LICENSE", b"MIT".to_vec()),
+            ],
+        );
+        install_from_archive(
+            MOONSHINE_TINY_MODEL_ID,
+            &moon,
+            &extract_dir_for(MOONSHINE_TINY_MODEL_ID),
+            &|| false,
+            place_moonshine,
+            "moon.tar.bz2",
+        )
+        .unwrap();
+        assert!(is_model_installed(MOONSHINE_TINY_MODEL_ID));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn removal_and_new_installs_clear_interrupted_install_debris() {
+        let tmp = fixture("debris");
+        let _root = TestModelRoot::new(&tmp);
+        std::fs::create_dir_all(models_dir()).unwrap();
+        let id = CANARY_180M_FLASH_MODEL_ID;
+        std::fs::write(models_dir().join(format!("{id}.tar.bz2.part")), b"half").unwrap();
+        std::fs::write(models_dir().join(format!("{id}.tar.bz2")), b"old").unwrap();
+        std::fs::create_dir_all(extract_dir_for(id).join("x")).unwrap();
+        std::fs::create_dir_all(staging_dir_for(id)).unwrap();
+        std::fs::create_dir_all(retired_dir_for(id)).unwrap();
+        remove_model(id).unwrap();
+        for path in install_artifacts(id) {
+            assert!(!path.exists(), "{} survived removal", path.display());
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn replaced_archives_mark_old_installs_outdated() {
+        let tmp = fixture("outdated");
+        let _root = TestModelRoot::new(&tmp);
+        let dir = model_dir_for(FASTCONFORMER_STREAMING_80MS_MODEL_ID);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("model.onnx"), vec![0u8; 2_000_000]).unwrap();
+        std::fs::write(dir.join("tokens.txt"), vec![b'a'; 200]).unwrap();
+        // The fp32 install from before markers existed keeps working...
+        assert!(is_model_installed(FASTCONFORMER_STREAMING_80MS_MODEL_ID));
+        // ...and is offered the int8 archive.
+        assert!(is_model_outdated(FASTCONFORMER_STREAMING_80MS_MODEL_ID));
+        let def = model_def(FASTCONFORMER_STREAMING_80MS_MODEL_ID).unwrap();
+        std::fs::write(dir.join(SOURCE_MARKER), archive_name(def.url)).unwrap();
+        assert!(!is_model_outdated(FASTCONFORMER_STREAMING_80MS_MODEL_ID));
+
+        // A pre-marker install of an unchanged entry is current.
+        let v3 = model_dir_for(PARAKEET_TDT_06B_MODEL_ID);
+        std::fs::create_dir_all(&v3).unwrap();
+        for (name, size) in [
+            ("encoder.onnx", 2_000_000),
+            ("decoder.onnx", 200_000),
+            ("joiner.onnx", 200_000),
+            ("tokens.txt", 200),
+        ] {
+            std::fs::write(v3.join(name), vec![1u8; size]).unwrap();
+        }
+        assert!(is_model_installed(PARAKEET_TDT_06B_MODEL_ID));
+        assert!(!is_model_outdated(PARAKEET_TDT_06B_MODEL_ID));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn every_catalog_entry_is_pinned_and_dispatchable() {
+        for def in MODELS {
+            if let Some(sha) = def.sha256 {
+                assert_eq!(sha.len(), 64, "{}", def.id);
+                assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()), "{}", def.id);
+            }
+            assert!(def.size_bytes > 0, "{}", def.id);
+            assert!(def.url.starts_with("https://github.com/k2-fsa/sherpa-onnx/releases/download/"));
+            if def.family != Family::Vad {
+                assert!(placer_for(def.id).is_some(), "{}", def.id);
+            }
+        }
+        // Digests the release API published must be pinned.
+        for id in [
+            STT_MODEL_ID,
+            PARAKEET_TDT_V2_MODEL_ID,
+            CANARY_180M_FLASH_MODEL_ID,
+            QWEN3_ASR_MODEL_ID,
+            NEMOTRON_35_STREAMING_MODEL_ID,
+            VAD_MODEL_ID,
+        ] {
+            assert!(model_def(id).unwrap().sha256.is_some(), "{id}");
+        }
+        assert_eq!(engine_kind(CANARY_180M_FLASH_MODEL_ID), ModelKind::Canary);
+        assert_eq!(engine_kind(QWEN3_ASR_MODEL_ID), ModelKind::Qwen3Asr);
+        assert_eq!(engine_kind(MOONSHINE_TINY_MODEL_ID), ModelKind::Moonshine);
+        assert_eq!(engine_kind(SENSE_VOICE_MODEL_ID), ModelKind::SenseVoice);
+        assert_eq!(engine_kind(PARAKEET_TDT_V2_MODEL_ID), ModelKind::NemoTransducer);
+        assert_eq!(engine_kind(PARAKEET_TDT_ULTRA_MODEL_ID), ModelKind::NemoTransducer);
+        assert_eq!(
+            engine_kind(PARAKEET_TDT_110M_TRANSDUCER_MODEL_ID),
+            ModelKind::NemoTransducer
+        );
+        assert_eq!(engine_kind(WHISPER_DISTIL_LARGE_V35_MODEL_ID), ModelKind::Whisper);
+        assert_eq!(engine_kind(STT_MODEL_ID), ModelKind::NemoCtc);
+        assert!(is_streaming_model(NEMOTRON_STREAMING_EN_MODEL_ID));
+        assert!(is_streaming_model(NEMOTRON_35_STREAMING_MODEL_ID));
+    }
+
+    #[test]
+    fn language_setting_maps_to_what_each_model_takes() {
+        assert_eq!(effective_language(WHISPER_DISTIL_LARGE_V35_MODEL_ID, "de"), "en");
+        assert_eq!(effective_language(WHISPER_BASE_MULTI_MODEL_ID, "de"), "de");
+        assert_eq!(effective_language(WHISPER_BASE_MULTI_MODEL_ID, "auto"), "auto");
+        assert_eq!(effective_language(PARAKEET_TDT_06B_MODEL_ID, "de"), "auto");
+        assert_eq!(effective_language(CANARY_180M_FLASH_MODEL_ID, "fr"), "fr");
+        assert_eq!(
+            streaming_language(NEMOTRON_35_STREAMING_MODEL_ID, "ja").as_deref(),
+            Some("ja")
+        );
+        assert_eq!(streaming_language(NEMOTRON_35_STREAMING_MODEL_ID, "auto"), None);
+        assert_eq!(streaming_language(NEMOTRON_35_STREAMING_MODEL_ID, "xx"), None);
+        assert_eq!(streaming_language(NEMOTRON_STREAMING_EN_MODEL_ID, "de"), None);
+        assert_eq!(streaming_language(QWEN3_ASR_MODEL_ID, "de"), None);
+    }
+
+    /// Hands out at most `step` bytes per read, like a pipe or a network file.
+    struct ShortReads<'a> {
+        data: &'a [u8],
+        step: usize,
+    }
+    impl Read for ShortReads<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.step.min(out.len()).min(self.data.len());
+            out[..n].copy_from_slice(&self.data[..n]);
+            self.data = &self.data[n..];
+            Ok(n)
+        }
+    }
+
+    fn location_record(name: &str) -> Vec<u8> {
+        let mut record = EXTERNAL_DATA_MARKER.to_vec();
+        record.push(name.len() as u8);
+        record.extend_from_slice(name.as_bytes());
+        record
+    }
+
+    #[test]
+    fn external_data_scan_finds_markers_at_every_chunk_offset() {
+        const CHUNK: usize = 1024;
+        let record = location_record("weights.data");
+        // Every start position around the point where the old scanner stopped
+        // searching (chunk end minus the overlap) and around the chunk end.
+        let around = |centre: usize| centre.saturating_sub(24)..centre + 24;
+        for start in around(CHUNK - EXTERNAL_DATA_SCAN_OVERLAP).chain(around(CHUNK)) {
+            let mut bytes = vec![0u8; 3 * CHUNK];
+            bytes[start..start + record.len()].copy_from_slice(&record);
+            let refs = scan_onnx_external_data(&bytes[..], CHUNK).unwrap();
+            assert_eq!(refs, vec!["weights.data".to_string()], "start={start}");
+        }
+    }
+
+    #[test]
+    fn external_data_scan_reads_the_tail_of_an_exact_multiple_of_the_chunk() {
+        const CHUNK: usize = 1024;
+        let record = location_record("tail.data");
+        let mut bytes = vec![0u8; 4 * CHUNK];
+        let start = bytes.len() - record.len();
+        bytes[start..].copy_from_slice(&record);
+        assert_eq!(
+            scan_onnx_external_data(&bytes[..], CHUNK).unwrap(),
+            vec!["tail.data".to_string()]
+        );
+        // The real file path takes the same route.
+        let tmp = fixture("external-data-exact-multiple");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let path = tmp.join("model.onnx");
+        let mut file_bytes = vec![0u8; 2 * EXTERNAL_DATA_SCAN_CHUNK];
+        let start = file_bytes.len() - record.len();
+        file_bytes[start..].copy_from_slice(&record);
+        std::fs::write(&path, &file_bytes).unwrap();
+        assert_eq!(onnx_external_data_files(&path).unwrap(), vec!["tail.data".to_string()]);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn external_data_scan_treats_short_reads_as_more_data() {
+        const CHUNK: usize = 1024;
+        let mut bytes = vec![0u8; 5 * CHUNK];
+        let first = location_record("first.data");
+        let second = location_record("second.data");
+        bytes[100..100 + first.len()].copy_from_slice(&first);
+        let late = 4 * CHUNK + 300;
+        bytes[late..late + second.len()].copy_from_slice(&second);
+        for step in [1, 7, 333, CHUNK - 1] {
+            let reader = ShortReads { data: &bytes, step };
+            assert_eq!(
+                scan_onnx_external_data(reader, CHUNK).unwrap(),
+                vec!["first.data".to_string(), "second.data".to_string()],
+                "step={step}"
+            );
+        }
+    }
+
+    #[test]
+    fn shared_external_weights_file_installs_once_for_encoder_and_decoder() {
+        let tmp = fixture("shared-external-data");
+        let extracted = tmp.join("extracted");
+        let model_dir = tmp.join("installed");
+        std::fs::create_dir_all(&extracted).unwrap();
+        std::fs::create_dir_all(&model_dir).unwrap();
+        let record = location_record("shared.weights");
+        let mut onnx = vec![0u8; 4096];
+        onnx[64..64 + record.len()].copy_from_slice(&record);
+        std::fs::write(extracted.join("encoder.onnx"), &onnx).unwrap();
+        std::fs::write(extracted.join("decoder.onnx"), &onnx).unwrap();
+        std::fs::write(extracted.join("shared.weights"), vec![9u8; 2048]).unwrap();
+        let mut files = Vec::new();
+        collect_files(&extracted, &mut files);
+
+        let mut installed = HashSet::new();
+        for part in ["encoder.onnx", "decoder.onnx"] {
+            install_external_data_for_onnx(
+                "shared",
+                &extracted.join(part),
+                &files,
+                &model_dir,
+                &mut installed,
+            )
+            .unwrap_or_else(|e| panic!("{part}: {e}"));
+        }
+        assert_eq!(std::fs::read(model_dir.join("shared.weights")).unwrap(), vec![9u8; 2048]);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cohere_archive_install_keeps_external_data_and_rejects_missing() {
+        use bzip2::write::BzEncoder;
+        use bzip2::Compression;
+        use tar::Builder;
+
+        let tmp = fixture("cohere-archive-install");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let _root = TestModelRoot::new(&tmp);
+
+        let write_archive = |archive_path: &Path, include_external_data: bool| {
+            let tar_bz2 = File::create(archive_path).unwrap();
+            let enc = BzEncoder::new(tar_bz2, Compression::fast());
+            let mut builder = Builder::new(enc);
+
+            let mut append = |rel: &str, data: &[u8]| {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append_data(&mut header, rel, data).unwrap();
+            };
+
+            let mut encoder = vec![0u8; 1_200_000];
+            let ext_marker = b"\x0a\x08location\x12\x16encoder.int8.onnx.data";
+            encoder[64..64 + ext_marker.len()].copy_from_slice(ext_marker);
+            append(
+                "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01/encoder.int8.onnx",
+                &encoder,
+            );
+            if include_external_data {
+                append(
+                    "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01/encoder.int8.onnx.data",
+                    &vec![7u8; 4096],
+                );
+            }
+            append(
+                "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01/decoder.int8.onnx",
+                &vec![0u8; 1_200_000],
+            );
+            append(
+                "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01/tokens.txt",
+                &[b'a'; 200],
+            );
+            builder.finish().unwrap();
+        };
+
+        let broken_archive = tmp.join("cohere-broken.tar.bz2");
+        let extract_dir = tmp.join(".extract-cohere");
+        write_archive(&broken_archive, false);
+        let err = install_cohere_from_archive(
+            COHERE_TRANSCRIBE_MODEL_ID,
+            &broken_archive,
+            &extract_dir,
+            &|| false,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("encoder.int8.onnx.data"));
+        assert!(!is_model_installed(COHERE_TRANSCRIBE_MODEL_ID));
+
+        let good_archive = tmp.join("cohere-good.tar.bz2");
+        write_archive(&good_archive, true);
+        install_cohere_from_archive(
+            COHERE_TRANSCRIBE_MODEL_ID,
+            &good_archive,
+            &extract_dir,
+            &|| false,
+        )
+        .unwrap();
+
+        let installed_dir = model_dir_for(COHERE_TRANSCRIBE_MODEL_ID);
+        assert!(installed_dir.join("encoder.int8.onnx").is_file());
+        assert!(installed_dir.join("encoder.int8.onnx.data").is_file());
+        assert!(installed_dir.join("decoder.int8.onnx").is_file());
+        assert!(installed_dir.join("tokens.txt").is_file());
+        assert!(is_model_installed(COHERE_TRANSCRIBE_MODEL_ID));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

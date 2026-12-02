@@ -1,9 +1,13 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 use sherpa_onnx::{
-    OfflineCohereTranscribeModelConfig, OfflineModelConfig, OfflineNemoEncDecCtcModelConfig,
-    OfflineOmnilingualAsrCtcModelConfig, OfflineRecognizer, OfflineRecognizerConfig,
-    OfflineTransducerModelConfig, OfflineWhisperModelConfig,
+    OfflineCanaryModelConfig, OfflineCohereTranscribeModelConfig, OfflineModelConfig,
+    OfflineMoonshineModelConfig, OfflineNemoEncDecCtcModelConfig,
+    OfflineOmnilingualAsrCtcModelConfig, OfflineQwen3ASRModelConfig, OfflineRecognizer,
+    OfflineRecognizerConfig, OfflineSenseVoiceModelConfig, OfflineTransducerModelConfig,
+    OfflineWhisperModelConfig,
 };
 
 use super::provider::Provider;
@@ -36,6 +40,94 @@ fn cohere_language(language: Option<&str>) -> String {
     }
 }
 
+/// Languages Canary-180M-Flash transcribes. It cannot detect the language,
+/// so "auto" and anything else falls back to English.
+pub const CANARY_LANGUAGES: &[&str] = &["en", "de", "es", "fr"];
+
+fn canary_language(language: Option<&str>) -> String {
+    match language {
+        Some(code) if CANARY_LANGUAGES.contains(&code) => code.to_string(),
+        Some(code) => {
+            log::warn!("Canary does not support language '{code}'; using English");
+            "en".to_string()
+        }
+        None => "en".to_string(),
+    }
+}
+
+/// Languages SenseVoice accepts as a hint. Anything else lets it detect.
+pub const SENSE_VOICE_LANGUAGES: &[&str] = &["zh", "en", "ja", "ko", "yue"];
+
+fn sense_voice_language(language: Option<&str>) -> String {
+    match language {
+        Some(code) if SENSE_VOICE_LANGUAGES.contains(&code) => code.to_string(),
+        _ => "auto".to_string(),
+    }
+}
+
+/// Qwen3-ASR prompts take the English name of the language ("language
+/// German"). Codes are the app's language setting; unknown codes detect.
+pub const QWEN3_LANGUAGES: &[(&str, &str)] = &[
+    ("zh", "Chinese"),
+    ("en", "English"),
+    ("yue", "Cantonese"),
+    ("ar", "Arabic"),
+    ("de", "German"),
+    ("fr", "French"),
+    ("es", "Spanish"),
+    ("pt", "Portuguese"),
+    ("id", "Indonesian"),
+    ("it", "Italian"),
+    ("ko", "Korean"),
+    ("ru", "Russian"),
+    ("th", "Thai"),
+    ("vi", "Vietnamese"),
+    ("ja", "Japanese"),
+    ("tr", "Turkish"),
+    ("hi", "Hindi"),
+    ("ms", "Malay"),
+    ("nl", "Dutch"),
+    ("sv", "Swedish"),
+    ("da", "Danish"),
+    ("fi", "Finnish"),
+    ("pl", "Polish"),
+    ("cs", "Czech"),
+    ("fil", "Filipino"),
+    ("fa", "Persian"),
+    ("el", "Greek"),
+    ("hu", "Hungarian"),
+    ("mk", "Macedonian"),
+    ("ro", "Romanian"),
+];
+
+fn qwen3_language(language: Option<&str>) -> Option<&'static str> {
+    let code = language?;
+    let name = QWEN3_LANGUAGES
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map(|(_, name)| *name);
+    if name.is_none() {
+        log::warn!("Qwen3-ASR does not support language '{code}'; detecting it");
+    }
+    name
+}
+
+/// Qwen3-ASR reads hotwords as one comma-separated list in its prompt.
+fn qwen3_hotwords(phrases: &str) -> Option<String> {
+    let list: Vec<String> = phrases
+        .lines()
+        .map(|p| p.replace(',', " ").split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|p| !p.is_empty() && !p.chars().any(char::is_control))
+        .take(64)
+        .collect();
+    (!list.is_empty()).then(|| list.join(","))
+}
+
+/// Per non-blank token score bonus for NeMo TDT beam search. Without it the
+/// beam prefers paths that skip a sentence after a pause; upstream measured
+/// 2.91% WER with 0.5 against 35.6% without (k2-fsa/sherpa-onnx#4084).
+const TDT_LENGTH_REWARD: &str = "0.5";
+
 /// Silence added so a Whisper clip reaches [`WHISPER_MIN_SAMPLES`].
 fn whisper_silence_padding(samples: usize) -> usize {
     WHISPER_MIN_SAMPLES.saturating_sub(samples)
@@ -60,12 +152,47 @@ pub enum ModelKind {
     NemoTransducer,
     OmnilingualCtc,
     CohereTranscribe,
+    Canary,
+    Qwen3Asr,
+    Moonshine,
+    SenseVoice,
+}
+
+impl ModelKind {
+    /// Longest clip handed to the model in one decode. Encoder-decoder models
+    /// have a fixed context (Whisper 30 s) or degrade on long input, so longer
+    /// audio is cut at quiet points. NeMo CTC/transducers take any length.
+    fn chunk_samples(self) -> Option<usize> {
+        match self {
+            ModelKind::Whisper => Some(WHISPER_CHUNK_SAMPLES),
+            // Canary-180M-Flash was trained on clips up to 40 s.
+            ModelKind::Canary => Some(16_000 * 30),
+            // 25 s is ~310 audio tokens, well inside the 512-token prompt
+            // budget even with hotwords.
+            ModelKind::Qwen3Asr => Some(16_000 * 25),
+            ModelKind::Moonshine => Some(16_000 * 20),
+            ModelKind::SenseVoice => Some(16_000 * 30),
+            ModelKind::NemoCtc
+            | ModelKind::NemoTransducer
+            | ModelKind::OmnilingualCtc
+            | ModelKind::CohereTranscribe => None,
+        }
+    }
 }
 
 pub struct SttEngine {
-    recognizer: OfflineRecognizer,
+    /// The recognizer streams are created and decoded on. A NeMo transducer
+    /// starts on greedy search and is replaced by the beam-search build the
+    /// first time the user has hotwords (see [`Self::recognizer_for`]).
+    recognizer: RwLock<Arc<OfflineRecognizer>>,
     kind: ModelKind,
     hotword_tokenizer: Option<super::hotwords::HotwordTokenizer>,
+    /// Beam-search configuration for hotword biasing; built lazily.
+    beam_config: Option<OfflineRecognizerConfig>,
+    beam_active: AtomicBool,
+    beam_switch: Mutex<bool>,
+    /// Qwen3-ASR takes its language per stream.
+    qwen3_language: Option<&'static str>,
     /// Provider the engine actually came up on (after fallback).
     pub provider: &'static str,
 }
@@ -74,6 +201,54 @@ pub struct SttEngine {
 // thread-safe for inference. The engine is shared behind a mutex in the app.
 unsafe impl Send for SttEngine {}
 unsafe impl Sync for SttEngine {}
+
+fn ensure_onnx_files_complete(onnx_paths: &[&Path], model_dir: &Path, label: &str) -> Result<()> {
+    for path in onnx_paths {
+        if let Some(missing) = super::models::missing_onnx_external_data(path) {
+            return Err(CoreError::Transcription(format!(
+                "{label} model incomplete in {} (missing external weights file {missing})",
+                model_dir.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `<needle>.int8.onnx`, then `<needle>.onnx`, then any `.onnx` naming it,
+/// preferring int8.
+fn find_onnx_part(model_dir: &Path, needle: &str) -> Option<PathBuf> {
+    for name in [format!("{needle}.int8.onnx"), format!("{needle}.onnx")] {
+        let path = model_dir.join(name);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let mut hits: Vec<PathBuf> = std::fs::read_dir(model_dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                let lower = n.to_lowercase();
+                lower.ends_with(".onnx") && lower.contains(needle)
+            })
+        })
+        .collect();
+    hits.sort_by_key(|p| !p.to_string_lossy().to_lowercase().contains(".int8."));
+    hits.into_iter().next()
+}
+
+fn require_file(model_dir: &Path, name: &str) -> Result<PathBuf> {
+    let path = model_dir.join(name);
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(CoreError::Transcription(format!(
+            "{name} not found in {}",
+            model_dir.display()
+        )))
+    }
+}
 
 impl SttEngine {
     pub fn new(model_dir: &Path, kind: ModelKind, language: Option<String>) -> Result<Self> {
@@ -124,14 +299,14 @@ impl SttEngine {
         let hotword_tokenizer = (kind == ModelKind::NemoTransducer)
             .then(|| super::hotwords::HotwordTokenizer::load(model_dir))
             .flatten();
-        let mut config = match kind {
+        let config = match kind {
             ModelKind::Whisper => {
                 let find_part = |needle: &str| -> Option<PathBuf> {
                     let direct = model_dir.join(format!("{needle}.onnx"));
                     if direct.exists() {
                         return Some(direct);
                     }
-                    let mut hits: Vec<PathBuf> = std::fs::read_dir(&model_dir)
+                    let mut hits: Vec<PathBuf> = std::fs::read_dir(model_dir)
                         .ok()?
                         .flatten()
                         .map(|e| e.path())
@@ -150,7 +325,7 @@ impl SttEngine {
                     if direct.exists() {
                         return Some(direct);
                     }
-                    std::fs::read_dir(&model_dir)
+                    std::fs::read_dir(model_dir)
                         .ok()?
                         .flatten()
                         .map(|e| e.path())
@@ -170,12 +345,13 @@ impl SttEngine {
                     model_dir.display()
                 )));
                 };
+                ensure_onnx_files_complete(&[&encoder, &decoder], model_dir, "whisper")?;
                 OfflineRecognizerConfig {
                     model_config: OfflineModelConfig {
                         whisper: OfflineWhisperModelConfig {
                             encoder: Some(encoder.to_string_lossy().to_string()),
                             decoder: Some(decoder.to_string_lossy().to_string()),
-                            language: whisper_language,
+                            language: whisper_language.clone(),
                             task: Some("transcribe".to_string()),
                             tail_paddings: WHISPER_TAIL_PADDING_FRAMES,
                             ..Default::default()
@@ -201,6 +377,11 @@ impl SttEngine {
                     model_dir.display()
                 )));
                 }
+                ensure_onnx_files_complete(
+                    &[&encoder, &decoder, &joiner],
+                    model_dir,
+                    "transducer",
+                )?;
                 OfflineRecognizerConfig {
                     model_config: OfflineModelConfig {
                         transducer: OfflineTransducerModelConfig {
@@ -238,6 +419,7 @@ impl SttEngine {
                         model_dir.display()
                     )));
                 }
+                ensure_onnx_files_complete(&[&model_file], model_dir, "nemo_ctc")?;
 
                 OfflineRecognizerConfig {
                     model_config: OfflineModelConfig {
@@ -274,6 +456,7 @@ impl SttEngine {
                         model_dir.display()
                     )));
                 }
+                ensure_onnx_files_complete(&[&model_file], model_dir, "omnilingual")?;
 
                 OfflineRecognizerConfig {
                     model_config: OfflineModelConfig {
@@ -315,12 +498,28 @@ impl SttEngine {
                         model_dir.display()
                     )));
                 };
-                let tokens_file = model_dir.join("tokens.txt");
-                let tokens_opt = if tokens_file.exists() {
-                    Some(tokens_file.to_string_lossy().to_string())
-                } else {
-                    None
+                let tokens_file = {
+                    let direct = model_dir.join("tokens.txt");
+                    if direct.exists() {
+                        Some(direct)
+                    } else {
+                        std::fs::read_dir(model_dir).ok().and_then(|entries| {
+                            entries.flatten().map(|e| e.path()).find(|p| {
+                                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                                    let lower = n.to_lowercase();
+                                    lower.contains("tokens") && lower.ends_with(".txt")
+                                })
+                            })
+                        })
+                    }
                 };
+                let Some(tokens_file) = tokens_file else {
+                    return Err(CoreError::Transcription(format!(
+                        "tokens.txt not found in {}",
+                        model_dir.display()
+                    )));
+                };
+                ensure_onnx_files_complete(&[&encoder, &decoder], model_dir, "cohere")?;
 
                 let cohere_language = Some(cohere_language(whisper_language.as_deref()));
 
@@ -333,7 +532,150 @@ impl SttEngine {
                             use_punct: true,
                             use_itn: true,
                         },
-                        tokens: tokens_opt,
+                        tokens: Some(tokens_file.to_string_lossy().to_string()),
+                        num_threads: n_threads,
+                        provider: Some(provider.as_str().to_string()),
+                        debug: false,
+                        ..Default::default()
+                    },
+                    decoding_method: Some("greedy_search".to_string()),
+                    ..Default::default()
+                }
+            }
+            ModelKind::Canary => {
+                let (Some(encoder), Some(decoder)) = (
+                    find_onnx_part(model_dir, "encoder"),
+                    find_onnx_part(model_dir, "decoder"),
+                ) else {
+                    return Err(CoreError::Transcription(format!(
+                        "canary model incomplete in {} (need encoder.onnx, decoder.onnx)",
+                        model_dir.display()
+                    )));
+                };
+                let tokens = require_file(model_dir, "tokens.txt")?;
+                ensure_onnx_files_complete(&[&encoder, &decoder], model_dir, "canary")?;
+                let lang = canary_language(whisper_language.as_deref());
+                OfflineRecognizerConfig {
+                    model_config: OfflineModelConfig {
+                        canary: OfflineCanaryModelConfig {
+                            encoder: Some(encoder.to_string_lossy().into_owned()),
+                            decoder: Some(decoder.to_string_lossy().into_owned()),
+                            src_lang: Some(lang.clone()),
+                            tgt_lang: Some(lang),
+                            use_pnc: true,
+                        },
+                        tokens: Some(tokens.to_string_lossy().into_owned()),
+                        num_threads: n_threads,
+                        provider: Some(provider.as_str().to_string()),
+                        debug: false,
+                        ..Default::default()
+                    },
+                    decoding_method: Some("greedy_search".to_string()),
+                    ..Default::default()
+                }
+            }
+            ModelKind::Qwen3Asr => {
+                let (Some(conv_frontend), Some(encoder), Some(decoder)) = (
+                    find_onnx_part(model_dir, "conv_frontend"),
+                    find_onnx_part(model_dir, "encoder"),
+                    find_onnx_part(model_dir, "decoder"),
+                ) else {
+                    return Err(CoreError::Transcription(format!(
+                        "qwen3-asr model incomplete in {} (need conv_frontend.onnx, encoder.onnx, decoder.onnx)",
+                        model_dir.display()
+                    )));
+                };
+                let tokenizer = model_dir.join("tokenizer");
+                if !tokenizer.is_dir() {
+                    return Err(CoreError::Transcription(format!(
+                        "qwen3-asr tokenizer directory not found in {}",
+                        model_dir.display()
+                    )));
+                }
+                ensure_onnx_files_complete(
+                    &[&conv_frontend, &encoder, &decoder],
+                    model_dir,
+                    "qwen3-asr",
+                )?;
+                OfflineRecognizerConfig {
+                    model_config: OfflineModelConfig {
+                        qwen3_asr: OfflineQwen3ASRModelConfig {
+                            conv_frontend: Some(conv_frontend.to_string_lossy().into_owned()),
+                            encoder: Some(encoder.to_string_lossy().into_owned()),
+                            decoder: Some(decoder.to_string_lossy().into_owned()),
+                            tokenizer: Some(tokenizer.to_string_lossy().into_owned()),
+                            // A 25 s chunk plus a hotword prompt can exceed
+                            // the 128-token default answer.
+                            max_new_tokens: 256,
+                            ..Default::default()
+                        },
+                        num_threads: n_threads,
+                        provider: Some(provider.as_str().to_string()),
+                        debug: false,
+                        ..Default::default()
+                    },
+                    decoding_method: Some("greedy_search".to_string()),
+                    ..Default::default()
+                }
+            }
+            ModelKind::Moonshine => {
+                let find = |needle: &str| {
+                    let mut hits: Vec<PathBuf> = std::fs::read_dir(model_dir)
+                        .ok()?
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| {
+                            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                                let lower = n.to_lowercase();
+                                (lower.ends_with(".ort") || lower.ends_with(".onnx"))
+                                    && lower.contains(needle)
+                            })
+                        })
+                        .collect();
+                    hits.sort();
+                    hits.into_iter().next()
+                };
+                let (Some(encoder), Some(decoder)) = (find("encoder"), find("decoder")) else {
+                    return Err(CoreError::Transcription(format!(
+                        "moonshine model incomplete in {} (need encoder_model.ort, decoder_model_merged.ort)",
+                        model_dir.display()
+                    )));
+                };
+                let tokens = require_file(model_dir, "tokens.txt")?;
+                OfflineRecognizerConfig {
+                    model_config: OfflineModelConfig {
+                        moonshine: OfflineMoonshineModelConfig {
+                            encoder: Some(encoder.to_string_lossy().into_owned()),
+                            merged_decoder: Some(decoder.to_string_lossy().into_owned()),
+                            ..Default::default()
+                        },
+                        tokens: Some(tokens.to_string_lossy().into_owned()),
+                        num_threads: n_threads,
+                        provider: Some(provider.as_str().to_string()),
+                        debug: false,
+                        ..Default::default()
+                    },
+                    decoding_method: Some("greedy_search".to_string()),
+                    ..Default::default()
+                }
+            }
+            ModelKind::SenseVoice => {
+                let model = find_onnx_part(model_dir, "model").ok_or_else(|| {
+                    CoreError::Transcription(format!(
+                        "no ONNX model file found in {}",
+                        model_dir.display()
+                    ))
+                })?;
+                let tokens = require_file(model_dir, "tokens.txt")?;
+                ensure_onnx_files_complete(&[&model], model_dir, "sense_voice")?;
+                OfflineRecognizerConfig {
+                    model_config: OfflineModelConfig {
+                        sense_voice: OfflineSenseVoiceModelConfig {
+                            model: Some(model.to_string_lossy().into_owned()),
+                            language: Some(sense_voice_language(whisper_language.as_deref())),
+                            use_itn: true,
+                        },
+                        tokens: Some(tokens.to_string_lossy().into_owned()),
                         num_threads: n_threads,
                         provider: Some(provider.as_str().to_string()),
                         debug: false,
@@ -345,15 +687,19 @@ impl SttEngine {
             }
         };
 
-        // Only NeMo transducers implement this beam decoder and hotword stream.
-        // CTC/Whisper continue with greedy decoding and dictionary text repair.
-        if let Some(tokenizer) = &hotword_tokenizer {
-            config.decoding_method = Some("modified_beam_search".into());
-            config.model_config.modeling_unit = Some("bpe".into());
-            config.model_config.bpe_vocab = Some(tokenizer.path.to_string_lossy().into_owned());
-            config.hotwords_score = 3.0;
-            config.max_active_paths = 4;
-        }
+        // Only NeMo transducers implement the beam decoder and hotword stream;
+        // CTC/Whisper/LLM models keep greedy decoding and dictionary text
+        // repair. Beam search is not the default: the recognizer starts greedy
+        // and switches the first time the user actually has hotwords.
+        let beam_config = hotword_tokenizer.as_ref().map(|tokenizer| {
+            let mut beam = config.clone();
+            beam.decoding_method = Some("modified_beam_search".into());
+            beam.model_config.modeling_unit = Some("bpe".into());
+            beam.model_config.bpe_vocab = Some(tokenizer.path.to_string_lossy().into_owned());
+            beam.hotwords_score = 3.0;
+            beam.max_active_paths = 4;
+            beam
+        });
 
         let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| {
             CoreError::Transcription(format!(
@@ -389,11 +735,84 @@ impl SttEngine {
         );
 
         Ok(Self {
-            recognizer,
+            recognizer: RwLock::new(Arc::new(recognizer)),
             kind,
             hotword_tokenizer,
+            beam_config,
+            beam_active: AtomicBool::new(false),
+            beam_switch: Mutex::new(false),
+            qwen3_language: (kind == ModelKind::Qwen3Asr)
+                .then(|| qwen3_language(whisper_language.as_deref()))
+                .flatten(),
             provider: provider.as_str(),
         })
+    }
+
+    /// Whether the engine decodes with beam search (hotword biasing) now.
+    pub fn uses_beam_search(&self) -> bool {
+        self.beam_active.load(Ordering::SeqCst)
+    }
+
+    /// Hotwords in the form the native decoder takes, when it takes any.
+    fn native_hotwords(&self, hotwords: Option<&str>) -> Option<String> {
+        let words = hotwords?;
+        if self.kind == ModelKind::Qwen3Asr {
+            return qwen3_hotwords(words);
+        }
+        self.hotword_tokenizer.as_ref()?.prepare(words)
+    }
+
+    /// The recognizer to decode on. With hotwords on a NeMo transducer this
+    /// swaps the greedy recognizer for the beam-search build once and keeps
+    /// it: beam search with a length reward is as accurate as greedy without
+    /// hotwords, and keeping one copy of the weights halves memory.
+    fn recognizer_for(&self, wants_beam: bool) -> Arc<OfflineRecognizer> {
+        if wants_beam && !self.beam_active.load(Ordering::SeqCst) {
+            if let Some(config) = &self.beam_config {
+                let mut tried = self.beam_switch.lock().unwrap_or_else(|e| e.into_inner());
+                if !*tried && !self.beam_active.load(Ordering::SeqCst) {
+                    *tried = true;
+                    match OfflineRecognizer::create(config) {
+                        Some(beam) => {
+                            *self.recognizer.write().unwrap_or_else(|e| e.into_inner()) =
+                                Arc::new(beam);
+                            self.beam_active.store(true, Ordering::SeqCst);
+                            log::info!("hotwords present; switched to modified_beam_search");
+                        }
+                        None => log::warn!(
+                            "beam-search recognizer failed to load; hotwords stay text-only"
+                        ),
+                    }
+                }
+            }
+        }
+        Arc::clone(&self.recognizer.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn create_stream(
+        &self,
+        recognizer: &OfflineRecognizer,
+        native_hotwords: Option<&str>,
+    ) -> sherpa_onnx::OfflineStream {
+        let beam = self.beam_active.load(Ordering::SeqCst);
+        let stream = match native_hotwords {
+            Some(words) if beam && self.kind == ModelKind::NemoTransducer => {
+                recognizer.create_stream_with_hotwords(words)
+            }
+            _ => recognizer.create_stream(),
+        };
+        if beam && self.kind == ModelKind::NemoTransducer {
+            stream.set_option("length_reward", TDT_LENGTH_REWARD);
+        }
+        if self.kind == ModelKind::Qwen3Asr {
+            if let Some(words) = native_hotwords {
+                stream.set_option("hotwords", words);
+            }
+            if let Some(language) = self.qwen3_language {
+                stream.set_option("language", language);
+            }
+        }
+        stream
     }
 
     pub fn transcribe(&self, audio: &[f32], hotwords: Option<&str>) -> Result<String> {
@@ -409,8 +828,8 @@ impl SttEngine {
         // empirically; sherpa-onnx only *advises* <=30s for offline models), and
         // splitting 120 s of speech at 60 s did not make them faster.
         // Streaming models feed samples incrementally and are unaffected too.
-        if self.kind == ModelKind::Whisper && audio.len() > WHISPER_CHUNK_SAMPLES {
-            let chunks: Vec<&[f32]> = split_at_quiet_points(audio, WHISPER_CHUNK_SAMPLES)
+        if let Some(limit) = self.kind.chunk_samples().filter(|limit| audio.len() > *limit) {
+            let chunks: Vec<&[f32]> = split_at_quiet_points(audio, limit)
                 .into_iter()
                 .filter(|c| c.len() >= MIN_AUDIO_SAMPLES)
                 .collect();
@@ -438,25 +857,20 @@ impl SttEngine {
             return Ok(if text.is_empty() { vec![] } else { vec![text] });
         }
 
-        let native_hotwords = self
-            .hotword_tokenizer
-            .as_ref()
-            .and_then(|tokenizer| hotwords.and_then(|words| tokenizer.prepare(words)));
+        let native_hotwords = self.native_hotwords(hotwords);
+        let recognizer = self.recognizer_for(native_hotwords.is_some());
 
         let streams: Vec<_> = chunks
             .iter()
             .map(|chunk| {
-                let stream = match native_hotwords.as_deref() {
-                    Some(words) => self.recognizer.create_stream_with_hotwords(words),
-                    None => self.recognizer.create_stream(),
-                };
+                let stream = self.create_stream(&recognizer, native_hotwords.as_deref());
                 self.feed(&stream, chunk);
                 stream
             })
             .collect();
 
         let stream_refs: Vec<&_> = streams.iter().collect();
-        self.recognizer.decode_multiple_streams(&stream_refs);
+        recognizer.decode_multiple_streams(&stream_refs);
 
         let mut results = Vec::with_capacity(streams.len());
         for stream in &streams {
@@ -471,13 +885,23 @@ impl SttEngine {
         Ok(results)
     }
 
+    /// Hands the whole clip to the stream in one call. Since sherpa-onnx 2.0
+    /// an offline stream finishes its input on the first `accept_waveform`
+    /// and throws (aborting the process) on a second one, so Whisper's
+    /// silence padding is appended here rather than fed separately.
     fn feed(&self, stream: &sherpa_onnx::OfflineStream, audio: &[f32]) {
-        stream.accept_waveform(16000, audio);
-        if self.kind == ModelKind::Whisper {
-            let padding = whisper_silence_padding(audio.len());
-            if padding > 0 {
-                stream.accept_waveform(16000, &vec![0.0; padding]);
-            }
+        let padding = if self.kind == ModelKind::Whisper {
+            whisper_silence_padding(audio.len())
+        } else {
+            0
+        };
+        if padding == 0 {
+            stream.accept_waveform(16000, audio);
+        } else {
+            let mut padded = Vec::with_capacity(audio.len() + padding);
+            padded.extend_from_slice(audio);
+            padded.resize(audio.len() + padding, 0.0);
+            stream.accept_waveform(16000, &padded);
         }
     }
 
@@ -486,16 +910,11 @@ impl SttEngine {
             return Ok(String::new());
         }
 
-        let native_hotwords = self
-            .hotword_tokenizer
-            .as_ref()
-            .and_then(|tokenizer| hotwords.and_then(|words| tokenizer.prepare(words)));
-        let stream = match native_hotwords.as_deref() {
-            Some(words) => self.recognizer.create_stream_with_hotwords(words),
-            None => self.recognizer.create_stream(),
-        };
+        let native_hotwords = self.native_hotwords(hotwords);
+        let recognizer = self.recognizer_for(native_hotwords.is_some());
+        let stream = self.create_stream(&recognizer, native_hotwords.as_deref());
         self.feed(&stream, audio);
-        self.recognizer.decode(&stream);
+        recognizer.decode(&stream);
 
         let result = stream
             .get_result()
@@ -565,6 +984,78 @@ mod tests {
         assert!(SttEngine::new(&missing, ModelKind::NemoTransducer, None).is_err());
         assert!(SttEngine::new(&missing, ModelKind::OmnilingualCtc, None).is_err());
         assert!(SttEngine::new(&missing, ModelKind::CohereTranscribe, None).is_err());
+        assert!(SttEngine::new(&missing, ModelKind::Canary, None).is_err());
+        assert!(SttEngine::new(&missing, ModelKind::Qwen3Asr, None).is_err());
+        assert!(SttEngine::new(&missing, ModelKind::Moonshine, None).is_err());
+        assert!(SttEngine::new(&missing, ModelKind::SenseVoice, None).is_err());
+    }
+
+    #[test]
+    fn new_model_languages_map_to_what_each_model_accepts() {
+        assert_eq!(canary_language(Some("de")), "de");
+        assert_eq!(canary_language(Some("ja")), "en");
+        assert_eq!(canary_language(None), "en");
+        assert_eq!(sense_voice_language(Some("yue")), "yue");
+        assert_eq!(sense_voice_language(Some("de")), "auto");
+        assert_eq!(sense_voice_language(None), "auto");
+        assert_eq!(qwen3_language(Some("de")), Some("German"));
+        assert_eq!(qwen3_language(Some("xx")), None);
+        assert_eq!(qwen3_language(None), None);
+    }
+
+    #[test]
+    fn qwen3_hotwords_become_one_comma_list() {
+        assert_eq!(
+            qwen3_hotwords("OpenDictate\nNew, York\n\n  sherpa onnx "),
+            Some("OpenDictate,New York,sherpa onnx".to_string())
+        );
+        assert_eq!(qwen3_hotwords("\n \n"), None);
+    }
+
+    #[test]
+    fn only_bounded_context_models_are_chunked() {
+        assert_eq!(ModelKind::Whisper.chunk_samples(), Some(WHISPER_CHUNK_SAMPLES));
+        assert!(ModelKind::Qwen3Asr.chunk_samples().is_some());
+        assert!(ModelKind::Canary.chunk_samples().is_some());
+        assert_eq!(ModelKind::NemoTransducer.chunk_samples(), None);
+        assert_eq!(ModelKind::NemoCtc.chunk_samples(), None);
+    }
+
+    #[test]
+    fn cohere_errors_cleanly_when_external_data_or_tokens_missing() {
+        let tmp = std::env::temp_dir().join(format!(
+            "opendictate-cohere-incomplete-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let mut encoder = vec![0u8; 1024];
+        let ext_marker = b"\x0a\x08location\x12\x16encoder.int8.onnx.data";
+        encoder[64..64 + ext_marker.len()].copy_from_slice(ext_marker);
+        std::fs::write(tmp.join("encoder.int8.onnx"), &encoder).unwrap();
+        std::fs::write(tmp.join("decoder.int8.onnx"), vec![0u8; 1024]).unwrap();
+        std::fs::write(tmp.join("tokens.txt"), b"<|endoftext|> 3\n").unwrap();
+
+        let err = SttEngine::new(&tmp, ModelKind::CohereTranscribe, None)
+            .err()
+            .expect("missing external data must return Err cleanly");
+        assert!(
+            err.to_string().contains("encoder.int8.onnx.data"),
+            "unexpected error: {err}"
+        );
+
+        std::fs::write(tmp.join("encoder.int8.onnx.data"), vec![1u8; 16]).unwrap();
+        std::fs::remove_file(tmp.join("tokens.txt")).unwrap();
+        let err = SttEngine::new(&tmp, ModelKind::CohereTranscribe, None)
+            .err()
+            .expect("missing tokens.txt must return Err cleanly");
+        assert!(
+            err.to_string().contains("tokens.txt"),
+            "unexpected error: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
