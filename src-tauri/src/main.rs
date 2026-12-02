@@ -3,6 +3,6 @@
 
 fn main() {
     #[cfg(target_os = "linux")]
-    std::env::set_var("GDK_BACKEND", "x11");
+    opendictate_lib::force_gdk_x11_backend();
     opendictate_lib::run()
 }

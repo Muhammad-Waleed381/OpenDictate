@@ -395,6 +395,29 @@ mod tests {
             .all(|(mods, _)| mods == &[("ctrl", uinput::KEY_LEFTCTRL)]));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_letter_keys_follow_the_keyboard_layout() {
+        // Dvorak types "v" on the QWERTY "." key.
+        let dvorak = |letter| (letter == 'v').then_some(52);
+        assert_eq!(layout_code_with(("v", uinput::KEY_V), dvorak), 52);
+        // An unknown layout, or one without the letter, keeps QWERTY.
+        assert_eq!(layout_code_with(("z", uinput::KEY_Z), |_| None), uinput::KEY_Z);
+        // Named keys never consult the layout.
+        for key in [
+            ("Return", uinput::KEY_ENTER),
+            ("Tab", uinput::KEY_TAB),
+            ("BackSpace", uinput::KEY_BACKSPACE),
+            ("Home", uinput::KEY_HOME),
+            ("Page_Up", uinput::KEY_PAGEUP),
+        ] {
+            assert_eq!(
+                layout_code_with(key, |_| panic!("{} looked up", key.0)),
+                key.1
+            );
+        }
+    }
+
     #[test]
     fn capitalizes_sentences_and_removes_punctuation_spaces() {
         assert_eq!(
@@ -441,23 +464,16 @@ mod uinput {
     pub const KEY_PAGEUP: u16 = 104;
     pub const KEY_PAGEDOWN: u16 = 109;
 
-    const ALL_KEYS: &[u16] = &[
-        KEY_TAB,
-        KEY_ENTER,
-        KEY_LEFTCTRL,
-        KEY_LEFTSHIFT,
-        KEY_A,
-        KEY_C,
-        KEY_T,
-        KEY_HOME,
-        KEY_END,
-        KEY_K,
-        KEY_V,
-        KEY_W,
-        KEY_Z,
-        KEY_BACKSPACE,
-        KEY_PAGEUP,
-        KEY_PAGEDOWN,
+    /// The main typing block (KEY_ESC..=KEY_F12): letter shortcuts are sent
+    /// on whichever physical key the user's layout puts the letter on, which
+    /// can be any key of that block (see `keymap::MAX_LETTER_KEY`). Plus the
+    /// navigation keys used by name.
+    const ALL_KEYS: &[std::ops::RangeInclusive<u16>] = &[
+        1..=crate::keymap::MAX_LETTER_KEY,
+        KEY_HOME..=KEY_HOME,
+        KEY_PAGEUP..=KEY_PAGEUP,
+        KEY_END..=KEY_END,
+        KEY_PAGEDOWN..=KEY_PAGEDOWN,
     ];
 
     #[repr(C)]
@@ -514,7 +530,7 @@ mod uinput {
                     return Err("ioctl UI_SET_EVBIT failed".to_string());
                 }
 
-                for &key in ALL_KEYS {
+                for key in ALL_KEYS.iter().cloned().flatten() {
                     if libc::ioctl(fd, UI_SET_KEYBIT, key as libc::c_ulong) < 0 {
                         return Err(format!("ioctl UI_SET_KEYBIT for {key} failed"));
                     }
@@ -615,12 +631,30 @@ fn wtype_args(modifiers: &[&str], key: &str) -> Vec<String> {
     args
 }
 
+/// The physical key to send for `key`. A letter is looked up in the active
+/// keyboard layout, because uinput and ydotool send key positions: the QWERTY
+/// position of "z" is "w" on AZERTY, which turns undo into close-tab. Enter,
+/// Tab, Backspace, navigation and the modifiers are the same key everywhere.
+#[cfg(target_os = "linux")]
+fn layout_code(key: (&str, u16)) -> u16 {
+    layout_code_with(key, crate::keymap::evdev_code_for)
+}
+
+#[cfg(target_os = "linux")]
+fn layout_code_with(key: (&str, u16), lookup: impl FnOnce(char) -> Option<u16>) -> u16 {
+    let mut chars = key.0.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), None) if letter.is_ascii_lowercase() => lookup(letter).unwrap_or(key.1),
+        _ => key.1,
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn linux_key(modifiers: &[(&str, u16)], key: (&str, u16)) -> Result<(), String> {
     let keys: Vec<u16> = modifiers
         .iter()
         .map(|(_, code)| *code)
-        .chain([key.1])
+        .chain([layout_code(key)])
         .collect();
     uinput::send_key_combo(&keys)
         .or_else(|_| {
@@ -885,7 +919,10 @@ fn sway_app_criteria(target: &str) -> String {
 
 #[cfg(target_os = "linux")]
 fn run(program: &str, args: &[&str]) -> Result<(), String> {
-    match std::process::Command::new(program).args(args).status() {
+    // gtk-launch starts the user's own application: it must get the user's
+    // GDK_BACKEND, not the X11 one this app forces on itself.
+    let mut command = std::process::Command::new(program);
+    match crate::child_env(&mut command).args(args).status() {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => Err(format!("{program} exited with {status}")),
         Err(e) => Err(format!("failed to run {program}: {e}")),
@@ -893,6 +930,183 @@ fn run(program: &str, args: &[&str]) -> Result<(), String> {
 }
 
 // --- Windows / macOS: synthetic input via enigo (SendInput / CGEvent) ------
+
+/// Resolves the layout-dependent keycodes once on the main thread at startup.
+#[cfg(target_os = "macos")]
+pub fn init_key_layout(app: &AppHandle) {
+    mac_keys::init(app);
+}
+
+/// Shortcut letters as macOS virtual keycodes.
+///
+/// enigo 0.2's `Key::Unicode` finds the keycode through the Text Input Source
+/// API (`TISCopyCurrentKeyboardInputSource`, `UCKeyTranslate`) on whatever
+/// thread sends the key. Recent macOS asserts that this API runs on the main
+/// queue, and enigo also leaks the copied input source on every call (0.6
+/// fixes the leak but still calls it off the main thread). Here the lookup
+/// runs on the main thread, releases what it copies, and the keys are sent as
+/// raw `Key::Other` keycodes, which enigo posts without any layout lookup.
+#[cfg(target_os = "macos")]
+mod mac_keys {
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+    use std::sync::{mpsc, Mutex, OnceLock};
+    use std::time::Duration;
+
+    use tauri::AppHandle;
+
+    /// Every letter a shortcut in this file sends.
+    const LETTERS: [char; 7] = ['a', 'c', 'k', 't', 'v', 'w', 'z'];
+
+    /// `kVK_ANSI_*` positions: the US layout, and what macOS uses for
+    /// Command shortcuts when the active layout has no Latin letters.
+    fn ansi(letter: char) -> u16 {
+        match letter {
+            'a' => 0x00,
+            'c' => 0x08,
+            'k' => 0x28,
+            't' => 0x11,
+            'v' => 0x09,
+            'w' => 0x0D,
+            _ => 0x06, // 'z'
+        }
+    }
+
+    const K_UC_KEY_ACTION_DISPLAY: u16 = 3;
+    const K_UC_KEY_TRANSLATE_NO_DEAD_KEYS_MASK: u32 = 1;
+
+    #[link(name = "Carbon", kind = "framework")]
+    extern "C" {
+        static kTISPropertyUnicodeKeyLayoutData: *const c_void;
+        fn TISCopyCurrentKeyboardLayoutInputSource() -> *mut c_void;
+        fn TISCopyCurrentASCIICapableKeyboardLayoutInputSource() -> *mut c_void;
+        fn TISGetInputSourceProperty(source: *mut c_void, key: *const c_void) -> *mut c_void;
+        fn LMGetKbdType() -> u8;
+        #[allow(clippy::too_many_arguments)]
+        fn UCKeyTranslate(
+            layout: *const u8,
+            virtual_key_code: u16,
+            key_action: u16,
+            modifier_key_state: u32,
+            keyboard_type: u32,
+            key_translate_options: u32,
+            dead_key_state: *mut u32,
+            max_string_length: usize,
+            actual_string_length: *mut usize,
+            unicode_string: *mut u16,
+        ) -> i32;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFDataGetBytePtr(data: *const c_void) -> *const u8;
+        fn CFRelease(object: *const c_void);
+    }
+
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+    static CODES: Mutex<Option<HashMap<char, u16>>> = Mutex::new(None);
+
+    /// The letters `copy_source` types without modifiers. Main thread only.
+    unsafe fn letters_of(copy_source: unsafe extern "C" fn() -> *mut c_void) -> HashMap<char, u16> {
+        let mut codes = HashMap::new();
+        let source = copy_source();
+        if source.is_null() {
+            return codes;
+        }
+        // "Get" rule: the data belongs to `source`, which stays retained
+        // until the release below.
+        let data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
+        if !data.is_null() {
+            let layout = CFDataGetBytePtr(data);
+            let keyboard_type = u32::from(LMGetKbdType());
+            for code in 0u16..128 {
+                let mut dead_keys = 0u32;
+                let mut length = 0usize;
+                let mut chars = [0u16; 4];
+                let status = UCKeyTranslate(
+                    layout,
+                    code,
+                    K_UC_KEY_ACTION_DISPLAY,
+                    0,
+                    keyboard_type,
+                    K_UC_KEY_TRANSLATE_NO_DEAD_KEYS_MASK,
+                    &mut dead_keys,
+                    chars.len(),
+                    &mut length,
+                    chars.as_mut_ptr(),
+                );
+                if status != 0 || length != 1 {
+                    continue;
+                }
+                if let Some(letter) = char::from_u32(u32::from(chars[0])) {
+                    if LETTERS.contains(&letter) {
+                        codes.entry(letter).or_insert(code);
+                    }
+                }
+            }
+        }
+        CFRelease(source as *const c_void);
+        codes
+    }
+
+    /// Must run on the main thread.
+    fn resolve() -> HashMap<char, u16> {
+        // SAFETY: called only from the main thread (see `init`/`refresh`);
+        // every copied input source is released in `letters_of`.
+        let mut codes = unsafe { letters_of(TISCopyCurrentKeyboardLayoutInputSource) };
+        if LETTERS.iter().any(|letter| !codes.contains_key(letter)) {
+            // A non-Latin layout: Command shortcuts follow the ASCII-capable
+            // layout macOS pairs with it.
+            let ascii = unsafe { letters_of(TISCopyCurrentASCIICapableKeyboardLayoutInputSource) };
+            for (letter, code) in ascii {
+                codes.entry(letter).or_insert(code);
+            }
+        }
+        codes
+    }
+
+    fn store(codes: HashMap<char, u16>) {
+        *CODES.lock().unwrap_or_else(|e| e.into_inner()) = Some(codes);
+    }
+
+    pub fn init(app: &AppHandle) {
+        let _ = APP.set(app.clone());
+        // Runs inline when called on the main thread (Tauri's setup hook),
+        // otherwise as soon as the event loop starts.
+        let _ = app.run_on_main_thread(|| store(resolve()));
+    }
+
+    /// Picks up a layout switch since the last shortcut. Waits briefly for
+    /// the main thread and keeps the previous codes if it is busy.
+    fn refresh() {
+        let Some(app) = APP.get() else {
+            return;
+        };
+        let (sender, receiver) = mpsc::channel();
+        if app
+            .run_on_main_thread(move || {
+                let _ = sender.send(resolve());
+            })
+            .is_ok()
+        {
+            if let Ok(codes) = receiver.recv_timeout(Duration::from_millis(250)) {
+                store(codes);
+            }
+        }
+    }
+
+    /// The key that types `letter` on the current layout.
+    pub fn key(letter: char) -> enigo::Key {
+        refresh();
+        let code = CODES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|codes| codes.get(&letter).copied())
+            .unwrap_or_else(|| ansi(letter));
+        enigo::Key::Other(u32::from(code))
+    }
+}
 
 #[cfg(not(target_os = "linux"))]
 fn press_paste(_terminal: bool) -> Result<(), String> {
@@ -916,7 +1130,7 @@ fn press_paste(_terminal: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let v_key = Key::V;
     #[cfg(not(target_os = "windows"))]
-    let v_key = Key::Unicode('v');
+    let v_key = mac_keys::key('v');
 
     enigo
         .key(modifier, Direction::Press)
@@ -971,7 +1185,7 @@ pub fn undo_last_insert() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let z_key = Key::Z;
     #[cfg(not(target_os = "windows"))]
-    let z_key = Key::Unicode('z');
+    let z_key = mac_keys::key('z');
 
     enigo
         .key(modifier, Direction::Press)
@@ -1043,7 +1257,7 @@ fn press_shell_delete_word() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let w_key = Key::W;
     #[cfg(not(target_os = "windows"))]
-    let w_key = Key::Unicode('w');
+    let w_key = mac_keys::key('w');
     enigo
         .key(Key::Control, Direction::Press)
         .map_err(|e| e.to_string())?;
@@ -1062,7 +1276,7 @@ pub fn press_delete_line(app: &AppHandle) -> Result<(), String> {
         #[cfg(target_os = "windows")]
         let shell_keys = [Key::A, Key::K];
         #[cfg(not(target_os = "windows"))]
-        let shell_keys = [Key::Unicode('a'), Key::Unicode('k')];
+        let shell_keys = [mac_keys::key('a'), mac_keys::key('k')];
         for key in shell_keys {
             enigo
                 .key(Key::Control, Direction::Press)
@@ -1136,7 +1350,7 @@ pub fn press_clear_all() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let a_key = Key::A;
     #[cfg(not(target_os = "windows"))]
-    let a_key = Key::Unicode('a');
+    let a_key = mac_keys::key('a');
 
     enigo
         .key(modifier, Direction::Press)
@@ -1186,7 +1400,7 @@ pub fn press_interrupt() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let c_key = Key::C;
     #[cfg(not(target_os = "windows"))]
-    let c_key = Key::Unicode('c');
+    let c_key = mac_keys::key('c');
 
     enigo
         .key(Key::Control, Direction::Press)
@@ -1264,7 +1478,7 @@ pub fn press_new_tab() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let t_key = Key::T;
     #[cfg(not(target_os = "windows"))]
-    let t_key = Key::Unicode('t');
+    let t_key = mac_keys::key('t');
 
     enigo
         .key(modifier, Direction::Press)
@@ -1305,7 +1519,7 @@ pub fn press_close_tab() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let w_key = Key::W;
     #[cfg(not(target_os = "windows"))]
-    let w_key = Key::Unicode('w');
+    let w_key = mac_keys::key('w');
 
     enigo
         .key(modifier, Direction::Press)
@@ -1403,8 +1617,38 @@ pub fn open_browser_url(url: &str) -> Result<(), String> {
         url.to_string()
     };
 
+    open_url_in_browser(&target)
+}
+
+/// Opens an http(s) URL in the default browser.
+///
+/// On Linux this runs `xdg-open` itself: the opener plugin's child would
+/// inherit the `GDK_BACKEND=x11` this app sets for its own windows, which
+/// pushes a GTK browser started by it onto Xwayland. The plugin remains the
+/// fallback, and the only path elsewhere.
+pub fn open_url_in_browser(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if url.starts_with("http://") || url.starts_with("https://") {
+        let mut command = std::process::Command::new("xdg-open");
+        crate::child_env(&mut command)
+            .arg(url)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        match command.spawn() {
+            Ok(mut child) => {
+                // Some xdg-open backends wait for the browser; reap it off
+                // this thread so it never becomes a zombie.
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return Ok(());
+            }
+            Err(error) => log::warn!("xdg-open unavailable ({error}); using the opener plugin"),
+        }
+    }
     // The pinned opener uses ShellExecute on Windows; no cmd.exe parsing of
     // URL metacharacters, percent expansion, or quoted PowerShell interpolation.
-    tauri_plugin_opener::open_url(&target, None::<&str>)
+    tauri_plugin_opener::open_url(url, None::<&str>)
         .map_err(|e| format!("failed to open browser: {e}"))
 }

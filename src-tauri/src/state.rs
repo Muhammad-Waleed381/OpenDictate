@@ -256,6 +256,10 @@ pub struct ModelsStatus {
     pub gpu_mode: String,
     /// True when an STT engine is actually running on a non-CPU provider.
     pub gpu_active: bool,
+    /// Execution provider of the loaded engine for the selected model:
+    /// "cpu", "cuda" or "coreml", after any fallback. `None` until that
+    /// model has been loaded (a `models-status-changed` event follows).
+    pub active_provider: Option<String>,
     /// True in the CUDA build; the standard build can only use the CPU.
     pub gpu_build: bool,
 }
@@ -324,6 +328,10 @@ pub struct AppState {
     pub streaming_engine: Arc<Mutex<Option<CachedStreamingEngine>>>,
     pub vad: Arc<Mutex<Option<CachedVad>>>,
     pub active_downloads: Arc<Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>>,
+    /// The continuous/streaming/Handsfree session whose last inserted segment
+    /// did not end in whitespace, so its next segment needs a separating
+    /// space. Cleared when a voice command runs in between.
+    pub continuous_tail: Arc<Mutex<Option<crate::session::WorkToken>>>,
 }
 
 pub struct CachedKwsEngine {

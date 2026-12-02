@@ -314,7 +314,9 @@ pub fn set_caption(app: &AppHandle, text: Option<&str>) {
     match text {
         Some(text) => {
             CAPTION_WIDTH.store(CAPTION_STRIP_WIDTH, Ordering::Relaxed);
-            log::info!("dock: caption set: {text:?}");
+            // Never the words themselves: captions are live transcripts, and
+            // the journal keeps them after the user clears History.
+            log::debug!("dock: caption set ({} chars)", text.chars().count());
             emit_dock_event(
                 app,
                 "partial",
@@ -323,7 +325,7 @@ pub fn set_caption(app: &AppHandle, text: Option<&str>) {
         }
         None => {
             CAPTION_WIDTH.store(0, Ordering::Relaxed);
-            log::info!("dock: caption cleared");
+            log::debug!("dock: caption cleared");
             emit_dock_event(
                 app,
                 "partial",

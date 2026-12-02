@@ -16,9 +16,16 @@ pub async fn list_mics() -> Result<Vec<opendictate_core::audio::MicDevice>, Stri
         .map_err(|e| format!("microphone list worker failed: {e}"))
 }
 
+/// Depends on the session and on the configured hotkey (a double-tap gesture
+/// only toggles), so the UI should ask again after the hotkey changes.
 #[tauri::command]
-pub fn hold_to_talk_supported() -> bool {
-    crate::hotkey::hold_to_talk_supported()
+pub fn hold_to_talk_supported(state: State<AppState>) -> bool {
+    let hotkey = state
+        .settings
+        .lock()
+        .map(|s| s.hotkey.clone())
+        .unwrap_or_default();
+    crate::hotkey::hold_to_talk_supported(&hotkey)
 }
 
 fn enumerate_mics() -> Vec<opendictate_core::audio::MicDevice> {
@@ -102,6 +109,7 @@ pub fn models_status(state: State<AppState>) -> ModelsStatus {
         gpu_mode: current_gpu_mode(&state),
         gpu_active: state.gpu_active.load(std::sync::atomic::Ordering::SeqCst),
         gpu_build: crate::state::GPU_BUILD,
+        active_provider: dictation::active_provider(&state),
     }
 }
 
@@ -126,6 +134,10 @@ pub async fn ensure_model(
         let mut active = downloads.lock().map_err(|e| e.to_string())?;
         if active.contains_key(&id) {
             return Err(format!("a download for '{id}' is already in progress"));
+        }
+        // The app exits once the update installs; a download would be cut off.
+        if crate::update::is_applying() {
+            return Err(crate::update::APPLYING_MESSAGE.into());
         }
         active.insert(id.clone(), Arc::clone(&cancel));
     }
@@ -359,8 +371,9 @@ pub async fn set_settings(
             .lock()
             .map_err(|e| e.to_string())?;
         let current = state.settings.lock().map_err(|e| e.to_string())?.clone();
+        let hotkey_requested = settings.hotkey.is_some();
         let next = patched_settings(current, settings)?;
-        apply_settings(&app, &state, next)
+        apply_settings_with(&app, &state, next, hotkey_requested)
     })
     .await
     .map_err(|e| format!("settings worker failed: {e}"))?
@@ -371,9 +384,7 @@ fn patched_settings(
     settings: crate::state::SettingsPatch,
 ) -> Result<crate::state::Settings, String> {
     if let Some(hotkey) = settings.hotkey {
-        if hotkey.trim().is_empty() {
-            return Err("hotkey cannot be empty".into());
-        }
+        validate_hotkey(&hotkey)?;
         current.hotkey = hotkey;
     }
     if let Some(gpu) = settings.gpu {
@@ -505,6 +516,50 @@ fn patched_settings(
     Ok(current)
 }
 
+/// A global hotkey swallows its key everywhere. Shift alone is not enough of
+/// a modifier: Shift+A would toggle dictation whenever the user types a
+/// capital A. F13–F24 exist on no ordinary keyboard row, so they may stand
+/// alone, and the F-keys are not typing keys, so any modifier will do.
+/// Double-tap gestures (`double:*`) are validated where they are armed.
+fn validate_hotkey(hotkey: &str) -> Result<(), String> {
+    let hotkey = hotkey.trim();
+    if hotkey.is_empty() {
+        return Err("hotkey cannot be empty".into());
+    }
+    if hotkey.starts_with("double:") {
+        return Ok(());
+    }
+    let mut strong_modifier = false;
+    let mut shift = false;
+    let mut key: Option<String> = None;
+    for part in hotkey.split('+').map(|p| p.trim().to_ascii_lowercase()) {
+        match part.as_str() {
+            "shift" => shift = true,
+            "ctrl" | "control" | "alt" | "option" | "super" | "meta" | "cmd" | "command"
+            | "win" | "commandorcontrol" | "cmdorctrl" | "commandorctrl" | "cmdorcontrol" => {
+                strong_modifier = true
+            }
+            _ => key = Some(part),
+        }
+    }
+    let key = key.ok_or_else(|| "the hotkey needs a key besides its modifiers".to_string())?;
+    let function_key = key
+        .strip_prefix('f')
+        .and_then(|n| n.parse::<u8>().ok())
+        .filter(|n| (1..=24).contains(n));
+    match function_key {
+        Some(13..=24) => Ok(()),
+        Some(_) if strong_modifier || shift => Ok(()),
+        Some(_) => Err(format!("{} needs a modifier such as Ctrl or Alt", key.to_uppercase())),
+        None if strong_modifier => Ok(()),
+        None if shift => Err(
+            "Shift alone would trigger while typing. Add Ctrl, Alt or Super to the hotkey."
+                .into(),
+        ),
+        None => Err("the hotkey needs a modifier such as Ctrl or Alt".into()),
+    }
+}
+
 /// Cleans a comma-separated wake phrase list, or `None` when no phrase remains.
 /// Without this check, a value like "," would silently enable the spotter's
 /// built-in default phrases instead of what the user sees in Settings.
@@ -526,6 +581,48 @@ fn apply_settings(
     state: &AppState,
     next: crate::state::Settings,
 ) -> Result<(), String> {
+    apply_settings_with(app, state, next, false)
+}
+
+/// How a settings change treats the hotkey registration.
+#[derive(Debug, PartialEq, Eq)]
+enum HotkeyStep {
+    /// Bound and unchanged.
+    Keep,
+    /// Must register; a failure rejects (and rolls back) the whole change.
+    Register,
+    /// Not bound since an earlier failure: try again, but a failure only
+    /// warns, so an unrelated preference can still be saved.
+    Retry,
+}
+
+fn hotkey_step(previous: &str, next: &str, bound: Option<&str>, requested: bool) -> HotkeyStep {
+    if previous != next {
+        HotkeyStep::Register
+    } else if bound == Some(next) {
+        HotkeyStep::Keep
+    } else if requested {
+        // The user picked this key again to retry it: tell them if it fails.
+        HotkeyStep::Register
+    } else {
+        HotkeyStep::Retry
+    }
+}
+
+/// Whether a failure to start Handsfree must reject the settings change.
+/// Turning it on, or restarting a running listener for a new microphone or
+/// wake phrase, is the change itself. A preference that was already on but is
+/// not running (no microphone at login) is only retried.
+fn handsfree_start_is_fatal(previous_on: bool, was_running: bool) -> bool {
+    !previous_on || was_running
+}
+
+fn apply_settings_with(
+    app: &AppHandle,
+    state: &AppState,
+    next: crate::state::Settings,
+    hotkey_requested: bool,
+) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     let _transition = state
         .sessions
@@ -544,16 +641,29 @@ fn apply_settings(
     let restart_handsfree = handsfree_running
         && (mic_changed
             || previous.wake_words != next.wake_words);
-    // A hotkey that failed at startup has no binding yet, so re-saving the same
-    // key has to retry the registration.
+    // A hotkey that failed at startup has no binding yet. Every save retries
+    // it, but only a change of the hotkey itself (or the user re-picking it)
+    // may fail the save: otherwise one unavailable key would block every
+    // other preference.
     let bound_hotkey = state.hotkey.lock().map_err(|e| e.to_string())?.clone();
-    let hotkey_changed =
-        previous.hotkey != next.hotkey || bound_hotkey.as_deref() != Some(next.hotkey.as_str());
+    let hotkey_step = hotkey_step(
+        &previous.hotkey,
+        &next.hotkey,
+        bound_hotkey.as_deref(),
+        hotkey_requested,
+    );
+    let hotkey_changed = hotkey_step == HotkeyStep::Register;
     let autostart_changed = previous.autostart != next.autostart;
     *state.settings.lock().map_err(|e| e.to_string())? = next.clone();
     let result = (|| {
-        if hotkey_changed {
-            crate::hotkey::register(app, state, &next.hotkey)?;
+        match hotkey_step {
+            HotkeyStep::Register => crate::hotkey::register(app, state, &next.hotkey)?,
+            HotkeyStep::Retry => {
+                if let Err(error) = crate::hotkey::register(app, state, &next.hotkey) {
+                    log::warn!("hotkey {} is still unavailable: {error}", next.hotkey);
+                }
+            }
+            HotkeyStep::Keep => {}
         }
         if autostart_changed {
             crate::autostart::set_enabled(app, next.autostart)?;
@@ -562,7 +672,14 @@ fn apply_settings(
             dictation::stop_handsfree_locked(app, state)?;
         }
         if next.handsfree_mode && !state.handsfree_active.load(Ordering::SeqCst) {
-            dictation::start_handsfree_locked(app, state)?;
+            if let Err(error) = dictation::start_handsfree_locked(app, state) {
+                if handsfree_start_is_fatal(previous.handsfree_mode, handsfree_running) {
+                    return Err(error);
+                }
+                // The preference stays on and is saved; Handsfree is simply
+                // not running (see `handsfree_running`).
+                log::warn!("handsfree is still unavailable: {error}");
+            }
         }
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         db::save_settings(&conn, &next).map_err(|e| e.to_string())?;
@@ -578,7 +695,7 @@ fn apply_settings(
             }
         }
         *state.settings.lock().map_err(|e| e.to_string())? = previous.clone();
-        if hotkey_changed {
+        if hotkey_changed && previous.hotkey != next.hotkey {
             if let Err(e) = crate::hotkey::register(app, state, &previous.hotkey) {
                 rollback_errors.push(e);
             }
@@ -604,6 +721,7 @@ fn apply_settings(
         *state.stt_engine.lock().map_err(|e| e.to_string())? = None;
         *state.streaming_engine.lock().map_err(|e| e.to_string())? = None;
         state.gpu_active.store(false, Ordering::SeqCst);
+        dictation::emit_models_status_changed();
     }
     if previous.wake_words != next.wake_words && !next.handsfree_mode {
         *state.kws_engine.lock().map_err(|e| e.to_string())? = None;
@@ -637,6 +755,16 @@ pub async fn toggle_handsfree(enabled: bool, app: AppHandle) -> Result<(), Strin
     })
     .await
     .map_err(|e| format!("handsfree settings worker failed: {e}"))?
+}
+
+/// Whether the Handsfree listener is running right now. It can be off while
+/// `settings.handsfree_mode` is on, for example when no microphone was
+/// available at login; any settings change retries it.
+#[tauri::command]
+pub fn handsfree_running(state: State<AppState>) -> bool {
+    state
+        .handsfree_active
+        .load(std::sync::atomic::Ordering::SeqCst)
 }
 
 #[cfg(test)]
@@ -721,6 +849,59 @@ mod settings_session_tests {
             )
             .is_err());
         }
+    }
+
+    #[test]
+    fn an_unavailable_hotkey_only_blocks_changes_to_the_hotkey() {
+        let key = "ctrl+alt+space";
+        assert_eq!(hotkey_step(key, key, Some(key), false), HotkeyStep::Keep);
+        // Failed at startup: other preferences retry it without failing.
+        assert_eq!(hotkey_step(key, key, None, false), HotkeyStep::Retry);
+        // Picking it again, or a new key, must report a failure.
+        assert_eq!(hotkey_step(key, key, None, true), HotkeyStep::Register);
+        assert_eq!(hotkey_step(key, "ctrl+k", Some(key), false), HotkeyStep::Register);
+        assert_eq!(hotkey_step(key, "ctrl+k", None, false), HotkeyStep::Register);
+    }
+
+    #[test]
+    fn handsfree_that_failed_at_login_is_retried_without_blocking_saves() {
+        // Preference on, listener not running: retry only.
+        assert!(!handsfree_start_is_fatal(true, false));
+        // Turning it on is the change being made.
+        assert!(handsfree_start_is_fatal(false, false));
+        // A running listener restarted for a new mic or wake phrase.
+        assert!(handsfree_start_is_fatal(true, true));
+    }
+
+    #[test]
+    fn global_hotkeys_need_more_than_shift() {
+        for ok in [
+            "ctrl+alt+space",
+            "cmd+shift+space",
+            "super+d",
+            "ctrl+shift+k",
+            "f13",
+            "F24",
+            "shift+f13",
+            "shift+f5",
+            "ctrl+f1",
+            "alt+f12",
+            "double:fn",
+            "double:shift",
+        ] {
+            assert!(validate_hotkey(ok).is_ok(), "{ok} should be accepted");
+        }
+        for bad in ["", "  ", "shift+a", "shift+space", "a", "space", "f5", "ctrl+alt", "shift"] {
+            assert!(validate_hotkey(bad).is_err(), "{bad} should be rejected");
+        }
+        assert!(patched_settings(
+            crate::state::Settings::default(),
+            crate::state::SettingsPatch {
+                hotkey: Some("shift+a".into()),
+                ..Default::default()
+            }
+        )
+        .is_err());
     }
 
     #[test]
