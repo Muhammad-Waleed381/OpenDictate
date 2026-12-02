@@ -214,7 +214,9 @@ impl AudioRecorder {
         #[cfg(target_os = "linux")]
         if let Some(source) = crate::audio::pulse::pulse_source_name(trimmed) {
             if !source.is_empty() {
-                return self.start_pulse(source);
+                // A saved source can disappear (an unplugged headset). Record
+                // from the default device instead, as the cpal path does.
+                return fall_back_to_default(source, self.start_pulse(source), || self.start());
             }
         }
         self.start_with_cpal_name(trimmed)
@@ -235,17 +237,25 @@ impl AudioRecorder {
             Arc::clone(&self.state),
             Arc::clone(&self.capture_error),
         )
-        .inspect_err(|_| {
-            // The producer publishes `STATE_FAILED` and a readable error. Keep
-            // that machine-readable state: overwriting it with `STATE_IDLE`
-            // would make a failed session indistinguishable from one that
-            // never started, and would make the next start discard the audio
-            // the failed session was supposed to retain.
-            self.state.store(STATE_FAILED, Ordering::SeqCst);
-        })?;
+        .inspect_err(|_| self.settle_failed_start())?;
         *self.stream.0.lock().unwrap_or_else(|e| e.into_inner()) = CaptureHandle::Pulse(handle);
         log::info!("pulse recording started: {source}");
         Ok(())
+    }
+
+    /// Leaves the recorder consistent after a start that never began
+    /// recording. Audio kept from an earlier failed session stays under
+    /// `STATE_FAILED`, so the next start retains it instead of discarding it;
+    /// with nothing buffered there is nothing to retain, and the recorder is
+    /// idle. The reason stays readable through [`Self::capture_error`].
+    fn settle_failed_start(&self) {
+        *self.started_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let state = if self.buffered_samples() == 0 {
+            STATE_IDLE
+        } else {
+            STATE_FAILED
+        };
+        self.state.store(state, Ordering::SeqCst);
     }
 
     fn start_with_cpal_name(&self, name: &str) -> Result<()> {
@@ -365,14 +375,7 @@ impl AudioRecorder {
         // be overwritten by a later successful-start assignment.
         self.state.store(STATE_RECORDING, Ordering::SeqCst);
         if let Err(err) = stream.play() {
-            self.state.store(
-                if self.buffered_samples() == 0 {
-                    STATE_IDLE
-                } else {
-                    STATE_FAILED
-                },
-                Ordering::SeqCst,
-            );
+            self.settle_failed_start();
             return Err(CoreError::Audio(format!("failed to start stream: {err}")));
         }
 
@@ -538,6 +541,29 @@ impl AudioRecorder {
             .unwrap_or_else(|e| e.into_inner())
             .clear();
     }
+}
+
+/// Returns `attempt` when the saved source started; otherwise logs why and
+/// starts the default device. If that fails too, both reasons are reported.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn fall_back_to_default(
+    source: &str,
+    attempt: Result<()>,
+    start_default: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let Err(error) = attempt else {
+        return Ok(());
+    };
+    log::warn!("mic '{source}' failed to start ({error}), falling back to default device");
+    start_default().map_err(|fallback| {
+        let fallback = match fallback {
+            CoreError::Audio(message) => message,
+            other => other.to_string(),
+        };
+        CoreError::Audio(format!(
+            "{fallback} (the saved microphone '{source}' also failed: {error})"
+        ))
+    })
 }
 
 /// Streaming sample-rate converter whose state spans capture callbacks.
@@ -858,6 +884,108 @@ mod tests {
         let mut watermark: u64 = 1_000_000;
         assert!(recorder.take_since(&mut watermark).is_empty());
         assert_eq!(watermark, 1);
+    }
+
+    #[test]
+    fn failed_saved_source_falls_back_to_the_default_device() {
+        let mut fallback_ran = false;
+        assert!(fall_back_to_default(
+            "pulse-source",
+            Err(CoreError::Audio("source missing".into())),
+            || {
+                fallback_ran = true;
+                Ok(())
+            }
+        )
+        .is_ok());
+        assert!(fallback_ran);
+
+        let mut fallback_ran = false;
+        assert!(fall_back_to_default("pulse-source", Ok(()), || {
+            fallback_ran = true;
+            Ok(())
+        })
+        .is_ok());
+        assert!(!fallback_ran, "a source that started needs no fallback");
+
+        let error = fall_back_to_default(
+            "pulse-source",
+            Err(CoreError::Audio("source missing".into())),
+            || Err(CoreError::Audio("no microphone found".into())),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("no microphone found"), "{error}");
+        assert!(error.contains("pulse-source"), "{error}");
+        assert!(error.contains("source missing"), "{error}");
+    }
+
+    #[test]
+    fn failed_start_leaves_an_idle_recorder_or_keeps_retained_audio() {
+        // Nothing buffered: the failed attempt never recorded, so the
+        // recorder is idle and the next start begins cleanly.
+        let recorder = AudioRecorder::new();
+        recorder.state.store(STATE_RECORDING, Ordering::SeqCst);
+        *recorder.started_at.lock().unwrap() = Some(Instant::now());
+        recorder.settle_failed_start();
+        assert!(!recorder.is_recording());
+        assert_eq!(recorder.state.load(Ordering::SeqCst), STATE_IDLE);
+        assert!(recorder.started_at.lock().unwrap().is_none());
+        assert!(recorder.prepare_start().is_ok());
+
+        // Audio retained from an earlier failed session survives the failed
+        // attempt and the fallback start that follows it.
+        let recorder = AudioRecorder::new();
+        recorder.buffer.lock().unwrap().push(&[1.0, 2.0]);
+        recorder.state.store(STATE_RECORDING, Ordering::SeqCst);
+        recorder.settle_failed_start();
+        assert_eq!(recorder.state.load(Ordering::SeqCst), STATE_FAILED);
+        assert!(recorder.prepare_start().is_ok());
+        assert_eq!(recorder.buffered_samples(), 2);
+    }
+
+    /// Runs a Pulse start against an unreachable server in a child process,
+    /// so the server address does not leak into other tests.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unreachable_pulse_source_leaves_the_recorder_ready_to_fall_back() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "audio::capture::tests::unreachable_pulse_source_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("OPENDICTATE_TEST_PULSE_MISSING", "1")
+            .env("PULSE_SERVER", format!("tcp:127.0.0.1:{port}"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("1 passed"), "{stdout}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unreachable_pulse_source_child() {
+        if std::env::var_os("OPENDICTATE_TEST_PULSE_MISSING").is_none() {
+            return;
+        }
+        let recorder = AudioRecorder::new();
+        assert!(recorder.start_pulse("opendictate-missing-source").is_err());
+        assert!(!recorder.is_recording());
+        assert_eq!(recorder.state.load(Ordering::SeqCst), STATE_IDLE);
+        assert!(matches!(*recorder.stream.0.lock().unwrap(), CaptureHandle::None));
+        assert!(recorder.capture_error().is_some());
+        // The default-device start that follows begins from a clean state.
+        assert!(recorder.prepare_start().is_ok());
+        assert!(recorder.capture_error().is_none());
+        assert!(!recorder.stop_signal.load(Ordering::SeqCst));
     }
 
     #[test]

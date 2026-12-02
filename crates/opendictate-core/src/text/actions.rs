@@ -138,6 +138,37 @@ fn looks_like_url(value: &str) -> bool {
     !name.is_empty() && tld.len() >= 2 && tld.chars().all(|ch| ch.is_ascii_alphabetic())
 }
 
+/// File extensions that "open x" and "go to x" treat as a file name rather
+/// than a domain: "open index.html" or "go to node.js" is prose, not a URL.
+/// Some are also real top-level domains (`.md`, `.rs`, `.py`, `.sh`); those
+/// sites stay reachable with a scheme, `www.`, or "open website <x>".
+const FILE_EXTENSIONS: &[&str] = &[
+    "7z", "avi", "bak", "bat", "bmp", "c", "cc", "cfg", "cjs", "conf", "cpp", "cs", "css",
+    "csv", "dart", "deb", "dll", "dmg", "doc", "docx", "env", "exe", "gif", "go", "gz", "h",
+    "heic", "hpp", "htm", "html", "ico", "ini", "ipynb", "jar", "java", "jpeg", "jpg", "js",
+    "json", "jsx", "kt", "less", "lock", "log", "lua", "m4a", "md", "mjs", "mkv", "mov", "mp3",
+    "mp4", "odt", "ods", "ogg", "pdf", "php", "pl", "png", "ppt", "pptx", "ps1", "py", "rar",
+    "rb", "rpm", "rs", "rtf", "sass", "scss", "sh", "sql", "svg", "swift", "tar", "tgz", "tif",
+    "tiff", "toml", "ts", "tsv", "tsx", "txt", "vue", "wav", "webm", "webp", "xls", "xlsx",
+    "xml", "yaml", "yml", "zip",
+];
+
+/// Whether a bare "open <x>" or "go to <x>" target should open in a browser.
+/// Stricter than [`looks_like_url`]: a name ending in a common file extension
+/// is a file, unless a scheme or `www.` says it is a website.
+fn looks_like_bare_url(value: &str) -> bool {
+    let value = value.trim();
+    if !looks_like_url(value) {
+        return false;
+    }
+    if value.contains("://") || value.to_ascii_lowercase().starts_with("www.") {
+        return true;
+    }
+    let host = value.split(['/', '?', '#']).next().unwrap_or("");
+    let tld = host.rsplit_once('.').map_or("", |(_, tld)| tld);
+    !FILE_EXTENSIONS.contains(&tld.to_ascii_lowercase().as_str())
+}
+
 /// Sentence punctuation the recognizer appends to a spoken value.
 const SENTENCE_PUNCTUATION: &[char] = &['.', ',', '!', '?', ';', ':', '\u{2026}'];
 
@@ -223,14 +254,25 @@ fn normalize_spoken_url(rest: &str) -> Option<String> {
     if !value.contains(char::is_whitespace) {
         return Some(value.to_string());
     }
-    let joined: String = value
-        .split_whitespace()
-        .map(|word| match word.to_lowercase().as_str() {
-            "dot" => ".",
-            "slash" => "/",
-            "dash" | "hyphen" => "-",
-            _ => word,
-        })
+    // A spoken URL is words joined by spoken operators: "docs dot rs slash
+    // tokio". Two plain words side by side are a sentence ("it. It is done",
+    // "the pull request on github.com"), not one URL with its spaces removed.
+    let operator = |word: &str| match word.to_lowercase().as_str() {
+        "dot" | "." => Some("."),
+        "slash" | "/" => Some("/"),
+        "dash" | "hyphen" | "-" => Some("-"),
+        _ => None,
+    };
+    let words: Vec<&str> = value.split_whitespace().collect();
+    if words
+        .windows(2)
+        .any(|pair| operator(pair[0]).is_none() && operator(pair[1]).is_none())
+    {
+        return None;
+    }
+    let joined: String = words
+        .iter()
+        .map(|word| operator(word).unwrap_or(word))
         .collect();
     looks_like_url(&joined).then_some(joined)
 }
@@ -355,7 +397,7 @@ pub fn parse_voice_action(raw_text: &str) -> Option<VoiceAction> {
     // 3b. "go to <x>" and "open <x>" open a URL when <x> looks like one, and
     // otherwise focus an application they know by name.
     if let Some(rest) = payload("go to ").or_else(|| payload("open ")) {
-        if let Some(url) = normalize_spoken_url(rest).filter(|url| looks_like_url(url)) {
+        if let Some(url) = normalize_spoken_url(rest).filter(|url| looks_like_bare_url(url)) {
             return Some(VoiceAction::OpenUrl(url));
         }
     }
@@ -670,6 +712,35 @@ mod tests {
     }
 
     #[test]
+    fn spoken_operators_still_join_urls() {
+        for (spoken, url) in [
+            ("open github dot com", "github.com"),
+            ("Open GitHub dot com.", "GitHub.com"),
+            ("go to example.com", "example.com"),
+            ("open google.com/maps", "google.com/maps"),
+            ("go to my dash site dot org", "my-site.org"),
+            ("go to example . com / docs", "example.com/docs"),
+            ("go to www.docs.rs", "www.docs.rs"),
+            ("open https://docs.rs/tokio", "https://docs.rs/tokio"),
+            ("open website docs.rs", "docs.rs"),
+            ("open website index dot html", "index.html"),
+            ("open site readme dot md", "readme.md"),
+        ] {
+            assert_eq!(
+                parse_voice_action(spoken),
+                Some(VoiceAction::OpenUrl(url.into())),
+                "{spoken}"
+            );
+        }
+        // The explicit website form names a site even when it is not a domain.
+        assert_eq!(
+            parse_voice_action("open website localhost"),
+            Some(VoiceAction::OpenUrl("localhost".into()))
+        );
+        assert_eq!(parse_voice_action("open website the docs dot rs"), None);
+    }
+
+    #[test]
     fn ordinary_sentences_are_not_commands() {
         for prose in [
             "Ask him to call me tomorrow.",
@@ -694,6 +765,19 @@ mod tests {
             "Focus groups disagreed.",
             "Go to market early.",
             "Uppercase is hard to read.",
+            "Open it. It is done.",
+            "Go to bed. You look tired.",
+            "Open the pull request on github.com.",
+            "Go to step 2. Click save.",
+            "Open the file. Then save it.",
+            "Go to page 3.",
+            "Open index.html",
+            "Open file.txt.",
+            "Go to node.js",
+            "Open README.md",
+            "Open main.rs and fix it.",
+            "Open the report.pdf",
+            "Go to src slash main dot rs",
         ] {
             assert_eq!(parse_voice_action(prose), None, "{prose}");
         }

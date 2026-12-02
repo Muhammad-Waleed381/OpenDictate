@@ -106,22 +106,32 @@ impl SileroVad {
         }
     }
 
+    /// Finds the speech in `audio`. When Silero cannot run (a poisoned lock),
+    /// the default energy detector decides instead.
     pub fn process(&self, audio: &[f32]) -> VadResult {
+        self.process_or(audio, &default_config())
+    }
+
+    /// Like [`Self::process`], with the energy detector used only when Silero
+    /// cannot run. Silero's "no speech" is final: an energy check would accept
+    /// any steady noise above its threshold (a fan, mic hiss) as speech.
+    fn process_or(&self, audio: &[f32], fallback: &VadConfig) -> VadResult {
+        match self.run_silero(audio) {
+            Some(result) => result,
+            None => {
+                log::warn!("VAD: detector lock poisoned, falling back to energy");
+                apply_energy_vad_with_config(audio, fallback)
+            }
+        }
+    }
+
+    /// Silero's verdict on `audio`, or `None` when the detector is unusable.
+    fn run_silero(&self, audio: &[f32]) -> Option<VadResult> {
         if audio.is_empty() {
-            return VadResult {
-                trimmed_audio: Vec::new(),
-                speech_duration_ms: 0,
-                has_speech: false,
-            };
+            return Some(no_speech());
         }
 
-        let detector = match self.detector.lock() {
-            Ok(detector) => detector,
-            Err(_) => {
-                log::warn!("VAD: detector lock poisoned, falling back to energy");
-                return apply_energy_vad(audio);
-            }
-        };
+        let detector = self.detector.lock().ok()?;
         detector.reset();
 
         let chunk_size = 512;
@@ -168,15 +178,7 @@ impl SileroVad {
         }
 
         if !has_speech {
-            let energy_res = apply_energy_vad(audio);
-            if energy_res.has_speech {
-                return energy_res;
-            }
-            return VadResult {
-                trimmed_audio: Vec::new(),
-                speech_duration_ms: 0,
-                has_speech: false,
-            };
+            return Some(no_speech());
         }
 
         // Trim leading and trailing silence with 300ms padding, keeping continuous speech audio intact
@@ -190,11 +192,19 @@ impl SileroVad {
             audio.to_vec()
         };
 
-        VadResult {
+        Some(VadResult {
             speech_duration_ms: (trimmed_audio.len() as u64 * 1000) / 16_000,
             trimmed_audio,
             has_speech: true,
-        }
+        })
+    }
+}
+
+fn no_speech() -> VadResult {
+    VadResult {
+        trimmed_audio: Vec::new(),
+        speech_duration_ms: 0,
+        has_speech: false,
     }
 }
 
@@ -319,14 +329,15 @@ pub fn sensitivity_to_silero_threshold(sensitivity: f32) -> f32 {
     0.7 - 0.4 * s
 }
 
+/// Finds the speech in `audio`. Silero decides when it is available; the
+/// energy detector, at the threshold `sensitivity` maps to, is used only when
+/// the model is missing or cannot run.
 pub fn apply_vad(audio: &[f32], silero: Option<&SileroVad>, sensitivity: f32) -> VadResult {
+    let mut config = default_config();
+    config.energy_threshold = sensitivity_to_energy_threshold(sensitivity);
     match silero {
-        Some(vad) => vad.process(audio),
-        None => {
-            let mut config = default_config();
-            config.energy_threshold = sensitivity_to_energy_threshold(sensitivity);
-            apply_energy_vad_with_config(audio, &config)
-        }
+        Some(vad) => vad.process_or(audio, &config),
+        None => apply_energy_vad_with_config(audio, &config),
     }
 }
 
@@ -408,6 +419,125 @@ mod tests {
         let elow = sensitivity_to_energy_threshold(0.0);
         let ehigh = sensitivity_to_energy_threshold(1.0);
         assert!(elow > ehigh, "energy thresholds must decrease with sensitivity");
+    }
+
+    /// Deterministic white noise with the given RMS.
+    fn white_noise(samples: usize, rms: f32) -> Vec<f32> {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let amplitude = rms * 3f32.sqrt();
+        (0..samples)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                let unit = (state >> 40) as f32 / (1u64 << 24) as f32;
+                (unit * 2.0 - 1.0) * amplitude
+            })
+            .collect()
+    }
+
+    /// A crude voiced-speech stand-in: a glottal pulse train with a gliding
+    /// pitch, shaped by vowel formants and broken into syllables.
+    fn synthetic_speech(seconds: f32) -> Vec<f32> {
+        let rate = 16_000.0f32;
+        let total = (rate * seconds) as usize;
+        let mut source = Vec::with_capacity(total);
+        let mut phase = 0.0f32;
+        for i in 0..total {
+            let t = i as f32 / rate;
+            let pitch = 120.0 + 25.0 * (2.0 * std::f32::consts::PI * 0.7 * t).sin();
+            phase += pitch / rate;
+            let pulse = if phase >= 1.0 {
+                phase -= 1.0;
+                1.0
+            } else {
+                0.0
+            };
+            source.push(pulse);
+        }
+        // Formant resonators; the vowel changes every syllable.
+        let vowels: [[f32; 3]; 4] = [
+            [730.0, 1090.0, 2440.0],
+            [270.0, 2290.0, 3010.0],
+            [570.0, 840.0, 2410.0],
+            [530.0, 1840.0, 2480.0],
+        ];
+        let syllable = (rate * 0.25) as usize;
+        let mut out = vec![0.0f32; total];
+        for (index, chunk) in source.chunks(syllable).enumerate() {
+            let formants = vowels[index % vowels.len()];
+            let offset = index * syllable;
+            for &frequency in &formants {
+                let bandwidth = 90.0f32;
+                let r = (-std::f32::consts::PI * bandwidth / rate).exp();
+                let theta = 2.0 * std::f32::consts::PI * frequency / rate;
+                let (a1, a2) = (2.0 * r * theta.cos(), -r * r);
+                let (mut y1, mut y2) = (0.0f32, 0.0f32);
+                for (j, &x) in chunk.iter().enumerate() {
+                    let y = x + a1 * y1 + a2 * y2;
+                    y2 = y1;
+                    y1 = y;
+                    // Syllable envelope: rise, hold, fall, short gap.
+                    let position = j as f32 / chunk.len() as f32;
+                    let envelope = (position * std::f32::consts::PI).sin().max(0.0);
+                    out[offset + j] += y * envelope;
+                }
+            }
+        }
+        let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs())).max(1e-9);
+        out.iter().map(|s| s / peak * 0.3).collect()
+    }
+
+    fn installed_silero(threshold: f32) -> Option<SileroVad> {
+        let path = std::env::var_os("OPENDICTATE_VAD_MODEL")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(crate::stt::models::vad_model_path);
+        if !path.exists() {
+            eprintln!("Silero VAD model not installed at {}, skipping", path.display());
+            return None;
+        }
+        SileroVad::with_threshold(&path, threshold).ok()
+    }
+
+    #[test]
+    fn white_noise_is_above_the_default_energy_threshold() {
+        // The regression below depends on this: energy alone calls the noise
+        // speech, so only Silero's verdict can reject it.
+        let noise = white_noise(48_000, 0.010);
+        assert!((compute_rms(&noise) - 0.010).abs() < 0.001);
+        assert!(apply_energy_vad(&noise).has_speech);
+    }
+
+    /// Needs the Silero model (`silero_vad.onnx` in the app's model directory,
+    /// or `OPENDICTATE_VAD_MODEL`); skipped when it is not installed.
+    #[test]
+    fn silero_no_speech_is_not_overridden_by_energy() {
+        let noise = white_noise(48_000, 0.010);
+        for sensitivity in [0.0, 0.5, 1.0] {
+            let Some(silero) = installed_silero(sensitivity_to_silero_threshold(sensitivity))
+            else {
+                return;
+            };
+            let result = apply_vad(&noise, Some(&silero), sensitivity);
+            assert!(!result.has_speech, "sensitivity {sensitivity}");
+            assert!(result.trimmed_audio.is_empty(), "sensitivity {sensitivity}");
+            assert!(!silero.process(&noise).has_speech);
+        }
+    }
+
+    /// Needs the Silero model; skipped when it is not installed.
+    #[test]
+    fn silero_still_finds_speech_like_audio() {
+        let Some(silero) = installed_silero(sensitivity_to_silero_threshold(0.5)) else {
+            return;
+        };
+        let mut audio = vec![0.0f32; 16_000];
+        audio.extend(synthetic_speech(2.0));
+        audio.extend(vec![0.0f32; 16_000]);
+        let result = apply_vad(&audio, Some(&silero), 0.5);
+        assert!(result.has_speech);
+        assert!(result.trimmed_audio.len() < audio.len());
+        assert!(result.trimmed_audio.len() >= 16_000);
     }
 
     #[test]

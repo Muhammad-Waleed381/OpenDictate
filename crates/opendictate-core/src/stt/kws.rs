@@ -26,77 +26,6 @@ fn load_vocab(tokens_path: &Path) -> HashSet<String> {
         .collect()
 }
 
-fn tokenize_word(word: &str, vocab: &HashSet<String>) -> Vec<String> {
-    let upper = word.to_uppercase();
-    if upper.is_empty() {
-        return Vec::new();
-    }
-
-    let mut tokens = Vec::new();
-    let mut remaining = upper.as_str();
-
-    // First piece: try with leading SentencePiece whitespace symbol \u{2581}
-    let mut matched_first = false;
-    for len in (1..=remaining.len()).rev() {
-        if let Some(prefix) = remaining.get(0..len) {
-            let candidate = format!("\u{2581}{prefix}");
-            if vocab.contains(&candidate) {
-                tokens.push(candidate);
-                remaining = &remaining[len..];
-                matched_first = true;
-                break;
-            }
-        }
-    }
-
-    if !matched_first {
-        if vocab.contains("\u{2581}") {
-            tokens.push("\u{2581}".to_string());
-        }
-    }
-
-    // Remaining subwords / characters
-    while !remaining.is_empty() {
-        let mut matched = false;
-        for len in (1..=remaining.len()).rev() {
-            if let Some(prefix) = remaining.get(0..len) {
-                if vocab.contains(prefix) {
-                    tokens.push(prefix.to_string());
-                    remaining = &remaining[len..];
-                    matched = true;
-                    break;
-                }
-            }
-        }
-        if !matched {
-            // Character not representable in the vocab: dropping it silently
-            // changes the tokenized string (e.g. "dictàte" → "dictte"), so the
-            // keyword can never match and the mapping is corrupted. Surface
-            // it loudly instead.
-            let dropped = remaining.chars().next().unwrap_or('\0');
-            log::warn!(
-                "KWS tokenizer: character {:?} is missing from the vocab; \
-                 the keyword may never match",
-                dropped
-            );
-            let mut chars = remaining.chars();
-            chars.next();
-            remaining = chars.as_str();
-        }
-    }
-
-    tokens
-}
-
-pub fn tokenize_phrase(phrase: &str, vocab: &HashSet<String>) -> String {
-    let words: Vec<&str> = phrase.split_whitespace().collect();
-    let mut phrase_tokens = Vec::new();
-    for w in words {
-        phrase_tokens.extend(tokenize_word(w, vocab));
-    }
-    phrase_tokens.join(" ")
-}
-
 /// How many spellings of one word, and of one phrase, are given to the spotter.
 const MAX_WORD_SPELLINGS: usize = 8;
 const MAX_PHRASE_SPELLINGS: usize = 32;
@@ -154,15 +83,28 @@ fn word_spellings(word: &str, vocab: &HashSet<String>) -> Vec<Vec<String>> {
     found
 }
 
-/// The token spellings to register for a phrase, most likely first. Falls back
-/// to [`tokenize_phrase`] when a word has characters the vocabulary lacks.
-pub fn phrase_spellings(phrase: &str, vocab: &HashSet<String>) -> Vec<String> {
+/// The token spellings to register for a phrase, most likely first.
+///
+/// Every word must be spelled completely with vocabulary tokens. A word with
+/// characters the model does not know ("привет", "über", "007") cannot be
+/// detected; a partial spelling would register a different keyword (`▁` or
+/// `▁ BER`) that fires on unrelated speech or never, so it is an error that
+/// names the phrase instead.
+pub fn phrase_spellings(phrase: &str, vocab: &HashSet<String>) -> Result<Vec<String>> {
     let mut combined: Vec<Vec<String>> = vec![Vec::new()];
-    for word in phrase.split_whitespace() {
+    // Punctuation around a word ("hey dictate!") is not spoken.
+    let words = phrase
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\''))
+        .filter(|word| !word.is_empty());
+    for word in words {
         let spellings = word_spellings(word, vocab);
         if spellings.is_empty() {
-            let fallback = tokenize_phrase(phrase, vocab);
-            return if fallback.is_empty() { Vec::new() } else { vec![fallback] };
+            return Err(CoreError::Transcription(format!(
+                "wake word \"{phrase}\" cannot be detected: the keyword model has no \
+                 spelling for \"{word}\". Use English letters only, and write numbers \
+                 as words"
+            )));
         }
         let mut next = Vec::new();
         for prefix in &combined {
@@ -174,11 +116,34 @@ pub fn phrase_spellings(phrase: &str, vocab: &HashSet<String>) -> Vec<String> {
         next.truncate(MAX_PHRASE_SPELLINGS);
         combined = next;
     }
-    combined
+    Ok(combined
         .into_iter()
         .filter(|tokens| !tokens.is_empty())
         .map(|tokens| tokens.join(" "))
-        .collect()
+        .collect())
+}
+
+/// Decodes queued frames one at a time and stops at the first keyword.
+///
+/// The spotter's result describes only the frame decoded last, so it must be
+/// read after every `decode`: when several chunks are queued (after a stall),
+/// a keyword found in an early frame is gone once later frames are decoded.
+/// The spotter is reset on a hit, as sherpa-onnx requires; frames still queued
+/// are decoded on the next call.
+fn decode_until_keyword(
+    mut is_ready: impl FnMut() -> bool,
+    mut decode: impl FnMut(),
+    mut keyword: impl FnMut() -> Option<String>,
+    mut reset: impl FnMut(),
+) -> Option<String> {
+    while is_ready() {
+        decode();
+        if let Some(found) = keyword() {
+            reset();
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// A configured, reusable keyword spotter engine.
@@ -259,7 +224,7 @@ impl Spotter {
             if trimmed.is_empty() {
                 continue;
             }
-            let spellings = phrase_spellings(trimmed, &vocab);
+            let spellings = phrase_spellings(trimmed, &vocab)?;
             log::info!("KWS mapped keyword '{trimmed}' -> {} spellings", spellings.len());
             for tokenized in spellings {
                 if keyword_map
@@ -305,18 +270,19 @@ impl Spotter {
     /// Feeds samples, decodes ready frames, and returns any detected keyword trigger.
     pub fn process_samples(&self, session: &SpotterSession, samples: &[f32]) -> Option<String> {
         self.accept_waveform(session, samples);
-        while self.spotter.is_ready(&session.stream) {
-            self.spotter.decode(&session.stream);
-        }
-        if let Some(res) = self.spotter.get_result(&session.stream) {
-            let kw = res.keyword.trim().to_string();
-            if !kw.is_empty() {
-                self.spotter.reset(&session.stream);
-                let human_name = self.keyword_map.get(&kw).cloned().unwrap_or(kw);
-                return Some(human_name);
-            }
-        }
-        None
+        let stream = &session.stream;
+        let keyword = decode_until_keyword(
+            || self.spotter.is_ready(stream),
+            || self.spotter.decode(stream),
+            || {
+                self.spotter
+                    .get_result(stream)
+                    .map(|result| result.keyword.trim().to_string())
+                    .filter(|keyword| !keyword.is_empty())
+            },
+            || self.spotter.reset(stream),
+        )?;
+        Some(self.keyword_map.get(&keyword).cloned().unwrap_or(keyword))
     }
 
     /// Resets the detection state for the given session.
@@ -336,7 +302,7 @@ mod tests {
     #[test]
     fn a_word_gets_every_vocabulary_spelling_with_the_shortest_first() {
         let v = vocab(&["\u{2581}", "\u{2581}Y", "ELLOW", "E", "LLOW", "Y", "EL", "LOW"]);
-        let spellings = phrase_spellings("yellow", &v);
+        let spellings = phrase_spellings("yellow", &v).unwrap();
         assert_eq!(spellings[0], "\u{2581}Y ELLOW");
         assert!(spellings.contains(&"\u{2581}Y EL LOW".to_string()));
         assert!(spellings.contains(&"\u{2581} Y ELLOW".to_string()));
@@ -345,17 +311,103 @@ mod tests {
     #[test]
     fn phrases_combine_word_spellings_within_the_limit() {
         let v = vocab(&["\u{2581}A", "\u{2581}B", "A", "B", "AA", "BB"]);
-        let spellings = phrase_spellings("aaa bbb", &v);
+        let spellings = phrase_spellings("aaa bbb", &v).unwrap();
         assert!(spellings.contains(&"\u{2581}A AA \u{2581}B BB".to_string()));
         assert!(spellings.contains(&"\u{2581}A A A \u{2581}B B B".to_string()));
         assert!(spellings.len() <= MAX_PHRASE_SPELLINGS);
     }
 
+    /// Every Latin capital letter, alone and as a word start, plus the bare
+    /// word-boundary token: the shape of the English KWS vocabulary.
+    fn letters() -> HashSet<String> {
+        let mut v: HashSet<String> = ('A'..='Z')
+            .flat_map(|c| [c.to_string(), format!("\u{2581}{c}")])
+            .collect();
+        v.insert("\u{2581}".to_string());
+        v
+    }
+
     #[test]
-    fn unrepresentable_words_fall_back_to_the_best_effort_spelling() {
+    fn unrepresentable_words_are_an_error_naming_the_phrase() {
+        let v = letters();
+        for (phrase, word) in [
+            ("привет", "привет"),
+            ("\u{fc}ber", "\u{fc}ber"),
+            ("agent 007", "007"),
+            ("hey dictàte", "dictàte"),
+        ] {
+            let error = phrase_spellings(phrase, &v).unwrap_err().to_string();
+            assert!(error.contains(&format!("\"{phrase}\"")), "{error}");
+            assert!(error.contains(&format!("\"{word}\"")), "{error}");
+        }
         let v = vocab(&["\u{2581}A"]);
-        assert_eq!(phrase_spellings("a\u{e9}", &v), vec!["\u{2581}A".to_string()]);
-        assert!(phrase_spellings("", &v).is_empty());
+        assert!(phrase_spellings("a\u{e9}", &v).is_err());
+        assert!(phrase_spellings("", &v).unwrap().is_empty());
+    }
+
+    #[test]
+    fn spellable_phrases_ignore_surrounding_punctuation() {
+        let v = letters();
+        let spellings = phrase_spellings("hey, dictate!", &v).unwrap();
+        assert!(!spellings.is_empty());
+        assert!(spellings.iter().all(|s| s.starts_with("\u{2581}H")
+            || s.starts_with("\u{2581} H")));
+        assert_eq!(
+            phrase_spellings("agent", &v).unwrap(),
+            phrase_spellings("\"agent.\"", &v).unwrap()
+        );
+    }
+
+    /// Needs the KWS model's tokens.txt; skipped when it is not installed.
+    #[test]
+    fn installed_vocabulary_rejects_untokenizable_wake_words() {
+        let tokens = crate::stt::models::kws_model_dir().join("tokens.txt");
+        if !tokens.exists() {
+            eprintln!("KWS model not installed, skipping test");
+            return;
+        }
+        let v = load_vocab(&tokens);
+        for phrase in ["привет", "über", "agent 007"] {
+            assert!(phrase_spellings(phrase, &v).is_err(), "{phrase}");
+        }
+        for phrase in ["hey dictate", "computer", "start dictation"] {
+            assert!(!phrase_spellings(phrase, &v).unwrap().is_empty(), "{phrase}");
+        }
+    }
+
+    #[test]
+    fn a_keyword_in_an_early_queued_frame_is_not_lost() {
+        use std::cell::{Cell, RefCell};
+        // Three queued frames; the keyword is the result of the second only.
+        // The spotter's result reflects the frame decoded last.
+        let queued = Cell::new(3);
+        let decoded = Cell::new(0);
+        let result = RefCell::new(None::<String>);
+        let resets = Cell::new(0);
+        let found = decode_until_keyword(
+            || queued.get() > 0,
+            || {
+                queued.set(queued.get() - 1);
+                decoded.set(decoded.get() + 1);
+                *result.borrow_mut() = (decoded.get() == 2).then(|| "hey dictate".to_string());
+            },
+            || result.borrow().clone(),
+            || resets.set(resets.get() + 1),
+        );
+        assert_eq!(found.as_deref(), Some("hey dictate"));
+        assert_eq!(resets.get(), 1);
+        // The remaining frame stays queued for the next call.
+        assert_eq!(queued.get(), 1);
+
+        let found = decode_until_keyword(
+            || queued.get() > 0,
+            || queued.set(queued.get() - 1),
+            || None,
+            || resets.set(resets.get() + 1),
+        );
+        assert_eq!(found, None);
+        assert_eq!(queued.get(), 0);
+        assert_eq!(resets.get(), 1);
     }
 
     #[test]

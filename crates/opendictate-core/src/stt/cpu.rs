@@ -46,9 +46,16 @@ pub fn parse_cpuinfo_physical_cores(cpuinfo: &str) -> Option<usize> {
     }
 }
 
-/// Detects physical CPU cores on the host, avoiding logical hyperthreading
-/// oversubscription that causes cache thrashing in ONNX Runtime inference.
+/// Detects physical CPU cores this process may use, avoiding logical
+/// hyperthreading oversubscription that causes cache thrashing in ONNX Runtime
+/// inference. Never more than [`logical_cores`], which honours CPU affinity
+/// and cgroup quotas (a container limited to 2 CPUs on a 16-core host).
 pub fn physical_cores() -> usize {
+    physical_cores_on_host().min(logical_cores()).max(1)
+}
+
+/// Physical cores of the whole machine, ignoring limits on this process.
+fn physical_cores_on_host() -> usize {
     #[cfg(target_os = "linux")]
     {
         if let Ok(content) = std::fs::read_to_string("/proc/cpuinfo") {
@@ -92,8 +99,9 @@ pub fn physical_cores() -> usize {
 
 /// Computes the optimal intra-op STT thread count based on physical cores,
 /// scaling up to 32 threads on high-end hardware without SMT thrashing.
-pub fn compute_optimal_stt_threads(physical: usize, _logical: usize) -> usize {
-    physical.clamp(1, MAX_STT_THREADS)
+/// `logical` is the number of hardware threads available to this process.
+pub fn compute_optimal_stt_threads(physical: usize, logical: usize) -> usize {
+    physical.min(logical).clamp(1, MAX_STT_THREADS)
 }
 
 /// Returns optimal thread count for offline STT models (Whisper, Parakeet CTC/TDT).
@@ -160,6 +168,18 @@ core id		: 1
         assert_eq!(compute_optimal_stt_threads(4, 8), 4);
         assert_eq!(compute_optimal_stt_threads(16, 32), 16);
         assert_eq!(compute_optimal_stt_threads(64, 128), 32); // capped at MAX_STT_THREADS (32)
+    }
+
+    #[test]
+    fn thread_counts_respect_the_cpus_this_process_may_use() {
+        // A 16-core host whose process is limited to 4 CPUs (affinity or a
+        // cgroup quota) gets 4 threads, not 16.
+        assert_eq!(compute_optimal_stt_threads(16, 4), 4);
+        assert_eq!(compute_optimal_stt_threads(8, 1), 1);
+        assert_eq!(compute_optimal_stt_threads(0, 0), 1);
+        assert!(physical_cores() <= logical_cores());
+        assert!(physical_cores() <= physical_cores_on_host());
+        assert!(optimal_stt_threads() as usize <= logical_cores());
     }
 
     #[test]
