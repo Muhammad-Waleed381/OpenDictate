@@ -34,6 +34,9 @@ opendictate-core = { path = "../crates/opendictate-core", default-features = fal
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { version = "0.18", features = ["v3_24"] }
 libc = "0.2"
+# Maps shortcut letters to the physical keys of the user's layout for the
+# uinput path. libxkbcommon is already linked through GTK.
+xkbcommon = { version = "0.7", default-features = false }
 
 # Cross-platform text injection (SendInput on Windows, CGEvent on macOS) and
 # native notifications for the non-Linux builds. Linux keeps its battle-tested

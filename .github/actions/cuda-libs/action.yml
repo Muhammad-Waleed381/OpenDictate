@@ -16,15 +16,28 @@ runs:
         version=$(awk '/^name = "sherpa-onnx-sys"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
         test -n "$version" || { echo "sherpa-onnx-sys version not found in Cargo.lock" >&2; exit 1; }
         base="https://github.com/k2-fsa/sherpa-onnx/releases/download/v${version}"
+        checksums="$GITHUB_WORKSPACE/.github/checksums.txt"
         case "$RUNNER_OS" in
-          Linux) archive="sherpa-onnx-v${version}-cuda-12.x-cudnn-9.x-linux-x64-gpu.tar.bz2" ;;
-          Windows) archive="sherpa-onnx-v${version}-cuda-12.x-cudnn-9.x-win-x64-cuda.tar.bz2" ;;
+          Linux) platform="linux-x64-gpu" ;;
+          Windows) platform="win-x64-cuda" ;;
           *) echo "There is no CUDA build for $RUNNER_OS" >&2; exit 1 ;;
         esac
+        # The archive is the one listed in the checksums file for this version.
+        # Its name changed in v2 to carry the ONNX Runtime version
+        # (...-cudnn-9.x-onnxruntime1.28.2-linux-x64-gpu.tar.bz2).
+        version_re=${version//./\\.}
+        archive=$(awk '$1 !~ /^#/ && NF == 2 { print $2 }' "$checksums" |
+          grep -E "^sherpa-onnx-v${version_re}-cuda-12\.x-cudnn-9\.x-(onnxruntime[0-9.]+-)?${platform}\.tar\.bz2$" | head -n 1 || true)
+        if [ -z "$archive" ]; then
+          echo "No CUDA 12 archive of sherpa-onnx v${version} for $RUNNER_OS is listed in .github/checksums.txt." >&2
+          echo "Add it with its SHA-256 from the release (sherpa-onnx v2.0.3 publishes none for Windows)." >&2
+          exit 1
+        fi
 
         root="$RUNNER_TEMP/cuda-libs"
         echo "Downloading $archive"
         curl -fL --retry 3 --connect-timeout 30 --max-time 1800 "$base/$archive" -o "$RUNNER_TEMP/cuda.tar.bz2"
+        bash "$GITHUB_WORKSPACE/scripts/verify-sha256.sh" "$RUNNER_TEMP/cuda.tar.bz2" "$archive"
         "$PY" scripts/extract-gpu-libs.py "$RUNNER_TEMP/cuda.tar.bz2" "$root"
         rm -f "$RUNNER_TEMP/cuda.tar.bz2"
 
@@ -54,7 +67,9 @@ runs:
             # sherpa-onnx-sys links onnxruntime by name, but the app never
             # calls it directly, so the CPU build's import library is enough.
             echo "onnxruntime.lib missing; taking it from the CPU shared build"
-            curl -fL --retry 3 "$base/sherpa-onnx-v${version}-win-x64-shared-MD-Release-lib.tar.bz2" -o "$RUNNER_TEMP/cpu-lib.tar.bz2"
+            cpu_archive="sherpa-onnx-v${version}-win-x64-shared-MD-Release-lib.tar.bz2"
+            curl -fL --retry 3 "$base/$cpu_archive" -o "$RUNNER_TEMP/cpu-lib.tar.bz2"
+            bash "$GITHUB_WORKSPACE/scripts/verify-sha256.sh" "$RUNNER_TEMP/cpu-lib.tar.bz2" "$cpu_archive"
             "$PY" scripts/extract-gpu-libs.py "$RUNNER_TEMP/cpu-lib.tar.bz2" "$RUNNER_TEMP/cpu-lib"
             cp "$(find "$RUNNER_TEMP/cpu-lib" -name 'onnxruntime.lib' -print -quit)" "$libdir/"
           fi

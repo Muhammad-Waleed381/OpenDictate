@@ -7,6 +7,7 @@ import { Progress } from "@/components/ui/progress";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { Loader2, X } from "lucide-react";
+import { activeProviderLabel } from "@/lib/utils";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "—";
@@ -438,6 +439,17 @@ export function ModelCard() {
                           >
                             Installed
                           </span>
+                          {model.outdated && !busy && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              title="A newer build of this model is available"
+                              onClick={() => handleDownload(model.id)}
+                              disabled={recording || anyDownloading}
+                            >
+                              Update
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             variant="ghost"
@@ -570,11 +582,17 @@ export function ModelCard() {
         </div>
       )}
 
-      {modelsStatus?.gpu_active && (
-        <span className="w-fit rounded-sm bg-positive-soft px-1.5 py-0.5 text-xs font-medium text-positive">
-          GPU: {modelsStatus.gpu_mode}
-        </span>
-      )}
+      {(() => {
+        // Show the provider the engine really runs on; older backends only
+        // report the saved mode, so fall back to that while the GPU is active.
+        const provider = activeProviderLabel(modelsStatus);
+        if (provider ? provider === "CPU" : !modelsStatus?.gpu_active) return null;
+        return (
+          <span className="w-fit rounded-sm bg-positive-soft px-1.5 py-0.5 text-xs font-medium text-positive">
+            GPU: {provider ?? modelsStatus?.gpu_mode}
+          </span>
+        );
+      })()}
       {captionModel && (
         <div className="flex flex-col gap-2 border border-dashed border-border bg-card p-3">
           <div className="flex min-w-0 flex-wrap items-center gap-2">

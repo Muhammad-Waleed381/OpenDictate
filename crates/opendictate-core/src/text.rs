@@ -196,14 +196,22 @@ pub fn map_spoken_punctuation(text: &str) -> String {
             })
             .max_by_key(|(length, _)| *length);
 
-        // "the comma" and "a period" name the word; they do not dictate the mark.
-        let names_the_word = index > 0
-            && matches!(
-                tokens[index - 1].lower.as_str(),
-                "a" | "an" | "the" | "this" | "that" | "each" | "every" | "my" | "your" | "our"
-                    | "their" | "his" | "her" | "its" | "grace" | "trial" | "time"
-            );
-        if let Some((length, symbol)) = matched.filter(|_| !names_the_word) {
+        // "the comma" and "a period" name the word; they do not dictate the
+        // mark. Only the one-word marks are nouns people say in prose, and a
+        // word in an earlier clause ("What is this, period.") is not part of
+        // the phrase.
+        let names_the_word = |symbol: char| {
+            index > 0
+                && matches!(symbol, '.' | ',')
+                && !text[tokens[index - 1].end..tokens[index].start]
+                    .contains(|c: char| ".,;:!?".contains(c))
+                && matches!(
+                    tokens[index - 1].lower.as_str(),
+                    "a" | "an" | "the" | "this" | "that" | "each" | "every" | "my" | "your"
+                        | "our" | "their" | "his" | "her" | "its" | "grace" | "trial" | "time"
+                )
+        };
+        if let Some((length, symbol)) = matched.filter(|(_, symbol)| !names_the_word(*symbol)) {
             // Previous replacement ended exactly at the token before this match,
             // so the inter-symbol gap must be preserved.
             let prev_taken = index > 0
@@ -229,6 +237,15 @@ pub fn map_spoken_punctuation(text: &str) -> String {
             out.push_str(gap);
         } else {
             out.push_str(gap.trim_end());
+            // The model may already have punctuated before the spoken mark
+            // ("Hello, comma world." or "Hello. Period."). The spoken mark is
+            // what the user asked for, so it replaces the model's.
+            let kept = out
+                .trim_end_matches(|c: char| {
+                    c.is_whitespace() || matches!(c, ',' | '.' | '?' | '!' | ';')
+                })
+                .len();
+            out.truncate(kept);
         }
         out.push(symbol);
         cursor = end;
@@ -321,7 +338,13 @@ pub fn strip_sound_effects(text: &str) -> String {
                         | "background noise"
                         | "inaudible"
                         | "unintelligible"
-                );
+                        | "blank_audio"
+                        | "blank audio"
+                        | "music playing"
+                        | "upbeat music"
+                        | "soft music"
+                        | "static"
+                ) || is_only_music_notes(&tag_lower);
 
                 let is_boundary = |ch: char| {
                     ch.is_whitespace() || matches!(ch, '.' | ',' | ';' | ':' | '!' | '?')
@@ -350,7 +373,25 @@ pub fn strip_sound_effects(text: &str) -> String {
         }
     }
 
+    // A caption made only of music notes ("♪", "♪ ♪") is not speech.
+    if is_only_music_notes(&out) {
+        return String::new();
+    }
     out
+}
+
+/// Whether `text` holds music-note symbols (♩ to ♯) and nothing else but
+/// whitespace.
+fn is_only_music_notes(text: &str) -> bool {
+    let mut has_note = false;
+    for ch in text.chars() {
+        match ch {
+            '\u{2669}'..='\u{266F}' => has_note = true,
+            c if c.is_whitespace() => {}
+            _ => return false,
+        }
+    }
+    has_note
 }
 
 /// Cleans up model hallucination loops where a word or multi-word phrase is repeated
@@ -376,8 +417,10 @@ pub fn deduplicate_repeated_phrases(text: &str) -> String {
         return trimmed.to_string();
     }
 
+    // `+` and `#` belong to words such as "C++" and "C#"; trimming them would
+    // turn "C++ C# C C" into one word repeated four times.
     let normalize = |w: &str| -> String {
-        w.trim_matches(|c: char| c.is_ascii_punctuation())
+        w.trim_matches(|c: char| c.is_ascii_punctuation() && !matches!(c, '+' | '#'))
             .to_lowercase()
     };
 
@@ -871,6 +914,78 @@ mod tests {
         assert_eq!(map("the grace period ended"), "the grace period ended");
         assert_eq!(map("after the comma we go"), "after the comma we go");
         assert_eq!(map("hello comma world period"), "hello, world.");
+    }
+
+    #[test]
+    fn spoken_mark_replaces_the_mark_the_model_already_wrote() {
+        use super::map_spoken_punctuation as map;
+        assert_eq!(map("Hello, comma world."), "Hello, world.");
+        assert_eq!(map("The meeting is over, period."), "The meeting is over.");
+        assert_eq!(map("Hello. Period."), "Hello.");
+        assert_eq!(map("Is it done? Question mark"), "Is it done?");
+        assert_eq!(map("Wow! Exclamation point!"), "Wow!");
+        assert_eq!(map("Really , question mark"), "Really?");
+        // Consecutive spoken marks are all kept.
+        assert_eq!(map("period period"), ". .");
+        assert_eq!(map("wait comma comma"), "wait, ,");
+    }
+
+    #[test]
+    fn the_named_word_guard_only_covers_period_and_comma_in_the_same_clause() {
+        use super::map_spoken_punctuation as map;
+        assert_eq!(map("What is this, question mark?"), "What is this?");
+        assert_eq!(map("Look at this exclamation mark"), "Look at this!");
+        assert_eq!(map("I said that, period."), "I said that.");
+        assert_eq!(map("I said this. Comma, then more"), "I said this, then more");
+        // A determiner right before the word still names it.
+        assert_eq!(map("the period ended"), "the period ended");
+        assert_eq!(map("add a comma here"), "add a comma here");
+    }
+
+    #[test]
+    fn strips_blank_audio_music_and_static_tags() {
+        use super::strip_sound_effects;
+        for tag in [
+            "[BLANK_AUDIO]",
+            "[blank_audio]",
+            "[Music playing]",
+            "(music playing)",
+            "(upbeat music)",
+            "[UPBEAT MUSIC]",
+            "(static)",
+            "[Static]",
+            "\u{266A}",
+            "\u{266A} \u{266A}",
+            "  \u{266B}\u{266A}  ",
+            "[\u{266A}]",
+        ] {
+            assert_eq!(strip_sound_effects(tag), "", "{tag}");
+        }
+        assert_eq!(
+            strip_sound_effects("Hello [BLANK_AUDIO] world"),
+            "Hello  world"
+        );
+        // Prose that only mentions the words stays.
+        for prose in [
+            "static typing",
+            "music playing in the hall",
+            "a static (static) method",
+            "fn(static)",
+            "Song \u{266A}",
+        ] {
+            let kept = strip_sound_effects(prose);
+            assert!(!kept.trim().is_empty(), "{prose}");
+        }
+        assert_eq!(strip_sound_effects("fn(static)"), "fn(static)");
+    }
+
+    #[test]
+    fn deduplication_keeps_symbol_words_distinct() {
+        use super::deduplicate_repeated_phrases;
+        assert_eq!(deduplicate_repeated_phrases("C++ C# C C."), "C++ C# C C.");
+        assert_eq!(deduplicate_repeated_phrases("C C++ C# C"), "C C++ C# C");
+        // Real loops of symbol words are still collapsed.
+        assert_eq!(deduplicate_repeated_phrases("C++ C++ C++ C++ C++"), "C++");
     }
 
     #[test]

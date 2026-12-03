@@ -132,8 +132,10 @@ fn detect_method() -> Option<Method> {
 
 #[cfg(target_os = "linux")]
 fn detect_method() -> Option<Method> {
-    if let Some(path) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
-        return path.is_file().then_some(Method::AppImage(path));
+    // Only our own AppImage: APPIMAGE is inherited from any AppImage that
+    // started this process, and replacing that file would destroy another app.
+    if let Some(path) = crate::autostart::own_appimage() {
+        return (path.is_absolute() && path.is_file()).then_some(Method::AppImage(path));
     }
     let exe = std::env::current_exe().ok()?;
     let owned_by = |tool: &str, flag: &str| {
@@ -303,7 +305,8 @@ fn download_verified(
 /// closing app.
 #[cfg(unix)]
 fn restart_with(script: &str, target: &Path) -> Result<(), String> {
-    Command::new("sh")
+    let mut command = Command::new("sh");
+    crate::child_env(&mut command)
         .arg("-c")
         .arg(script)
         .arg(target)
@@ -331,7 +334,80 @@ fn run(command: &mut Command, what: &str) -> Result<(), String> {
     })
 }
 
-fn install(method: &Method, package: &Path) -> Result<(), String> {
+/// Runs as root under pkexec. The verified package sits in the user's cache,
+/// which any process of that user can rewrite while the password prompt is
+/// open, so the script copies it into a fresh root-only directory, checks the
+/// SHA-256 again on that copy and installs only the copy.
+///
+/// Every value arrives as a positional argument (`$1` package, `$2` expected
+/// SHA-256, `$3` `deb` or `rpm`); nothing is interpolated into the script.
+///
+/// A package manager is preferred over the low-level tool because `dpkg -i`
+/// and `rpm -U` cannot fetch a dependency that a new release adds: dpkg
+/// leaves the package half-configured.
+#[cfg(unix)]
+const PRIVILEGED_INSTALL_SCRIPT: &str = r#"set -eu
+src=$1
+expected=$2
+kind=$3
+case "$kind" in
+  deb|rpm) ;;
+  *) echo "unknown package type" >&2; exit 64 ;;
+esac
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+# Root-owned and not writable by anyone else; readable so apt's sandbox user
+# can open the file.
+chmod 755 "$dir"
+pkg="$dir/opendictate-update.$kind"
+cp -- "$src" "$pkg"
+chmod 644 "$pkg"
+actual=$(sha256sum -- "$pkg" | cut -d ' ' -f 1)
+if [ "$actual" != "$expected" ]; then
+  echo "the update changed after it was verified; nothing was installed" >&2
+  exit 65
+fi
+if [ "$kind" = deb ]; then
+  if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg"
+  else
+    dpkg -i "$pkg"
+  fi
+else
+  if command -v dnf >/dev/null 2>&1; then
+    dnf install -y "$pkg"
+  elif command -v zypper >/dev/null 2>&1; then
+    zypper --non-interactive install --allow-unsigned-rpm "$pkg"
+  else
+    rpm -U "$pkg"
+  fi
+fi
+"#;
+
+/// The privileged install command for a `.deb`/`.rpm`. The script is a
+/// constant and the untrusted values are separate argv entries.
+#[cfg(unix)]
+fn privileged_install_command(
+    program: &str,
+    method: &Method,
+    package: &Path,
+    digest: &str,
+) -> Command {
+    let kind = if *method == Method::Deb { "deb" } else { "rpm" };
+    let mut command = Command::new(program);
+    command
+        .arg("/bin/sh")
+        .arg("-c")
+        .arg(PRIVILEGED_INSTALL_SCRIPT)
+        .arg("opendictate-update")
+        .arg(package)
+        .arg(digest)
+        .arg(kind);
+    command
+}
+
+fn install(method: &Method, package: &Path, digest: &str) -> Result<(), String> {
+    let _ = digest;
     match method {
         Method::WindowsSetup => {
             // Passive: a small progress window, no questions. The setup
@@ -343,16 +419,18 @@ fn install(method: &Method, package: &Path) -> Result<(), String> {
                 .map_err(|e| format!("could not start the installer: {e}"))
         }
         Method::Deb | Method::Rpm => {
-            let mut command = Command::new("pkexec");
-            if *method == Method::Deb {
-                command.args(["dpkg", "-i"]);
-            } else {
-                command.args(["rpm", "-U"]);
-            }
-            run(command.arg(package), "installing the package")?;
             #[cfg(unix)]
             {
+                // Read before the package manager replaces the binary: after
+                // that, /proc/self/exe reads "… (deleted)" and the relaunch
+                // would fail.
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                let package = std::fs::canonicalize(package)
+                    .map_err(|e| format!("could not find the downloaded update: {e}"))?;
+                run(
+                    &mut privileged_install_command("pkexec", method, &package, digest),
+                    "installing the package",
+                )?;
                 return restart_with("sleep 1; exec \"$0\"", &exe);
             }
             #[allow(unreachable_code)]
@@ -466,14 +544,90 @@ fn run_install(app: &AppHandle) -> Result<(), String> {
             report(app, "downloading", done, total);
         }
     })?;
+    // The download can take minutes, and a dictation or a model download may
+    // have started meanwhile. The app exits right after installing, which
+    // would kill either one, so check again and block new ones from here on.
+    let applying = begin_applying(app).inspect_err(|_| {
+        let _ = std::fs::remove_file(&package);
+    })?;
     report(app, "installing", total, total);
-    if let Err(e) = install(&method, &package) {
+    if let Err(e) = install(&method, &package, &digest) {
         let _ = std::fs::remove_file(&package);
         return Err(e);
     }
+    // Stay blocked until the app exits.
+    applying.keep();
     // The installer owns the file now on Windows, and the other platforms
     // are done with it; either way the app is about to exit.
     Ok(())
+}
+
+/// True from the last pre-install check until the app exits (or the install
+/// fails). New dictation sessions and model downloads are refused meanwhile.
+static APPLYING: AtomicBool = AtomicBool::new(false);
+
+pub const APPLYING_MESSAGE: &str =
+    "OpenDictate is installing an update and will restart in a moment.";
+
+pub fn is_applying() -> bool {
+    APPLYING.load(Ordering::SeqCst)
+}
+
+/// Why the update cannot be installed right now, if anything.
+fn ready_to_apply(dictating: bool, decoding: bool, downloads: usize) -> Result<(), String> {
+    if dictating {
+        return Err("Finish your dictation before updating.".to_string());
+    }
+    if decoding {
+        return Err("Wait for the current transcription to finish before updating.".to_string());
+    }
+    if downloads > 0 {
+        return Err(
+            "A model download is in progress. Let it finish or cancel it, then update."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn busy_state(state: &crate::state::AppState) -> (bool, bool) {
+    let decoding = state.sessions.is_finalizing()
+        || matches!(
+            state.sessions.inference.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        );
+    (state.user_dictation_active.load(Ordering::SeqCst), decoding)
+}
+
+struct ApplyingGuard {
+    keep: bool,
+}
+
+impl ApplyingGuard {
+    fn keep(mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for ApplyingGuard {
+    fn drop(&mut self) {
+        if !self.keep {
+            APPLYING.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Checks under the session transition lock (which every start takes) and
+/// the download registry lock (which every download takes), so nothing can
+/// start between the check and the flag.
+fn begin_applying(app: &AppHandle) -> Result<ApplyingGuard, String> {
+    let state = app.state::<crate::state::AppState>();
+    let _transition = state.sessions.transition.lock().map_err(|e| e.to_string())?;
+    let downloads = state.active_downloads.lock().map_err(|e| e.to_string())?;
+    let (dictating, decoding) = busy_state(&state);
+    ready_to_apply(dictating, decoding, downloads.len())?;
+    APPLYING.store(true, Ordering::SeqCst);
+    Ok(ApplyingGuard { keep: false })
 }
 
 #[tauri::command]
@@ -481,9 +635,10 @@ pub async fn install_update(
     app: AppHandle,
     state: tauri::State<'_, crate::state::AppState>,
 ) -> Result<(), String> {
-    if state.user_dictation_active.load(Ordering::SeqCst) {
-        return Err("Finish your dictation before updating.".to_string());
-    }
+    // Fail before a long download; `run_install` checks again at the end.
+    let (dictating, decoding) = busy_state(&state);
+    let downloads = state.active_downloads.lock().map_err(|e| e.to_string())?.len();
+    ready_to_apply(dictating, decoding, downloads)?;
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || run_install(&handle))
         .await
@@ -496,8 +651,7 @@ pub async fn install_update(
 
 #[tauri::command]
 pub fn open_update_page() -> Result<(), String> {
-    tauri_plugin_opener::open_url(LATEST_RELEASE_PAGE, None::<&str>)
-        .map_err(|e| format!("failed to open browser: {e}"))
+    crate::inject::open_url_in_browser(LATEST_RELEASE_PAGE)
 }
 
 #[cfg(test)]
@@ -671,13 +825,166 @@ mod tests {
         // Downloads are written without the executable bit.
         std::fs::write(&package, "#!/bin/sh\n# new version\nexit 0\n").unwrap();
 
-        install(&Method::AppImage(target.clone()), &package).unwrap();
+        install(&Method::AppImage(target.clone()), &package, "").unwrap();
 
         assert!(std::fs::read_to_string(&target).unwrap().contains("new version"));
         assert!(!package.exists());
         assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o111, 0o111);
         std::thread::sleep(std::time::Duration::from_millis(1300));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nothing_running_may_be_killed_by_the_restart_after_installing() {
+        assert!(ready_to_apply(false, false, 0).is_ok());
+        assert!(ready_to_apply(true, false, 0).unwrap_err().contains("dictation"));
+        assert!(ready_to_apply(false, true, 0).unwrap_err().contains("transcription"));
+        assert!(ready_to_apply(false, false, 1).unwrap_err().contains("download"));
+    }
+
+    /// A sandbox for the privileged install script: only the tools it needs,
+    /// plus fake package managers that log what they were asked to install.
+    #[cfg(target_os = "linux")]
+    struct ScriptSandbox {
+        root: PathBuf,
+        bin: PathBuf,
+        log: PathBuf,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl ScriptSandbox {
+        fn new(name: &str, managers: &[&str]) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let root = std::env::temp_dir().join(format!(
+                "od-pkexec-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            let bin = root.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            for tool in ["sh", "mktemp", "chmod", "cp", "sha256sum", "cut", "rm", "cat", "touch"] {
+                let found = ["/usr/bin", "/bin"]
+                    .iter()
+                    .map(|dir| Path::new(dir).join(tool))
+                    .find(|path| path.exists())
+                    .unwrap_or_else(|| panic!("{tool} is not installed"));
+                std::os::unix::fs::symlink(found, bin.join(tool)).unwrap();
+            }
+            for manager in managers {
+                let fake = bin.join(manager);
+                std::fs::write(
+                    &fake,
+                    format!(
+                        "#!/bin/sh\nprintf '%s\\n' \"{manager} $*\" >> \"$FAKE_LOG\"\n\
+                         for last; do :; done\ncat \"$last\" >> \"$FAKE_LOG\"\n"
+                    ),
+                )
+                .unwrap();
+                std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let log = root.join("log");
+            std::fs::write(&log, "").unwrap();
+            Self { root, bin, log }
+        }
+
+        fn run(&self, method: &Method, package: &Path, digest: &str) -> bool {
+            privileged_install_command("/usr/bin/env", method, package, digest)
+                .env_clear()
+                .env("PATH", &self.bin)
+                .env("TMPDIR", &self.root)
+                .env("FAKE_LOG", &self.log)
+                .current_dir(&self.root)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        }
+
+        fn log(&self) -> String {
+            std::fs::read_to_string(&self.log).unwrap()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for ScriptSandbox {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn deb_updates_install_a_root_owned_copy_through_apt() {
+        let sandbox = ScriptSandbox::new("apt", &["apt-get", "dpkg"]);
+        let package = sandbox.root.join("OpenDictate_9.9.9_amd64.deb");
+        std::fs::write(&package, "package-bytes").unwrap();
+        assert!(sandbox.run(&Method::Deb, &package, &sha256_hex(b"package-bytes")));
+        let log = sandbox.log();
+        let first = log.lines().next().unwrap();
+        assert!(first.starts_with("apt-get install -y /"), "{log}");
+        assert!(first.ends_with("/opendictate-update.deb"), "{log}");
+        assert!(!first.contains("OpenDictate_9.9.9"), "installed the user-writable file: {log}");
+        assert!(log.contains("package-bytes"), "{log}");
+        // The private copy is removed afterwards.
+        let copy = first.rsplit(' ').next().unwrap();
+        assert!(!Path::new(copy).exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_package_swapped_after_verification_is_not_installed() {
+        let sandbox = ScriptSandbox::new("swap", &["apt-get", "dpkg"]);
+        let package = sandbox.root.join("update.deb");
+        std::fs::write(&package, "malicious").unwrap();
+        assert!(!sandbox.run(&Method::Deb, &package, &sha256_hex(b"package-bytes")));
+        assert_eq!(sandbox.log(), "");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn low_level_tools_are_the_fallback_without_a_package_manager() {
+        let deb = ScriptSandbox::new("dpkg", &["dpkg"]);
+        let package = deb.root.join("update.deb");
+        std::fs::write(&package, "deb").unwrap();
+        assert!(deb.run(&Method::Deb, &package, &sha256_hex(b"deb")));
+        assert!(deb.log().starts_with("dpkg -i /"), "{}", deb.log());
+
+        let rpm = ScriptSandbox::new("rpm", &["rpm"]);
+        let package = rpm.root.join("update.rpm");
+        std::fs::write(&package, "rpm").unwrap();
+        assert!(rpm.run(&Method::Rpm, &package, &sha256_hex(b"rpm")));
+        assert!(rpm.log().starts_with("rpm -U /"), "{}", rpm.log());
+
+        let dnf = ScriptSandbox::new("dnf", &["dnf", "zypper", "rpm"]);
+        let package = dnf.root.join("update.rpm");
+        std::fs::write(&package, "rpm").unwrap();
+        assert!(dnf.run(&Method::Rpm, &package, &sha256_hex(b"rpm")));
+        assert!(dnf.log().starts_with("dnf install -y /"), "{}", dnf.log());
+
+        let zypper = ScriptSandbox::new("zypper", &["zypper", "rpm"]);
+        let package = zypper.root.join("update.rpm");
+        std::fs::write(&package, "rpm").unwrap();
+        assert!(zypper.run(&Method::Rpm, &package, &sha256_hex(b"rpm")));
+        assert!(
+            zypper
+                .log()
+                .starts_with("zypper --non-interactive install --allow-unsigned-rpm /"),
+            "{}",
+            zypper.log()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn package_paths_are_data_not_script_source() {
+        let sandbox = ScriptSandbox::new("quote", &["apt-get"]);
+        let package = sandbox.root.join("a $(touch pwned) ';touch pwned2'.deb");
+        std::fs::write(&package, "bytes").unwrap();
+        assert!(sandbox.run(&Method::Deb, &package, &sha256_hex(b"bytes")));
+        assert!(!sandbox.root.join("pwned").exists());
+        assert!(!sandbox.root.join("pwned2").exists());
+        assert!(sandbox.log().contains("bytes"));
     }
 
     #[test]

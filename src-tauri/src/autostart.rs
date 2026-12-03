@@ -117,8 +117,7 @@ fn launch_agent_plist(executable: &str) -> String {
 pub fn launcher_executable() -> Result<std::path::PathBuf, String> {
     let current =
         std::env::current_exe().map_err(|e| format!("failed to locate application: {e}"))?;
-    let image = std::env::var_os("APPIMAGE").map(std::path::PathBuf::from);
-    let executable = persistent_executable(current, image)?;
+    let executable = persistent_executable(current, own_appimage())?;
     if !executable.is_file() {
         return Err(
             "application launcher no longer exists; start OpenDictate from its installed location"
@@ -126,6 +125,44 @@ pub fn launcher_executable() -> Result<std::path::PathBuf, String> {
         );
     }
     Ok(executable)
+}
+
+/// The AppImage this process was started from, if any.
+///
+/// `APPIMAGE` and `APPDIR` are inherited by every child of an AppImage, so a
+/// deb or dev build started from a terminal inside another AppImage (an
+/// editor, say) would otherwise treat that AppImage as itself: the updater
+/// would overwrite it and autostart would launch it. The variable is only
+/// trusted when this executable really lives inside the mounted `APPDIR`.
+#[cfg(target_os = "linux")]
+pub fn own_appimage() -> Option<std::path::PathBuf> {
+    let appdir = std::env::var_os("APPDIR").map(std::path::PathBuf::from)?;
+    // The mount point is normally a real path already; resolve it anyway so a
+    // symlinked TMPDIR cannot make a genuine AppImage look foreign.
+    let appdir = std::fs::canonicalize(&appdir).unwrap_or(appdir);
+    let exe = std::env::current_exe().ok()?;
+    trusted_appimage(
+        &exe,
+        &appdir,
+        std::env::var_os("APPIMAGE").map(std::path::PathBuf::from),
+    )
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn trusted_appimage(
+    exe: &std::path::Path,
+    appdir: &std::path::Path,
+    appimage: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    // An empty, relative or root APPDIR would contain any executable.
+    if !appdir.is_absolute() || appdir.parent().is_none() {
+        return None;
+    }
+    if exe.starts_with(appdir) {
+        appimage
+    } else {
+        None
+    }
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -195,6 +232,45 @@ mod tests {
             persistent_executable("/usr/bin/opendictate".into(), None).unwrap(),
             std::path::Path::new("/usr/bin/opendictate")
         );
+    }
+
+    #[test]
+    fn appimage_variables_are_only_trusted_inside_their_own_mount() {
+        let image = || Some(std::path::PathBuf::from("/home/me/Apps/OpenDictate.AppImage"));
+        let check = |exe: &str, appdir: &str, appimage| {
+            trusted_appimage(exe.as_ref(), appdir.as_ref(), appimage)
+        };
+        // Started from our own AppImage.
+        assert_eq!(
+            check(
+                "/tmp/.mount_OpenDiAb12/usr/bin/opendictate",
+                "/tmp/.mount_OpenDiAb12",
+                image()
+            ),
+            image()
+        );
+        // A deb install started from a terminal inside another AppImage
+        // inherits that AppImage's variables.
+        assert_eq!(
+            check(
+                "/usr/bin/opendictate",
+                "/tmp/.mount_CursorXy34",
+                Some("/home/me/Apps/Cursor.AppImage".into())
+            ),
+            None
+        );
+        // A sibling mount whose name merely starts with ours is not ours.
+        assert_eq!(
+            check(
+                "/tmp/.mount_OpenDiAb12x/usr/bin/opendictate",
+                "/tmp/.mount_OpenDiAb12",
+                image()
+            ),
+            None
+        );
+        for appdir in ["", "/", "relative/dir"] {
+            assert_eq!(check("/usr/bin/opendictate", appdir, image()), None, "{appdir:?}");
+        }
     }
 
     #[test]

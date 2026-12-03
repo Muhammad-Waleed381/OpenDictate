@@ -4,9 +4,13 @@ OpenDictate ships in two builds:
 
 - **Standard build** (every platform): speech models run on the CPU. It links
   the static CPU build of sherpa-onnx and cannot use a GPU.
-- **CUDA build** (Linux `.deb`, Windows setup): links the CUDA 12 / cuDNN 9
-  build of sherpa-onnx, so models can run on an NVIDIA GPU. Release assets end
-  in `_amd64-cuda.deb` and `_x64-cuda-setup.exe`.
+- **CUDA build** (Linux `.deb`): links the CUDA 12 / cuDNN 9 build of
+  sherpa-onnx, so models can run on an NVIDIA GPU. The release asset ends in
+  `_amd64-cuda.deb`. There is no Windows CUDA build for now: sherpa-onnx
+  2.0.2 and later publish no Windows CUDA archive. The Windows path in
+  `.github/actions/cuda-libs` and `scripts/inject-windows-libs.py` is kept so
+  it can be restored by adding the archive to `.github/checksums.txt` and a
+  `windows-latest` CUDA entry to the release matrix.
 
 The CUDA build bundles sherpa-onnx and ONNX Runtime with its CUDA provider.
 The machine still needs the NVIDIA driver, the CUDA 12 runtime and cuDNN 9
@@ -22,11 +26,13 @@ Apple Silicon CPUs are already fast with these models.
   - `cuda`: explicit request
   - `off` *(default in the standard build)*: CPU only
 - The standard build shows a link to the CUDA download instead of the setting
-  (on Windows and Linux; macOS shows nothing).
+  (on Linux; Windows and macOS show nothing).
 - Engine construction **always falls back to CPU** when a GPU provider cannot
   be created (no drivers, missing libraries, unsupported model).
-- The Models page shows a `GPU: <provider>` chip whenever an engine is actually
-  running off-CPU.
+- The Models page shows the provider the loaded engine actually runs on
+  (`Running on: CUDA` or `CPU`, from `active_provider` in the models status,
+  refreshed after each dictation), so `auto` falling back to the CPU is
+  visible. The model list adds a `GPU: <provider>` chip while it runs off-CPU.
 - Changing the setting drops cached engines, so it applies from the next
   dictation, with no restart. The live-caption zipformer stays on CPU.
 - The in-app updater keeps each build on its own kind: the CUDA build only
@@ -36,7 +42,10 @@ Apple Silicon CPUs are already fast with these models.
 
 The Release workflow builds it on every `v*` tag, next to the standard
 installers. `.github/actions/cuda-libs` downloads the sherpa-onnx CUDA archive
-that matches the `sherpa-onnx-sys` version in `Cargo.lock`, points
+that matches the `sherpa-onnx-sys` version in `Cargo.lock`, checks it against
+the SHA-256 listed in `.github/checksums.txt` (an archive that is not listed
+there is refused, so add the new archives there when upgrading sherpa-onnx),
+points
 `SHERPA_ONNX_LIB_DIR` at it, and adds the runtime libraries to the installer:
 
 - Linux: `scripts/inject-linux-libs.py` adds the `.so` files to the `.deb`
@@ -48,7 +57,7 @@ that matches the `sherpa-onnx-sys` version in `Cargo.lock`, points
 The TensorRT provider and the C++ API libraries are left out, since the app
 never loads them. To check the packaging without publishing, run the
 **CUDA build (dry run)** workflow (`gpu-build.yml`) on a branch; it attaches
-both installers to the run.
+the installer to the run.
 
 Locally on Linux, with the CUDA archive extracted:
 

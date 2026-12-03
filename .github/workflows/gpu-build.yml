@@ -1,12 +1,15 @@
 name: CUDA build (dry run)
 
-# Builds the same CUDA installers as the Release workflow (Linux .deb and
-# Windows NSIS setup, linked against the CUDA build of sherpa-onnx) without
-# publishing anything. Run it on a branch to check the CUDA packaging before
-# tagging a release; the installers are attached to the run as artifacts.
+# Builds the same CUDA installer as the Release workflow (a Linux .deb linked
+# against the CUDA build of sherpa-onnx) without publishing anything. Run it
+# on a branch to check the CUDA packaging before tagging a release; the
+# installer is attached to the run as an artifact.
 
 on:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   cuda:
@@ -18,15 +21,16 @@ jobs:
             bundles: deb
             artifact: opendictate-linux-cuda
             path: target/release/bundle/deb/*.deb
-          - platform: windows-latest
-            bundles: nsis
-            artifact: opendictate-windows-cuda
-            path: target/release/bundle/nsis/*-setup.exe
+          # No Windows entry: sherpa-onnx 2.0.2+ publishes no Windows CUDA
+          # archive (restore: windows-latest, bundles nsis,
+          # path target/release/bundle/nsis/*-setup.exe).
 
     name: cuda (${{ matrix.platform }})
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Linux deps
         if: runner.os == 'Linux'
@@ -36,15 +40,18 @@ jobs:
             patchelf libasound2-dev libpulse-dev libudev-dev libgtk-3-dev pkg-config cmake \
             build-essential bzip2
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
 
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned to a commit of the "stable" branch, so the toolchain is named.
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
       - name: Rust cache
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ". -> target"
           key: cuda
@@ -59,7 +66,7 @@ jobs:
         run: npm run tauri -- build --bundles ${{ matrix.bundles }} --features gpu-shared -- --no-default-features
 
       - name: Upload installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.artifact }}
           if-no-files-found: error

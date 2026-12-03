@@ -2,11 +2,20 @@ name: Release
 
 # Builds signed-free installers for all three platforms on version tags.
 # Windows: NSIS .exe + MSI. macOS: universal .dmg/.app. Linux: .deb/.rpm/.AppImage.
-# CUDA builds for NVIDIA GPUs: a Linux .deb and a Windows NSIS setup, linked
-# against the CUDA build of sherpa-onnx and named with a "-cuda" suffix.
+# CUDA build for NVIDIA GPUs: a Linux .deb linked against the CUDA build of
+# sherpa-onnx and named with a "-cuda" suffix. (No Windows CUDA build while
+# sherpa-onnx publishes no Windows CUDA archive.)
 #
 # Local cross-compilation is not possible (sherpa-onnx builds C++ per
 # platform), so CI is the only place these artifacts are produced.
+#
+# Order: tests and a draft release first, then every build uploads into that
+# draft, and only when all of them succeed is the release published. The
+# in-app updater reads the latest published release, so it never sees one
+# with installers missing.
+#
+# Release notes come from docs/release-notes/<tag>.md (for example
+# docs/release-notes/v0.4.2.md). Without that file, GitHub generates them.
 
 on:
   push:
@@ -15,12 +24,66 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
+  test:
     # A manual run from a branch would publish a release and a tag named after it.
     if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/ci.yml
+
+  setup:
+    if: startsWith(github.ref, 'refs/tags/v')
+    name: draft release
+    # Python 3.11+ (tomllib) for scripts/check-version.py.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      release-id: ${{ steps.draft.outputs.release-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Check the tag matches the app version
+        run: python3 scripts/check-version.py "$GITHUB_REF_NAME"
+
+      - name: Create the draft release
+        id: draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          find_release() {
+            # The list includes drafts, which have no tag lookup yet.
+            gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1
+          }
+          id=$(find_release)
+          if [ -n "$id" ]; then
+            # A re-run: keep the release and its notes, replace the assets.
+            echo "Release for $TAG already exists ($id)"
+          else
+            notes="docs/release-notes/${TAG}.md"
+            args=(--repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "OpenDictate $TAG")
+            if [ -f "$notes" ]; then
+              args+=(--notes-file "$notes")
+            else
+              echo "::notice::No $notes, so the release notes are generated"
+              args+=(--generate-notes)
+            fi
+            gh release create "$TAG" "${args[@]}"
+            id=$(find_release)
+          fi
+          test -n "$id" || { echo "Could not find the release for $TAG" >&2; exit 1; }
+          echo "release-id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: [test, setup]
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -31,10 +94,10 @@ jobs:
             args: ""
           - platform: ubuntu-22.04
             args: ""
-          - platform: windows-latest
-            cuda: true
-            args: "--bundles nsis --features gpu-shared -- --no-default-features"
-            assetNamePattern: "[name]_[version]_[arch]-cuda[setup][ext]"
+          # No Windows CUDA build: sherpa-onnx 2.0.2+ publishes no Windows CUDA
+          # archive. To restore it, add the archive to .github/checksums.txt and
+          # an entry here: windows-latest, cuda: true,
+          # args "--bundles nsis --features gpu-shared -- --no-default-features".
           - platform: ubuntu-22.04
             cuda: true
             args: "--bundles deb --features gpu-shared -- --no-default-features"
@@ -43,30 +106,25 @@ jobs:
     name: build (${{ matrix.platform }}${{ matrix.cuda && ', cuda' || '' }})
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Check the tag matches the app version
-        shell: bash
-        run: |
-          version=$(node -p "require('./package.json').version")
-          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${version}" >&2
-            exit 1
-          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
 
+      # Pinned to a commit of the "stable" branch, so the toolchain is named.
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Rust cache
-        uses: swatinem/rust-cache@v2
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ". -> target"
           # The CUDA build links different native libraries.
@@ -84,8 +142,10 @@ jobs:
           echo "ARCH=x86_64" >> "$GITHUB_ENV"
           # Pre-cache AppRun with world-executable permissions (0755) to prevent
           # AppRun.wrapped permission errors in unprivileged sandboxes (Firejail, etc.)
+          # It goes into every AppImage, so it is checked against .github/checksums.txt.
           mkdir -p "$HOME/.cache/tauri"
-          curl -fL "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64" -o "$HOME/.cache/tauri/AppRun-x86_64"
+          curl -fL --retry 3 "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64" -o "$HOME/.cache/tauri/AppRun-x86_64"
+          bash scripts/verify-sha256.sh "$HOME/.cache/tauri/AppRun-x86_64" AppRun-x86_64
           chmod 755 "$HOME/.cache/tauri/AppRun-x86_64"
 
       - name: Install frontend dependencies
@@ -96,38 +156,32 @@ jobs:
         uses: ./.github/actions/cuda-libs
 
       - name: Build the app
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NO_STRIP: "true"
           APPIMAGE_EXTRACT_AND_RUN: "1"
           ARCH: "x86_64"
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "OpenDictate ${{ github.ref_name }}"
-          releaseBody: |
-            OpenDictate ${{ github.ref_name }} can now install its own updates, and you can choose when the dock is on screen.
-
-            ### Install updates from the app
-            - When a newer version is out, "Update now" (in the pop-up) and "Download and install" (in Settings) fetch the right installer for your computer, install it and restart the app.
-            - It handles the Windows setup, the macOS app, and Linux AppImage, `.deb` and `.rpm` installs. Each download is checked against the SHA-256 checksum GitHub publishes for it before anything is installed.
-            - If your copy can't update itself (for example an MSI install), the button opens the download page as before.
-            - Updates are only downloaded when you click. The app still only checks for a new version when it opens, and you can turn that off.
-            - On Linux `.deb` and `.rpm` installs you will be asked for your password.
-
-            ### Dock visibility
-            - New "Dock visibility" setting: Always (as before), Only while dictating, or Never. It's useful on OLED screens, where a pill that never moves can burn in.
-            - The hotkey, the tray icon and notifications still work when the dock is hidden.
-
-            ### Installers
-            - Windows: `.msi` / `.exe` (NSIS) installers
-            - macOS: universal `.dmg` (Apple Silicon + Intel)
-            - Linux: `.deb`, `.rpm` and `.AppImage`
-            - NVIDIA GPU (CUDA): `_amd64-cuda.deb` for Linux and `_x64-cuda-setup.exe` for Windows. They need the NVIDIA driver, CUDA 12 and cuDNN 9.
-
-            Models download inside the app on first run. Speech recognition always runs on your own machine.
-          releaseDraft: false
-          prerelease: false
+          # Upload into the draft made by the setup job; the publish job
+          # makes it public once every build has succeeded.
+          releaseId: ${{ needs.setup.outputs.release-id }}
           args: ${{ matrix.args }}
           # Empty for the standard builds, which keep Tauri's file names.
           assetNamePattern: ${{ matrix.assetNamePattern }}
+
+  publish:
+    needs: [setup, build]
+    name: publish release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.setup.outputs.release-id }}
+        run: |
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false -F prerelease=false -f make_latest=true \
+            --jq '"Published " + .html_url'

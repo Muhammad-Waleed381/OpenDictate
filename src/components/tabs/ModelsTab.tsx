@@ -2,6 +2,7 @@ import { useStore } from "@/lib/store";
 import { ModelCard } from "@/components/ModelCard";
 import { Badge } from "@/components/ui/badge";
 import { HardDrive, CheckCircle2, Info } from "lucide-react";
+import { activeProviderLabel } from "@/lib/utils";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "0 MB";
@@ -24,6 +25,8 @@ export function ModelsTab() {
 
   const activeModel = catalog.find((m) => m.id === settings?.stt_model);
   const activeGpuMode = settings?.gpu ?? modelsStatus?.gpu_mode ?? "auto";
+  // Prefer what the engine really runs on: "auto" can fall back to the CPU.
+  const provider = activeProviderLabel(modelsStatus);
 
   return (
     <div className="flex flex-col gap-6">
@@ -50,7 +53,7 @@ export function ModelsTab() {
               {installedModels.length} installed ({formatBytes(totalInstalledBytes)})
             </Badge>
             <Badge variant="outline" className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-semibold ">
-              GPU: {activeGpuMode.toUpperCase()}
+              {provider ? `Running on: ${provider}` : `GPU: ${activeGpuMode.toUpperCase()}`}
             </Badge>
           </div>
         </div>

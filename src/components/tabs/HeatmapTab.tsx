@@ -1,11 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useStore } from "@/lib/store";
 import * as api from "@/lib/api";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { calculateAggregateSpeed, DEFAULT_HOTKEY, formatHotkey } from "@/lib/utils";
+import { activityLevel, activityThresholds, calculateAggregateSpeed, DEFAULT_HOTKEY, formatHotkey } from "@/lib/utils";
 
 const CELL_PX = 13;
 const GAP_PX = 3;
@@ -33,13 +33,45 @@ function addDays(d: Date, days: number): Date {
   return c;
 }
 
-function levelFor(words: number): number {
-  if (words <= 0) return 0;
-  if (words <= 2) return 1;
-  if (words <= 5) return 2;
-  if (words <= 10) return 3;
-  return 4;
+/**
+ * Today's local date key, kept current: the tab can stay open across
+ * midnight, so it is re-read when the window regains focus or becomes
+ * visible, and at the next local midnight.
+ */
+function useTodayKey(): string {
+  const [today, setToday] = useState(() => localDayKey(new Date()));
+  useEffect(() => {
+    let timer: number | undefined;
+    const update = () => {
+      setToday(localDayKey(new Date()));
+      window.clearTimeout(timer);
+      const now = new Date();
+      const midnight = addDays(startOfDay(now), 1);
+      // A second past midnight, so the new date is certain to have begun.
+      timer = window.setTimeout(update, midnight.getTime() - now.getTime() + 1000);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") update();
+    };
+    update();
+    window.addEventListener("focus", update);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", update);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
+  return today;
 }
+
+const dayLabel = (date: Date) =>
+  date.toLocaleDateString(undefined, {
+    weekday: "short",
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
 
 const DEFAULT_COLOR = "#562ff7";
 
@@ -102,14 +134,26 @@ export function HeatmapTab() {
     cell: HeatmapCell;
     rect: DOMRect;
   } | null>(null);
+  const todayKey = useTodayKey();
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const colorTimer = useRef<number | null>(null);
 
-  const handleColor = async (hex: string) => {
-    try {
-      await api.setSettings({ heatmap_color: hex });
-      await useStore.getState().refreshAll();
-    } catch (e) {
-      toast.error(`Could not save color: ${String(e)}`);
-    }
+  // Dragging in the colour picker fires on every step: recolour at once and
+  // save only the colour the user settles on.
+  const handleColor = (hex: string) => {
+    if (!useStore.getState().settings) return;
+    useStore.getState().patchSettings({ heatmap_color: hex });
+    if (colorTimer.current) window.clearTimeout(colorTimer.current);
+    colorTimer.current = window.setTimeout(async () => {
+      try {
+        await api.setSettings({ heatmap_color: hex });
+      } catch (e) {
+        toast.error(`Could not save color: ${String(e)}`);
+        const latest = await api.getSettings().catch(() => null);
+        if (latest) useStore.getState().setSettings(latest);
+      }
+    }, 300);
   };
 
   const handleReset = async () => {
@@ -135,7 +179,8 @@ export function HeatmapTab() {
       byDay.set(entry.day, entry.words);
     }
 
-    const today = startOfDay(new Date());
+    const today = startOfDay(new Date(`${todayKey}T00:00:00`));
+    const thresholds = activityThresholds([...byDay.values()]);
     const todayDow = (today.getDay() + 6) % 7; // Monday = 0
     const endMonday = addDays(today, -todayDow);
     const startMonday = addDays(endMonday, -52 * 7);
@@ -162,7 +207,7 @@ export function HeatmapTab() {
         if (date.getTime() > today.getTime()) continue;
         const key = localDayKey(date);
         const words = byDay.get(key) ?? 0;
-        cells.push({ date, key, words, level: levelFor(words), col });
+        cells.push({ date, key, words, level: activityLevel(words, thresholds), col });
       }
     }
 
@@ -185,7 +230,7 @@ export function HeatmapTab() {
     ];
 
     return { cells, monthLabels, weekLabels, legend };
-  }, [stats]);
+  }, [stats, todayKey]);
 
   const totals = stats ?? {
     total_words: 0,
@@ -203,6 +248,25 @@ export function HeatmapTab() {
     : "—";
 
   const statCard = "gap-1 p-4";
+
+  // One tab stop for the whole grid (today by default); arrow keys move by
+  // day (up/down) and by week (left/right), as the grid is laid out.
+  const activeKey = cells.some((c) => c.key === focusKey) ? focusKey : cells[cells.length - 1]?.key;
+  const showCell = (element: HTMLElement, cell: HeatmapCell) =>
+    setHoveredCell({ cell, rect: element.getBoundingClientRect() });
+  const handleGridKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    const index = cells.findIndex((c) => c.key === activeKey);
+    if (index < 0) return;
+    const step: Record<string, number> = {
+      ArrowUp: -1, ArrowDown: 1, ArrowLeft: -7, ArrowRight: 7,
+      Home: -index, End: cells.length - 1 - index,
+    };
+    if (!(event.key in step)) return;
+    event.preventDefault();
+    const next = cells[Math.min(cells.length - 1, Math.max(0, index + step[event.key]))];
+    setFocusKey(next.key);
+    gridRef.current?.querySelector<HTMLElement>(`[data-day="${next.key}"]`)?.focus();
+  };
 
   const cellsByCol: HeatmapCell[][] = useMemo(() => {
     const cols: HeatmapCell[][] = Array.from({ length: 53 }, () => []);
@@ -371,7 +435,13 @@ export function HeatmapTab() {
                   </span>
                 ))}
               </div>
-              <div className="flex gap-[3px]">
+              <div
+                ref={gridRef}
+                role="group"
+                aria-label="Words transcribed per day. Use the arrow keys to move between days."
+                className="flex gap-[3px]"
+                onKeyDown={handleGridKey}
+              >
                 {cellsByCol.map((col, i) => (
                   <div key={i} className="flex flex-col gap-[3px]">
                     {col.map((cell) => {
@@ -379,12 +449,18 @@ export function HeatmapTab() {
                       return (
                         <span
                           key={cell.key}
-                          onMouseEnter={(e) => {
-                            const rect = e.currentTarget.getBoundingClientRect();
-                            setHoveredCell({ cell, rect });
-                          }}
+                          data-day={cell.key}
+                          role="img"
+                          aria-label={`${dayLabel(cell.date)}: ${cell.words.toLocaleString()} ${cell.words === 1 ? "word" : "words"}`}
+                          tabIndex={cell.key === activeKey ? 0 : -1}
+                          onMouseEnter={(e) => showCell(e.currentTarget, cell)}
                           onMouseLeave={() => setHoveredCell(null)}
-                          className="size-[13px] cursor-pointer rounded-[3px] bg-muted transition-transform hover:scale-125"
+                          onFocus={(e) => {
+                            setFocusKey(cell.key);
+                            showCell(e.currentTarget, cell);
+                          }}
+                          onBlur={() => setHoveredCell(null)}
+                          className="size-[13px] cursor-pointer rounded-[3px] bg-muted transition-transform outline-none hover:scale-125 focus-visible:ring-2 focus-visible:ring-ring"
                           style={bg ? { backgroundColor: bg } : undefined}
                         />
                       );
@@ -412,6 +488,7 @@ export function HeatmapTab() {
 
         {hoveredCell && (
           <div
+            aria-hidden
             className="pointer-events-none fixed z-50 -translate-x-1/2 -translate-y-full transform rounded border border-border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground animate-in fade-in-0 zoom-in-95 duration-100"
             style={{
               left: `${hoveredCell.rect.left + hoveredCell.rect.width / 2}px`,
@@ -423,12 +500,7 @@ export function HeatmapTab() {
               {hoveredCell.cell.words === 1 ? "word" : "words"}
             </div>
             <div className="text-[11px] text-muted-foreground">
-              {hoveredCell.cell.date.toLocaleDateString(undefined, {
-                weekday: "short",
-                year: "numeric",
-                month: "short",
-                day: "numeric",
-              })}
+              {dayLabel(hoveredCell.cell.date)}
             </div>
           </div>
         )}

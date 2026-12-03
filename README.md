@@ -36,9 +36,9 @@ Get the installer for your system from the [latest release](https://github.com/M
 | :---: | :---: | :---: |
 | `-setup.exe` (recommended) or `.msi` | Universal `.dmg` | `.AppImage`, `.deb` or `.rpm` |
 | Windows 10 / 11, x64 | Apple Silicon and Intel | x86_64 |
-| **NVIDIA GPU:** `_x64-cuda-setup.exe` | | **NVIDIA GPU:** `_amd64-cuda.deb` |
+| | | **NVIDIA GPU:** `_amd64-cuda.deb` |
 
-The `-cuda` installers run speech models on an NVIDIA GPU. They need the NVIDIA driver, CUDA 12 and cuDNN 9, and fall back to the CPU without them. See [GPU acceleration](#gpu-acceleration).
+The `-cuda` installer runs speech models on an NVIDIA GPU. It needs the NVIDIA driver, CUDA 12 and cuDNN 9, and falls back to the CPU without them. It is published from v0.4.2 onward, for Linux only: there is no Windows CUDA build until sherpa-onnx publishes one again. See [GPU acceleration](#gpu-acceleration).
 
 On first launch a three-step setup picks your microphone, downloads a speech model (about 104 MB for the default) and sets your shortcut.
 
@@ -168,13 +168,13 @@ These download on their own when needed.
 
 ### GPU acceleration
 
-The standard installers run models on the CPU, which is fast enough for the default model on any recent machine. For the larger models, the **CUDA installers** (`_amd64-cuda.deb` for Linux, `_x64-cuda-setup.exe` for Windows) run them on an NVIDIA GPU:
+The standard installers run models on the CPU, which is fast enough for the default model on any recent machine. For the larger models, the **CUDA installer** (`_amd64-cuda.deb`, Linux only for now) runs them on an NVIDIA GPU:
 
 1. Install the NVIDIA driver, the CUDA 12 runtime and cuDNN 9.
-2. Install the `-cuda` package from the [latest release](https://github.com/Muhammad-Waleed381/OpenDictate/releases/latest).
+2. Install the `-cuda` package from the [releases page](https://github.com/Muhammad-Waleed381/OpenDictate/releases). CUDA builds are published from v0.4.2 onward.
 3. Leave **Settings → GPU acceleration** on **Auto**, or pick **CUDA**.
 
-The Models tab shows `GPU: cuda` while a model runs on the GPU. If the GPU can't be used, the app falls back to the CPU. Details are in [docs/GPU.md](docs/GPU.md).
+The Models tab shows `Running on: CUDA` while a model runs on the GPU. If the GPU can't be used, the app falls back to the CPU. Details are in [docs/GPU.md](docs/GPU.md).
 
 ---
 

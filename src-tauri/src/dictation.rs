@@ -154,6 +154,11 @@ pub fn start(app: &AppHandle, state: &AppState, test: bool) -> Result<(), String
     if state.sessions.is_finalizing() {
         return Err("Still transcribing the last recording. Try again in a moment.".to_string());
     }
+    // The app exits right after an update installs; a recording started now
+    // would be cut off.
+    if crate::update::is_applying() {
+        return Err(crate::update::APPLYING_MESSAGE.to_string());
+    }
     let model_id = selected_model_id(state);
     if !test && !models::is_model_installed(&model_id) {
         return Err(format!(
@@ -177,6 +182,10 @@ pub fn start(app: &AppHandle, state: &AppState, test: bool) -> Result<(), String
     ) {
         *state.recording_token.lock().map_err(|e| e.to_string())? = None;
         state.set_test_mode(false);
+        // The new token cancelled the timer that would have taken down an
+        // "inserted" or "error" dock state; without this the dock stays on
+        // screen in "Only while dictating" mode.
+        restore_dock(app, state);
         return Err(error);
     }
     state.user_dictation_active.store(true, Ordering::SeqCst);
@@ -203,6 +212,7 @@ pub fn start(app: &AppHandle, state: &AppState, test: bool) -> Result<(), String
         if !state.handsfree_active.load(Ordering::SeqCst) {
             let _ = state.recorder.cancel();
         }
+        restore_dock(app, state);
         return Err(error);
     }
     dock::set_state(app, "listening", None);
@@ -242,18 +252,34 @@ pub fn start(app: &AppHandle, state: &AppState, test: bool) -> Result<(), String
     Ok(())
 }
 
+/// Stops the recording and transcribes it on the calling thread.
 pub fn stop(app: &AppHandle, state: &AppState) -> Result<TranscriptResult, String> {
     stop_session(app, state, None)
 }
 
-struct FinalizingGuard<'a> {
-    state: &'a AppState,
-    token: WorkToken,
+/// The capture half of a stop: ends the recording under the transition lock
+/// and returns at once. The session stays "finalizing" until the returned
+/// value is finished or dropped, so a start in between is refused with
+/// "Still transcribing" instead of queueing behind the decode.
+pub fn begin_stop(app: &AppHandle, state: &AppState) -> Result<PendingStop, String> {
+    begin_stop_session(app, state, None)
 }
 
-impl Drop for FinalizingGuard<'_> {
+/// A stopped recording that has not been transcribed yet.
+pub struct PendingStop {
+    sessions: Arc<crate::session::SessionControl>,
+    token: WorkToken,
+    test: bool,
+    was_streaming: bool,
+    pipe: Option<StreamingPipe>,
+    queue: Option<mpsc::SyncSender<QueuedAudio>>,
+    audio: Option<Result<Vec<f32>, String>>,
+}
+
+impl Drop for PendingStop {
     fn drop(&mut self) {
-        self.state.sessions.end_finalizing(self.token);
+        // Ends the finalizing state on every path, including an early error.
+        self.sessions.end_finalizing(self.token);
     }
 }
 
@@ -262,6 +288,14 @@ fn stop_session(
     state: &AppState,
     expected: Option<WorkToken>,
 ) -> Result<TranscriptResult, String> {
+    begin_stop_session(app, state, expected)?.finish(app, state)
+}
+
+fn begin_stop_session(
+    app: &AppHandle,
+    state: &AppState,
+    expected: Option<WorkToken>,
+) -> Result<PendingStop, String> {
     let transition = state
         .sessions
         .transition
@@ -279,21 +313,28 @@ fn stop_session(
         return Err("no recording in progress".into());
     }
     state.sessions.begin_finalizing(token);
-    let _finalizing = FinalizingGuard { state, token };
-    let test = state.is_test_mode();
-    let was_streaming = state.is_streaming_active();
+    let mut pending = PendingStop {
+        sessions: Arc::clone(&state.sessions),
+        token,
+        test: state.is_test_mode(),
+        was_streaming: state.is_streaming_active(),
+        pipe: None,
+        queue: None,
+        audio: None,
+    };
+    let test = pending.test;
     state.set_continuous(false);
     state.set_streaming(false);
     state.caption_active.store(false, Ordering::SeqCst);
     *state.caption_stream.lock().map_err(|e| e.to_string())? = None;
-    let mut pipe = state.stream.lock().map_err(|e| e.to_string())?.take();
-    let queue = state
+    pending.pipe = state.stream.lock().map_err(|e| e.to_string())?.take();
+    pending.queue = state
         .continuous_queue
         .lock()
         .map_err(|e| e.to_string())?
         .take();
     let handsfree = state.handsfree_active.load(Ordering::SeqCst);
-    let audio = if let Some(pipe) = pipe.as_mut() {
+    pending.audio = Some(if let Some(pipe) = pending.pipe.as_mut() {
         // Join the capture producer before its final unread tail. Handsfree
         // resumes capture after this explicit boundary if it is still enabled.
         state
@@ -304,7 +345,7 @@ fn stop_session(
         Ok(state.recorder.drain_buffer())
     } else {
         state.recorder.stop().map_err(|e| e.to_string())
-    };
+    });
     state.user_dictation_active.store(false, Ordering::SeqCst);
     *state.recording_token.lock().map_err(|e| e.to_string())? = None;
     state.set_test_mode(false);
@@ -317,56 +358,72 @@ fn stop_session(
         serde_json::json!({ "recording": false }),
     );
     drop(transition);
-    let audio = match audio {
-        Ok(audio) => audio,
-        Err(error) => {
-            report_error(app, state, token, &error);
-            return Err(error);
-        }
-    };
+    Ok(pending)
+}
 
-    // The continuous worker has already reported its own failures.
-    let reported_by_worker = queue.is_some() && !test && !was_streaming;
-    let result = if test {
-        Ok(microphone_test_result(&audio))
-    } else if was_streaming {
-        let pipe = pipe
-            .take()
-            .ok_or_else(|| "streaming session is missing".to_string())?;
-        pipe.recognizer.accept(&pipe.session, &audio);
-        pipe.recognizer.finish(&pipe.session);
-        let raw = pipe.recognizer.result(&pipe.session);
-        let duration_ms = pipe.session.started_at.elapsed().as_millis() as u64;
-        let _inference = state.sessions.inference.lock().map_err(|e| e.to_string())?;
-        finalize_transcript(app, state, &raw, duration_ms, token, true, true)
-    } else if let Some(queue) = queue {
-        let (sender, receiver) = mpsc::sync_channel(1);
-        queue
-            .send(QueuedAudio {
-                audio,
-                finish: true,
-                response: Some(sender),
-            })
-            .map_err(|_| "continuous inference worker exited".to_string())?;
-        drop(queue);
-        receiver
-            .recv()
-            .map_err(|_| "continuous inference worker exited".to_string())?
-    } else {
-        process_utterance(app, state, &audio, token, false, true)
-    };
-    if test && state.sessions.current(token) {
-        restore_dock(app, state);
-    }
-    if let Err(error) = &result {
-        if !reported_by_worker {
-            report_error(app, state, token, error);
+impl PendingStop {
+    /// The transcription half of a stop. Runs outside every session lock; a
+    /// cancel or a newer session invalidates its token, and the commit guard
+    /// then discards the result exactly as before the split.
+    pub fn finish(mut self, app: &AppHandle, state: &AppState) -> Result<TranscriptResult, String> {
+        let token = self.token;
+        let test = self.test;
+        let was_streaming = self.was_streaming;
+        let audio = match self.audio.take() {
+            Some(Ok(audio)) => audio,
+            Some(Err(error)) => {
+                report_error(app, state, token, &error);
+                return Err(error);
+            }
+            None => return Err("no recording in progress".into()),
+        };
+        let queue = self.queue.take();
+
+        // The continuous worker has already reported its own failures.
+        let reported_by_worker = queue.is_some() && !test && !was_streaming;
+        let result = if test {
+            Ok(microphone_test_result(&audio))
+        } else if was_streaming {
+            let pipe = self
+                .pipe
+                .take()
+                .ok_or_else(|| "streaming session is missing".to_string())?;
+            pipe.recognizer.accept(&pipe.session, &audio);
+            pipe.recognizer.finish(&pipe.session);
+            let raw = pipe.recognizer.result(&pipe.session);
+            let duration_ms = pipe.session.started_at.elapsed().as_millis() as u64;
+            let _inference = state.sessions.inference.lock().map_err(|e| e.to_string())?;
+            finalize_transcript(app, state, &raw, duration_ms, token, true, true)
+        } else if let Some(queue) = queue {
+            let (sender, receiver) = mpsc::sync_channel(1);
+            queue
+                .send(QueuedAudio {
+                    audio,
+                    finish: true,
+                    response: Some(sender),
+                })
+                .map_err(|_| "continuous inference worker exited".to_string())?;
+            drop(queue);
+            receiver
+                .recv()
+                .map_err(|_| "continuous inference worker exited".to_string())?
+        } else {
+            process_utterance(app, state, &audio, token, false, true)
+        };
+        if test && state.sessions.current(token) {
+            restore_dock(app, state);
         }
+        if let Err(error) = &result {
+            if !reported_by_worker {
+                report_error(app, state, token, error);
+            }
+        }
+        // The session is over: hand the activation back to the application
+        // the user is working in, in case the dock took it when the session
+        // started.
+        crate::focus::ensure_external_focus(app);
+        result
     }
-    // The session is over: hand the activation back to the application the
-    // user is working in, in case the dock took it when the session started.
-    crate::focus::ensure_external_focus(app);
-    result
 }
 
 pub fn cancel(app: &AppHandle, state: &AppState) -> Result<(), String> {
@@ -613,13 +670,24 @@ pub fn warmup_streaming(state: &AppState) -> Result<Arc<StreamingRecognizer>, St
         model_id,
         recognizer: Arc::clone(&recognizer),
     });
+    drop(cache);
+    emit_models_status_changed();
     Ok(recognizer)
+}
+
+/// The Language setting as a multilingual streaming model's session tag
+/// (Nemotron 3.5); `None` lets the model detect it.
+fn streaming_language(state: &AppState) -> Option<String> {
+    let language = state.settings.lock().ok()?.language.clone();
+    models::streaming_language(&selected_model_id(state), &language)
 }
 
 fn spawn_streaming(app: &AppHandle, state: &AppState, token: WorkToken) -> Result<(), String> {
     let recognizer = warmup_streaming(state)?;
-    let session =
-        recognizer.create_session(dictionary_hotwords(&dictionary_terms(state)).as_deref());
+    let session = recognizer.create_session_with_language(
+        dictionary_hotwords(&dictionary_terms(state)).as_deref(),
+        streaming_language(state).as_deref(),
+    );
     *state.stream.lock().map_err(|e| e.to_string())? = Some(StreamingPipe {
         token,
         recognizer,
@@ -853,7 +921,10 @@ fn transcribe_utterance(state: &AppState, audio: &[f32]) -> Result<String, Strin
     let hotwords = dictionary_hotwords(&dictionary_terms(state));
     if models::is_streaming_model(&selected_model_id(state)) {
         let recognizer = warmup_streaming(state)?;
-        let session = recognizer.create_session(hotwords.as_deref());
+        let session = recognizer.create_session_with_language(
+            hotwords.as_deref(),
+            streaming_language(state).as_deref(),
+        );
         recognizer.accept(&session, audio);
         recognizer.finish(&session);
         return Ok(recognizer.result(&session));
@@ -1161,17 +1232,7 @@ pub fn load_engine(state: &AppState) -> Result<Arc<SttEngine>, String> {
         ));
     }
     let dir = models::model_dir_for(&model_id);
-    let kind = if models::is_whisper_model(&model_id) {
-        ModelKind::Whisper
-    } else if models::is_transducer_model(&model_id) {
-        ModelKind::NemoTransducer
-    } else if models::is_omnilingual_model(&model_id) {
-        ModelKind::OmnilingualCtc
-    } else if models::is_cohere_model(&model_id) {
-        ModelKind::CohereTranscribe
-    } else {
-        ModelKind::NemoCtc
-    };
+    let kind: ModelKind = models::engine_kind(&model_id);
     // A stop during warmup waits for that load instead of building a second copy
     // of the model at the same time, which would slow both.
     let _loading = state.stt_engine_load.lock().map_err(|e| e.to_string())?;
@@ -1186,6 +1247,7 @@ pub fn load_engine(state: &AppState) -> Result<Arc<SttEngine>, String> {
     let load_started = Instant::now();
     let provider = desired_provider(state);
     let engine = Arc::new({
+        let language = models::effective_language(&model_id, &language);
         let eng = SttEngine::new_with_provider(&dir, kind, Some(language), provider)
             .map_err(|e| e.to_string())?;
         if eng.provider != "cpu" {
@@ -1203,7 +1265,44 @@ pub fn load_engine(state: &AppState) -> Result<Arc<SttEngine>, String> {
         "offline engine ready in {} ms",
         load_started.elapsed().as_millis()
     );
+    drop(cache);
+    emit_models_status_changed();
     Ok(engine)
+}
+
+static STATUS_APP: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+/// Lets engine loads, which only see the state, notify the UI.
+pub fn init_status_events(app: &AppHandle) {
+    let _ = STATUS_APP.set(app.clone());
+}
+
+/// Tells the UI to fetch `models_status` again: an engine was loaded or
+/// dropped, so `active_provider` / `gpu_active` changed.
+pub fn emit_models_status_changed() {
+    if let Some(app) = STATUS_APP.get() {
+        let _ = app.emit("models-status-changed", serde_json::json!({}));
+    }
+}
+
+/// The execution provider the selected model's loaded engine really runs on
+/// ("cpu", "cuda" or "coreml"; GPU requests that fell back report "cpu"), or
+/// `None` while that model is not loaded.
+pub fn active_provider(state: &AppState) -> Option<String> {
+    let model_id = selected_model_id(state);
+    if models::is_streaming_model(&model_id) {
+        let cache = state.streaming_engine.lock().ok()?;
+        cache
+            .as_ref()
+            .filter(|cached| cached.model_id == model_id)
+            .map(|cached| cached.recognizer.provider.to_string())
+    } else {
+        let cache = state.stt_engine.lock().ok()?;
+        cache
+            .as_ref()
+            .filter(|cached| cached.model_id == model_id)
+            .map(|cached| cached.engine.provider.to_string())
+    }
 }
 
 /// Whether a spoken terminal command also presses Enter. Only read-only commands
@@ -1245,6 +1344,12 @@ fn handle_voice_action_or_snippet(
     use opendictate_core::text::VoiceAction;
     let _commit = state.sessions.commit_guard(token)?;
     ensure_current(state, token)?;
+    if prepared.snippet.is_some() || prepared.action.is_some() {
+        // A command moves the cursor or the focus (Enter, Tab, another app),
+        // so the next dictated segment must not be joined to the previous
+        // one with a space. Commands that type text record their own end.
+        *state.continuous_tail.lock().map_err(|e| e.to_string())? = None;
+    }
     if let Some(snippet) = prepared.snippet.as_ref() {
         let result = handle_snippet_command_locked(app, state, snippet, token)?;
         if result.is_none() {
@@ -1321,6 +1426,8 @@ fn handle_voice_action_or_snippet(
                     inject::press_enter()
                 },
             )?;
+            // Enter started a new line or sent the prompt.
+            *state.continuous_tail.lock().map_err(|e| e.to_string())? = None;
             if inserted {
                 show_completed(app, state, token, "✓ Sent");
             }
@@ -1445,6 +1552,8 @@ fn handle_snippet_command_locked(
     if inserted {
         *state.last_inserted.lock().map_err(|e| e.to_string())? = Some(text.clone());
     }
+    *state.continuous_tail.lock().map_err(|e| e.to_string())? =
+        (inserted && needs_separator_after(&text)).then_some(token);
     let _ = app.emit(
         "transcript",
         serde_json::json!({
@@ -1465,6 +1574,25 @@ fn handle_snippet_command_locked(
         },
     );
     Ok(Some(text))
+}
+
+/// What to type for one continuous segment: a separating space first when the
+/// previous segment of the same session ended without whitespace, unless this
+/// one starts with whitespace or closing punctuation of its own.
+fn segment_text(text: &str, pending_space: bool) -> std::borrow::Cow<'_, str> {
+    let attached = text.starts_with(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '}')
+    });
+    if pending_space && !attached && !text.is_empty() {
+        std::borrow::Cow::Owned(format!(" {text}"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+/// Whether the next segment typed after `text` needs a separating space.
+fn needs_separator_after(text: &str) -> bool {
+    !text.is_empty() && !text.ends_with(char::is_whitespace)
 }
 
 fn pill_text(text: &str) -> String {
@@ -1549,7 +1677,19 @@ fn commit_text_locked(
     }
     let _ = app.emit("history-updated", serde_json::json!({}));
     let mode = insert_mode(state);
-    if let Err(error) = inject::inject_text(app, text, &mode) {
+    // Each segment is trimmed, so consecutive segments of one continuous
+    // session need a space between them ("Hello there. How are you?"). It
+    // goes before the next segment rather than after this one, so nothing is
+    // left dangling before a spoken "send" presses Enter. History keeps the
+    // segment as recognized.
+    let pending_space = *state.continuous_tail.lock().map_err(|e| e.to_string())? == Some(token);
+    let to_insert = if continuous && mode != "clipboard" {
+        segment_text(text, pending_space)
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
+    if let Err(error) = inject::inject_text(app, &to_insert, &mode) {
+        *state.continuous_tail.lock().map_err(|e| e.to_string())? = None;
         let _ = app.emit(
             "transcript",
             serde_json::json!({
@@ -1565,6 +1705,8 @@ fn commit_text_locked(
     if inserted {
         *state.last_inserted.lock().map_err(|e| e.to_string())? = Some(text.to_string());
     }
+    *state.continuous_tail.lock().map_err(|e| e.to_string())? =
+        (inserted && needs_separator_after(text)).then_some(token);
     let _ = app.emit(
         "transcript",
         serde_json::json!({
@@ -2005,6 +2147,23 @@ mod session_regressions {
     }
 
     #[test]
+    fn consecutive_segments_are_separated_without_a_trailing_space() {
+        // "Hello there." then "How are you?" in one continuous session.
+        let first = segment_text("Hello there.", false);
+        assert_eq!(first, "Hello there.");
+        assert!(needs_separator_after(&first));
+        let second = segment_text("How are you?", needs_separator_after("Hello there."));
+        assert_eq!(format!("{first}{second}"), "Hello there. How are you?");
+        // Nothing is left after the last segment, so a following "send"
+        // submits no stray space.
+        assert!(!second.ends_with(' '));
+        // No double spaces, and punctuation stays attached.
+        assert_eq!(segment_text("Hi", needs_separator_after("Bullet: ")), "Hi");
+        assert_eq!(segment_text(", and more", true), ", and more");
+        assert_eq!(segment_text("", true), "");
+    }
+
+    #[test]
     fn sleep_is_a_command_only_for_the_handsfree_listener() {
         use opendictate_core::text::VoiceAction;
         assert!(action_applies(&VoiceAction::Sleep, true));
@@ -2105,6 +2264,7 @@ mod session_regressions {
             gpu_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             vad: Arc::new(std::sync::Mutex::new(None)),
             active_downloads: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            continuous_tail: Arc::new(std::sync::Mutex::new(None)),
         };
         warmup_current_model(&state);
         assert!(state.stt_engine.lock().unwrap().is_none());

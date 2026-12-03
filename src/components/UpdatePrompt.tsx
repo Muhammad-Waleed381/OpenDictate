@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { create } from "zustand";
 import * as api from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { Button } from "@/components/ui/button";
@@ -19,31 +20,57 @@ type InstallState =
   | { kind: "working"; stage: api.UpdateProgress["stage"]; downloaded: number; total: number }
   | { kind: "failed"; message: string };
 
-/** Runs the in-app install and follows its progress. */
-function useInstall() {
-  const [state, setState] = useState<InstallState>({ kind: "idle" });
+interface UpdateInstallStore {
+  state: InstallState;
+  start: () => void;
+}
 
-  useEffect(() => {
-    let active = true;
-    let unlisten: (() => void) | undefined;
-    api
-      .onUpdateProgress((p) => {
-        if (active) setState({ kind: "working", ...p });
-      })
-      .then((off) => (active ? (unlisten = off) : off()))
-      .catch(() => {});
-    return () => {
-      active = false;
-      unlisten?.();
-    };
-  }, []);
-
-  const start = () => {
-    setState({ kind: "working", stage: "downloading", downloaded: 0, total: 0 });
+/**
+ * One install for the whole window. The popup and Settings both show it, so
+ * an install started (or failed) in one is reflected in the other instead of
+ * leaving it stuck on "Installing" with no buttons.
+ */
+export const useUpdateInstall = create<UpdateInstallStore>()((set, get) => ({
+  state: { kind: "idle" },
+  start: () => {
+    if (get().state.kind === "working") return;
+    set({ state: { kind: "working", stage: "downloading", downloaded: 0, total: 0 } });
     // On success the app restarts, so there is nothing to do afterwards.
-    api.installUpdate().catch((e) => setState({ kind: "failed", message: String(e) }));
-  };
+    api.installUpdate().catch((e) => set({ state: { kind: "failed", message: String(e) } }));
+  },
+}));
 
+// A single `update-progress` listener, held while any update UI is mounted.
+let progressUsers = 0;
+let progressUnlisten: Promise<(() => void) | null> | null = null;
+
+function retainProgressListener() {
+  progressUsers += 1;
+  if (progressUsers === 1) {
+    progressUnlisten = api
+      .onUpdateProgress((p) => {
+        // A late event must not hide the error of an install that has failed.
+        if (useUpdateInstall.getState().state.kind === "working") {
+          useUpdateInstall.setState({ state: { kind: "working", ...p } });
+        }
+      })
+      .catch(() => null);
+  }
+  return () => {
+    progressUsers -= 1;
+    if (progressUsers === 0 && progressUnlisten) {
+      const pending = progressUnlisten;
+      progressUnlisten = null;
+      pending.then((off) => off?.()).catch(() => {});
+    }
+  };
+}
+
+/** Follows the shared in-app install. */
+function useInstall() {
+  const state = useUpdateInstall((s) => s.state);
+  const start = useUpdateInstall((s) => s.start);
+  useEffect(() => retainProgressListener(), []);
   return { state, start };
 }
 

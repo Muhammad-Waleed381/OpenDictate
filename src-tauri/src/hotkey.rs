@@ -9,6 +9,16 @@ use crate::state::AppState;
 
 pub fn register(app: &AppHandle, state: &AppState, key: &str) -> Result<(), String> {
     let current = state.hotkey.lock().map(|h| h.clone()).unwrap_or(None);
+    // A double-tap gesture is not an OS shortcut: asking the shortcut API
+    // about "double:fn" (a rollback to the same gesture, say) only produces a
+    // parse error. Re-arming it is all that is needed.
+    #[cfg(target_os = "macos")]
+    if current.as_deref() == Some(key) {
+        if let Some(modifier) = crate::doubletap::parse(key) {
+            crate::doubletap::arm(app, modifier);
+            return Ok(());
+        }
+    }
     if current.as_deref() == Some(key) {
         // The key is already bound. On GNOME that binding is the
         // settings-daemon keybinding, so re-syncing it is all that is needed.
@@ -86,18 +96,22 @@ pub fn register(app: &AppHandle, state: &AppState, key: &str) -> Result<(), Stri
         // Keep the old gesture armed until the new registration succeeds.
         #[cfg(target_os = "macos")]
         crate::doubletap::disarm();
+    }
 
-        if let Some(old) = current {
-            #[cfg(target_os = "macos")]
-            let stale_chord = crate::doubletap::parse(&old).is_none();
-            #[cfg(not(target_os = "macos"))]
-            let stale_chord = true;
-            if stale_chord {
-                // A failed unregister leaves both chords live: one press would
-                // fire two actions.
-                if let Err(e) = app.global_shortcut().unregister(old.as_str()) {
-                    log::warn!("could not unregister previous hotkey '{old}': {e}");
-                }
+    // The new binding is live, on every path above. Release the old OS
+    // chord: left registered, one press of it would still toggle dictation
+    // (on GNOME alongside the settings-daemon binding, which replaced its
+    // own slot already).
+    if let Some(old) = current.filter(|old| old != key) {
+        #[cfg(target_os = "macos")]
+        let stale_chord = crate::doubletap::parse(&old).is_none();
+        #[cfg(not(target_os = "macos"))]
+        let stale_chord = true;
+        if stale_chord && app.global_shortcut().is_registered(old.as_str()) {
+            // A failed unregister leaves both chords live: one press would
+            // fire two actions.
+            if let Err(e) = app.global_shortcut().unregister(old.as_str()) {
+                log::warn!("could not unregister previous hotkey '{old}': {e}");
             }
         }
     }
@@ -238,10 +252,32 @@ fn handle_request(app: &AppHandle, request: DictationRequest) {
         DictationRequest::Start if !active => dictation::start(app, &state, false),
         DictationRequest::Toggle if !active => dictation::start(app, &state, false),
         DictationRequest::Stop | DictationRequest::Toggle if active => {
-            if let Err(error) = dictation::stop(app, &state) {
-                log::warn!("hotkey stop failed: {error}");
+            // Only the capture stop runs on this ordered queue. Decoding can
+            // take seconds; on the queue it would hold back the presses made
+            // meanwhile and replay them afterwards (a phantom recording, or a
+            // hold-to-talk press whose speech was never captured). Off the
+            // queue, such a press reaches `start` while the decode runs and
+            // is refused at once with "Still transcribing".
+            match dictation::begin_stop(app, &state) {
+                Ok(pending) => {
+                    let worker_app = app.clone();
+                    let spawned = std::thread::Builder::new()
+                        .name("opendictate-finalize".into())
+                        .spawn(move || {
+                            let state = dictation::state_from_app(&worker_app);
+                            if let Err(error) = pending.finish(&worker_app, &state) {
+                                log::warn!("hotkey stop failed: {error}");
+                            }
+                        });
+                    spawned
+                        .map(|_| ())
+                        .map_err(|e| format!("could not start transcription: {e}"))
+                }
+                Err(error) => {
+                    log::warn!("hotkey stop failed: {error}");
+                    Ok(())
+                }
             }
-            Ok(())
         }
         _ => Ok(()),
     };
@@ -250,9 +286,14 @@ fn handle_request(app: &AppHandle, request: DictationRequest) {
     }
 }
 
-/// GNOME's keybinding only delivers a toggle, with no key release event.
-pub fn hold_to_talk_supported() -> bool {
-    !(is_gnome_session() && gnome_schema_available())
+/// Hold-to-talk needs press and release events. GNOME's keybinding only
+/// delivers a toggle, and a double-tap gesture is a toggle by nature.
+pub fn hold_to_talk_supported(hotkey: &str) -> bool {
+    !is_double_tap(hotkey) && !(is_gnome_session() && gnome_schema_available())
+}
+
+fn is_double_tap(hotkey: &str) -> bool {
+    hotkey.trim().starts_with("double:")
 }
 
 fn report_error(app: &AppHandle, error: &str) {

@@ -9,6 +9,8 @@ mod doubletap;
 mod focus;
 mod hotkey;
 mod inject;
+#[cfg(target_os = "linux")]
+mod keymap;
 mod notify;
 mod session;
 mod state;
@@ -20,6 +22,40 @@ use std::sync::{Arc, Mutex};
 
 use state::AppState;
 use tauri::{Manager, WindowEvent};
+
+/// `GDK_BACKEND` as this process received it, recorded before
+/// [`force_gdk_x11_backend`] replaced it. `None` until that runs.
+#[cfg(target_os = "linux")]
+static ORIGINAL_GDK_BACKEND: std::sync::OnceLock<Option<std::ffi::OsString>> =
+    std::sync::OnceLock::new();
+
+/// Runs OpenDictate's own windows through X11 (the dock needs absolute
+/// positioning), remembering the user's value for the programs it starts.
+/// Call before any thread is spawned.
+#[cfg(target_os = "linux")]
+pub fn force_gdk_x11_backend() {
+    let _ = ORIGINAL_GDK_BACKEND.set(std::env::var_os("GDK_BACKEND"));
+    std::env::set_var("GDK_BACKEND", "x11");
+}
+
+/// Gives a child process the `GDK_BACKEND` the user had, instead of the X11
+/// backend this app forced on itself: an application or browser launched by a
+/// voice command would otherwise run under Xwayland.
+pub(crate) fn child_env(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(target_os = "linux")]
+    if let Some(original) = ORIGINAL_GDK_BACKEND.get() {
+        child_gdk_backend(command, original.as_deref());
+    }
+    command
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn child_gdk_backend(command: &mut std::process::Command, original: Option<&std::ffi::OsStr>) {
+    match original {
+        Some(value) => command.env("GDK_BACKEND", value),
+        None => command.env_remove("GDK_BACKEND"),
+    };
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -78,6 +114,7 @@ pub fn run() {
             commands::reset_word_stats,
             commands::export_history,
             commands::toggle_handsfree,
+            commands::handsfree_running,
             commands::test_groq_api_key,
         ])
         // Must be the first plugin: it claims the instance lock before
@@ -135,10 +172,16 @@ pub fn run() {
                 gpu_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 vad: Arc::new(Mutex::new(None)),
                 active_downloads: Arc::new(Mutex::new(std::collections::HashMap::new())),
+                continuous_tail: Arc::new(Mutex::new(None)),
             };
             app.manage(state);
 
             let handle = app.handle();
+            dictation::init_status_events(handle);
+            // Setup runs on the main thread, where the macOS keyboard-layout
+            // API must be called.
+            #[cfg(target_os = "macos")]
+            inject::init_key_layout(handle);
             tray::build(handle)?;
             if let Ok(icon) =
                 tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png"))
@@ -173,11 +216,11 @@ pub fn run() {
                 if let Err(error) = dictation::start_handsfree(handle, &state) {
                     log::error!("handsfree startup failed: {error}");
                     notify::notify("Handsfree could not start", &error);
-                    // Off for this run only. A microphone missing at login must
-                    // not turn the user's preference off for good.
-                    if let Ok(mut settings) = state.settings.lock() {
-                        settings.handsfree_mode = false;
-                    }
+                    // The preference stays on: a microphone missing at login
+                    // must not turn it off for good, and the next settings
+                    // save would persist that. `handsfree_active` (exposed
+                    // as `handsfree_running`) says it is not running, and
+                    // later settings changes retry the start.
                 }
             }
 
@@ -269,4 +312,24 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn launched_programs_get_the_users_gdk_backend_back() {
+        let env_of = |original: Option<&str>| {
+            let mut command = std::process::Command::new("true");
+            super::child_gdk_backend(&mut command, original.map(std::ffi::OsStr::new));
+            command
+                .get_envs()
+                .find(|(key, _)| *key == "GDK_BACKEND")
+                .map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
+        };
+        // Unset before the app forced X11: removed for the child.
+        assert_eq!(env_of(None), Some(None));
+        // The user's own value is restored, whatever it was.
+        assert_eq!(env_of(Some("wayland")), Some(Some("wayland".into())));
+        assert_eq!(env_of(Some("x11")), Some(Some("x11".into())));
+    }
 }

@@ -10,6 +10,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "@/components/ui/toast";
+import { meterValue } from "@/lib/utils";
+
+// On the meter's scale (see `meterValue`), the same one Home shows. 0.2 is
+// about -38 dBFS raw RMS: quieter than that is too quiet for dictation.
+const QUIET_PEAK = 0.2;
 
 const micLabel = (mic: string | null, mics: api.MicDevice[]): string => {
   if (mic === null) return "System default";
@@ -73,7 +78,7 @@ export function MicTest() {
       // arrived; the meter's peak only says how loud it was.
       const noAudio = !result.text;
       setTesting(false);
-      setVerdict(noAudio || peakRef.current <= 0.05 ? "quiet" : "working");
+      setVerdict(noAudio || peakRef.current <= QUIET_PEAK ? "quiet" : "working");
       setPeak(peakRef.current);
       // No audio at all: surface the platform-specific hint (macOS mic
       // permission is the most common cause and was previously unreachable).
@@ -87,7 +92,7 @@ export function MicTest() {
   useEffect(() => {
     if (!testing) return;
     const id = setInterval(() => {
-      const level = useStore.getState().level;
+      const level = meterValue(useStore.getState().level);
       if (level > peakRef.current) {
         peakRef.current = level;
         setPeak(level);
@@ -107,7 +112,8 @@ export function MicTest() {
     };
   }, []);
 
-  const level = useStore((s) => s.level);
+  // The backend sends raw RMS; speech sits far below 1 on that scale.
+  const level = useStore((s) => meterValue(s.level));
 
   return (
     <div className="flex flex-col gap-3">

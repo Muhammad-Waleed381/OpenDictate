@@ -32,6 +32,8 @@ pub struct StreamingSession {
     stream: OnlineStream,
     finished: std::sync::atomic::AtomicBool,
     hotwords: Option<String>,
+    /// Language forced on a multilingual model (Nemotron 3.5); `None` detects.
+    language: Option<String>,
     /// When the current utterance started (for duration reporting).
     pub started_at: std::time::Instant,
 }
@@ -241,6 +243,21 @@ impl StreamingRecognizer {
     }
 
     pub fn create_session(&self, hotwords: Option<&str>) -> StreamingSession {
+        self.create_session_with_language(hotwords, None)
+    }
+
+    /// [`create_session`] that also forces the language of a multilingual
+    /// streaming model (Nemotron 3.5 ASR reads it as the per-stream option
+    /// `language`). Monolingual models ignore the option; an unknown tag
+    /// falls back to detection inside sherpa with a log line.
+    pub fn create_session_with_language(
+        &self,
+        hotwords: Option<&str>,
+        language: Option<&str>,
+    ) -> StreamingSession {
+        let language = language
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && *l != "auto" && !l.contains('\0'));
         let native_hotwords = self
             .hotword_tokenizer
             .as_ref()
@@ -249,10 +266,15 @@ impl StreamingRecognizer {
             Some(words) => self.recognizer.create_stream_with_hotwords(words),
             None => self.recognizer.create_stream(),
         };
+        if let Some(language) = language {
+            // Kept across `Reset`: sherpa stores options on the stream.
+            stream.set_option("language", language);
+        }
         StreamingSession {
             stream,
             finished: std::sync::atomic::AtomicBool::new(false),
             hotwords: hotwords.map(str::to_string),
+            language: language.map(str::to_string),
             started_at: std::time::Instant::now(),
         }
     }
@@ -358,7 +380,10 @@ impl StreamingRecognizer {
     /// NOT reset here.
     pub fn reset(&self, session: &mut StreamingSession) {
         if session.finished.load(std::sync::atomic::Ordering::SeqCst) {
-            *session = self.create_session(session.hotwords.as_deref());
+            *session = self.create_session_with_language(
+                session.hotwords.as_deref(),
+                session.language.as_deref(),
+            );
         } else {
             self.recognizer.reset(&session.stream);
             session.started_at = std::time::Instant::now();

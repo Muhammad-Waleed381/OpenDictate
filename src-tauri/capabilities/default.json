@@ -5,6 +5,14 @@
   "windows": ["main", "dock"],
   "permissions": [
     "core:default",
-    "opener:allow-reveal-item-in-dir"
+    "opener:allow-reveal-item-in-dir",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://console.groq.com/*" },
+        { "url": "https://github.com/Muhammad-Waleed381/OpenDictate/releases" },
+        { "url": "https://github.com/Muhammad-Waleed381/OpenDictate/releases/*" }
+      ]
+    }
   ]
 }

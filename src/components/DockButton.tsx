@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Mic, X } from "lucide-react";
 import { useStore } from "@/lib/store";
-import { tailForDisplay } from "@/lib/utils";
+import { DEFAULT_HOTKEY, formatHotkey, tailForDisplay } from "@/lib/utils";
 
 export function DockButton() {
   const overlayState = useStore((s) => s.overlayState);
@@ -122,6 +122,7 @@ export function DockButton() {
   const pillLabel = tailForDisplay(rawLabel, 46);
 
   const settings = useStore((s) => s.settings);
+  const hotkey = formatHotkey(settings?.hotkey ?? DEFAULT_HOTKEY);
   const dockPosition = settings?.dock_position ?? "bottom_right";
   const isRightAligned = dockPosition === "bottom_right" || dockPosition === "top_right";
   const isLeftAligned = dockPosition === "bottom_left" || dockPosition === "top_left";
@@ -147,7 +148,7 @@ export function DockButton() {
         disabled={busy || isProcessing}
         className={`relative z-10 flex size-6 cursor-pointer items-center justify-center rounded-full shadow-lg ring-1 ${live ? "bg-[#1A1240]/95" : "bg-white/90"} ${tint}`}
         aria-label={canStop ? "Stop recording" : "Start recording"}
-        title={canStop ? "Stop recording (Ctrl+K)" : "Start recording (Ctrl+K)"}
+        title={`${canStop ? "Stop recording" : "Start recording"} (${hotkey})`}
       >
         {content}
       </button>
