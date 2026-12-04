@@ -673,7 +673,9 @@ const WHISPER_SMALL_SHA256: Option<&str> =
     Some("486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6");
 const WHISPER_TURBO_SHA256: Option<&str> =
     Some("b11acbbcd660b44a8e0df33724feb5aaa709cf65668f2823d59f656312544f22");
-const WHISPER_MEDIUM_EN_SHA256: Option<&str> = None;
+// Computed 2026-12-04.
+const WHISPER_MEDIUM_EN_SHA256: Option<&str> =
+    Some("73d95c169a410b5f23a79f8901374b26e0a16a09ea7f02b5e1db983f4cdfdd67");
 
 fn model_def(id: &str) -> Option<&'static ModelDef> {
     MODELS.iter().find(|m| m.id == id)
