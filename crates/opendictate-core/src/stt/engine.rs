@@ -172,10 +172,12 @@ impl ModelKind {
             ModelKind::Qwen3Asr => Some(16_000 * 25),
             ModelKind::Moonshine => Some(16_000 * 20),
             ModelKind::SenseVoice => Some(16_000 * 30),
+            // Past about 40 s Cohere silently drops everything after the
+            // first sentences.
+            ModelKind::CohereTranscribe => Some(16_000 * 30),
             ModelKind::NemoCtc
             | ModelKind::NemoTransducer
-            | ModelKind::OmnilingualCtc
-            | ModelKind::CohereTranscribe => None,
+            | ModelKind::OmnilingualCtc => None,
         }
     }
 }

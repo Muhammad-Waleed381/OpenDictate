@@ -262,6 +262,10 @@ export function SettingsTab() {
   const languageOptions = [...languages.codes].sort((a, b) =>
     languageName(a).localeCompare(languageName(b)),
   );
+  // A language saved under another model may not exist for this one; the
+  // backend then uses Auto, so the picker says so.
+  const language =
+    settings?.language && languageOptions.includes(settings.language) ? settings.language : "auto";
   const [savingInputTarget, setSavingInputTarget] = useState(false);
   const themePref = useTheme((s) => s.pref);
   const setThemePref = useTheme((s) => s.setPref);
@@ -1050,15 +1054,15 @@ export function SettingsTab() {
         <div className="flex flex-col gap-2">
           <Label htmlFor="language">Language</Label>
           <Select
-            value={settings?.language ?? "auto"}
+            value={language}
             onValueChange={handleLanguageChange}
             disabled={!languages.enabled}
           >
             <SelectTrigger className="w-full" id="language">
               <SelectValue>
-                {settings?.language === "auto" || settings?.language == null
+                {language === "auto"
                   ? "Auto (system default)"
-                  : languageName(settings.language)}
+                  : languageName(language)}
               </SelectValue>
             </SelectTrigger>
             <SelectContent className="w-full">

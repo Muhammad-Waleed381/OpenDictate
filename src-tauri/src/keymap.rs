@@ -60,32 +60,36 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
 }
 
-fn first(list: &str) -> &str {
-    list.split(',').next().unwrap_or("").trim()
+/// Pairs a comma-separated layout list with its variant list. One unreadable
+/// entry empties the result: indexes into it must stay meaningful.
+fn layout_list(layouts: &str, variants: &str, model: &str, rules: &str) -> Vec<Rmlvo> {
+    let mut variants = variants.split(',');
+    layouts
+        .split(',')
+        .map(|layout| {
+            let mut rmlvo = Rmlvo::single(layout, variants.next().unwrap_or(""))?;
+            if valid_name(model) {
+                rmlvo.model = model.to_string();
+            }
+            if valid_name(rules) {
+                rmlvo.rules = rules.to_string();
+            }
+            Some(rmlvo)
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
 }
 
-/// `setxkbmap -query` lists every configured layout; the first one is the
-/// primary layout.
-pub fn parse_setxkbmap_query(output: &str) -> Option<Rmlvo> {
+/// `setxkbmap -query` lists every configured layout, not which one is active.
+pub fn parse_setxkbmap_query(output: &str) -> Vec<Rmlvo> {
     let mut fields: HashMap<&str, &str> = HashMap::new();
     for line in output.lines() {
         if let Some((key, value)) = line.split_once(':') {
             fields.insert(key.trim(), value.trim());
         }
     }
-    let mut rmlvo = Rmlvo::single(
-        first(fields.get("layout")?),
-        first(fields.get("variant").copied().unwrap_or("")),
-    )?;
-    let model = fields.get("model").copied().unwrap_or("");
-    if valid_name(model) {
-        rmlvo.model = model.to_string();
-    }
-    let rules = fields.get("rules").copied().unwrap_or("");
-    if valid_name(rules) {
-        rmlvo.rules = rules.to_string();
-    }
-    Some(rmlvo)
+    let get = |name: &str| fields.get(name).copied().unwrap_or("");
+    layout_list(get("layout"), get("variant"), get("model"), get("rules"))
 }
 
 /// Parses a GVariant `a(ss)` input-source list such as
@@ -119,7 +123,7 @@ pub fn parse_gnome_sources(value: &str) -> Vec<Rmlvo> {
 
 /// KDE keeps the layout list in `kxkbrc`. `Use=false` means Plasma does not
 /// manage the layout, so the file says nothing about the active one.
-pub fn parse_kxkbrc(contents: &str) -> Option<Rmlvo> {
+pub fn parse_kxkbrc(contents: &str) -> Vec<Rmlvo> {
     let mut in_layout = false;
     let mut fields: HashMap<String, String> = HashMap::new();
     for line in contents.lines() {
@@ -135,34 +139,29 @@ pub fn parse_kxkbrc(contents: &str) -> Option<Rmlvo> {
         }
     }
     if fields.get("Use").is_some_and(|v| v.eq_ignore_ascii_case("false")) {
-        return None;
+        return Vec::new();
     }
-    let mut rmlvo = Rmlvo::single(
-        first(fields.get("LayoutList")?),
-        first(fields.get("VariantList").map(String::as_str).unwrap_or("")),
-    )?;
-    if let Some(model) = fields.get("Model").filter(|m| valid_name(m)) {
-        rmlvo.model = model.clone();
-    }
-    Some(rmlvo)
+    let get = |name: &str| fields.get(name).map(String::as_str).unwrap_or("");
+    layout_list(get("LayoutList"), get("VariantList"), get("Model"), "")
 }
 
 /// `localectl status`: the system-wide X11 keyboard configuration.
-pub fn parse_localectl(output: &str) -> Option<Rmlvo> {
+pub fn parse_localectl(output: &str) -> Vec<Rmlvo> {
     let field = |name: &str| {
-        output.lines().find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            (key.trim() == name).then(|| value.trim().to_string())
-        })
+        output
+            .lines()
+            .find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                (key.trim() == name).then(|| value.trim().to_string())
+            })
+            .unwrap_or_default()
     };
-    let mut rmlvo = Rmlvo::single(
-        first(&field("X11 Layout")?),
-        first(&field("X11 Variant").unwrap_or_default()),
-    )?;
-    if let Some(model) = field("X11 Model").filter(|m| valid_name(m)) {
-        rmlvo.model = model;
-    }
-    Some(rmlvo)
+    layout_list(&field("X11 Layout"), &field("X11 Variant"), &field("X11 Model"), "")
+}
+
+/// `busctl` prints Plasma's active layout index as `u 1`.
+pub fn parse_kde_layout_index(output: &str) -> Option<usize> {
+    output.trim().strip_prefix("u ")?.parse().ok()
 }
 
 fn command_output(program: &str, args: &[&str]) -> Option<String> {
@@ -206,46 +205,92 @@ fn from_gnome() -> Option<Rmlvo> {
     })
 }
 
-fn from_kde() -> Option<Rmlvo> {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
+/// The configured layouts, narrowed to the active one when Plasma says which.
+fn from_kde() -> Vec<Rmlvo> {
+    let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".config")))?;
-    parse_kxkbrc(&std::fs::read_to_string(config.join("kxkbrc")).ok()?)
-}
-
-fn from_setxkbmap() -> Option<Rmlvo> {
-    parse_setxkbmap_query(&command_output("setxkbmap", &["-query"])?)
-}
-
-fn from_environment() -> Option<Rmlvo> {
-    let get = |name: &str| std::env::var(name).unwrap_or_default();
-    let mut rmlvo = Rmlvo::single(first(&get("XKB_DEFAULT_LAYOUT")), first(&get("XKB_DEFAULT_VARIANT")))?;
-    let model = get("XKB_DEFAULT_MODEL");
-    if valid_name(&model) {
-        rmlvo.model = model;
+        .or_else(|| std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".config")))
+    else {
+        return Vec::new();
+    };
+    let Ok(contents) = std::fs::read_to_string(config.join("kxkbrc")) else {
+        return Vec::new();
+    };
+    let layouts = parse_kxkbrc(&contents);
+    if layouts.len() < 2 {
+        return layouts;
     }
-    Some(rmlvo)
+    let active = command_output(
+        "busctl",
+        &["--user", "--timeout=1", "call", "org.kde.keyboard", "/Layouts", "org.kde.KeyboardLayouts", "getLayout"],
+    )
+    .and_then(|out| parse_kde_layout_index(&out))
+    .and_then(|index| layouts.get(index).cloned());
+    match active {
+        Some(active) => vec![active],
+        None => layouts,
+    }
 }
 
-fn from_localectl() -> Option<Rmlvo> {
-    parse_localectl(&command_output("localectl", &["status"])?)
+fn from_setxkbmap() -> Vec<Rmlvo> {
+    command_output("setxkbmap", &["-query"])
+        .map(|out| parse_setxkbmap_query(&out))
+        .unwrap_or_default()
 }
 
-/// The layout the user is typing with, best source first.
-fn detect() -> Option<Rmlvo> {
-    let x11 = x11_session();
-    let gnome = desktop_is(&["GNOME", "Unity", "Budgie"]);
-    let kde = desktop_is(&["KDE"]);
-    // GNOME knows which of several sources is active; the X server and
-    // kxkbrc only list them.
-    (if gnome { from_gnome() } else { None })
-        .or_else(|| if x11 { from_setxkbmap() } else { None })
-        .or_else(|| if kde { from_kde() } else { None })
-        // Xwayland mirrors the compositor's configured layout.
-        .or_else(|| if x11 { None } else { from_setxkbmap() })
-        .or_else(from_environment)
-        .or_else(from_localectl)
+fn from_environment() -> Vec<Rmlvo> {
+    let get = |name: &str| std::env::var(name).unwrap_or_default();
+    layout_list(
+        &get("XKB_DEFAULT_LAYOUT"),
+        &get("XKB_DEFAULT_VARIANT"),
+        &get("XKB_DEFAULT_MODEL"),
+        "",
+    )
+}
+
+fn from_localectl() -> Vec<Rmlvo> {
+    command_output("localectl", &["status"])
+        .map(|out| parse_localectl(&out))
+        .unwrap_or_default()
+}
+
+/// The layouts the user may be typing with, from the best source: one when the
+/// active layout is known, otherwise every configured one.
+fn detect() -> Vec<Rmlvo> {
+    // GNOME knows which of several sources is active.
+    if desktop_is(&["GNOME", "Unity", "Budgie"]) {
+        if let Some(active) = from_gnome() {
+            return vec![active];
+        }
+    }
+    let mut layouts = Vec::new();
+    if desktop_is(&["KDE"]) {
+        layouts = from_kde();
+    }
+    // Only a real X server: on Wayland, Xwayland reports its own default
+    // ("us"), not the compositor's layout.
+    if layouts.is_empty() && x11_session() {
+        layouts = from_setxkbmap();
+    }
+    if layouts.is_empty() {
+        layouts = from_environment();
+    }
+    if layouts.is_empty() {
+        layouts = from_localectl();
+    }
+    layouts
+}
+
+/// The key for `letter` when every layout with Latin letters agrees on it. With
+/// the active layout unknown, a guess could send Ctrl+Q for clear-all.
+fn agreed_code<'a>(
+    layouts: impl IntoIterator<Item = &'a HashMap<char, u16>>,
+    letter: char,
+) -> Option<u16> {
+    let mut codes = layouts.into_iter().filter_map(|codes| codes.get(&letter));
+    let first = *codes.next()?;
+    codes.all(|code| *code == first).then_some(first)
 }
 
 /// Highest evdev code a letter is looked for on: the main typing block, up to
@@ -297,7 +342,7 @@ pub fn letter_codes(rmlvo: &Rmlvo) -> Option<HashMap<char, u16>> {
 const DETECTION_TTL: Duration = Duration::from_secs(2);
 
 struct Cache {
-    detected: Option<(Instant, Option<Rmlvo>)>,
+    detected: Option<(Instant, Vec<Rmlvo>)>,
     compiled: HashMap<Rmlvo, Option<HashMap<char, u16>>>,
 }
 
@@ -316,25 +361,26 @@ pub fn evdev_code_for(letter: char) -> Option<u16> {
         .as_ref()
         .is_some_and(|(at, _)| at.elapsed() < DETECTION_TTL);
     if !fresh {
-        let rmlvo = detect();
-        if rmlvo.is_none() {
+        let layouts = detect();
+        if layouts.is_empty() {
             log::debug!("keyboard layout unknown; using QWERTY key positions");
         }
-        cache.detected = Some((Instant::now(), rmlvo));
+        cache.detected = Some((Instant::now(), layouts));
     }
-    let rmlvo = cache.detected.as_ref()?.1.clone()?;
-    let codes = cache
-        .compiled
-        .entry(rmlvo.clone())
-        .or_insert_with(|| {
-            let codes = letter_codes(&rmlvo);
+    let layouts = cache.detected.as_ref()?.1.clone();
+    for rmlvo in &layouts {
+        cache.compiled.entry(rmlvo.clone()).or_insert_with(|| {
+            let codes = letter_codes(rmlvo);
             if codes.is_none() {
-                log::warn!("could not compile keyboard layout {rmlvo:?}; using QWERTY key positions");
+                log::warn!("could not compile keyboard layout {rmlvo:?}; ignoring it");
             }
             codes
-        })
-        .as_ref()?;
-    codes.get(&letter).copied()
+        });
+    }
+    agreed_code(
+        layouts.iter().filter_map(|rmlvo| cache.compiled.get(rmlvo)?.as_ref()),
+        letter,
+    )
 }
 
 #[cfg(test)]
@@ -440,29 +486,44 @@ mod tests {
     }
 
     #[test]
-    fn x11_kde_and_localectl_configurations_use_the_first_layout() {
+    fn x11_kde_and_localectl_configurations_list_every_layout() {
         let x11 = parse_setxkbmap_query(
             "rules:      evdev\nmodel:      pc105\nlayout:     de,us\nvariant:    nodeadkeys,\noptions:    grp:alt_shift_toggle\n",
-        )
-        .unwrap();
+        );
+        assert_eq!(x11.len(), 2);
         assert_eq!(
-            (x11.rules.as_str(), x11.model.as_str(), x11.layout.as_str(), x11.variant.as_str()),
+            (x11[0].rules.as_str(), x11[0].model.as_str(), x11[0].layout.as_str(), x11[0].variant.as_str()),
             ("evdev", "pc105", "de", "nodeadkeys")
         );
+        assert_eq!((x11[1].layout.as_str(), x11[1].variant.as_str()), ("us", ""));
 
         let kde = parse_kxkbrc(
             "[$Version]\nupdate_info=kxkb.upd:remove-empty-lists\n\n[Layout]\nLayoutList=fr,us\nModel=pc104\nUse=true\nVariantList=azerty,\n",
-        )
-        .unwrap();
-        assert_eq!((kde.layout.as_str(), kde.variant.as_str()), ("fr", "azerty"));
-        assert!(parse_kxkbrc("[Layout]\nLayoutList=fr\nUse=false\n").is_none());
+        );
+        assert_eq!((kde[0].layout.as_str(), kde[0].variant.as_str()), ("fr", "azerty"));
+        assert_eq!(kde[1].layout, "us");
+        assert!(parse_kxkbrc("[Layout]\nLayoutList=fr\nUse=false\n").is_empty());
+        assert_eq!(parse_kde_layout_index("u 1\n"), Some(1));
+        assert_eq!(parse_kde_layout_index("s \"us\""), None);
 
         let locale = parse_localectl(
             "   System Locale: LANG=de_DE.UTF-8\n       VC Keymap: de\n      X11 Layout: de\n       X11 Model: pc105\n",
-        )
-        .unwrap();
-        assert_eq!((locale.layout.as_str(), locale.model.as_str()), ("de", "pc105"));
-        assert!(parse_localectl("   System Locale: LANG=C\n").is_none());
+        );
+        assert_eq!((locale[0].layout.as_str(), locale[0].model.as_str()), ("de", "pc105"));
+        assert!(parse_localectl("   System Locale: LANG=C\n").is_empty());
+    }
+
+    #[test]
+    fn letters_are_remapped_only_when_the_layouts_agree() {
+        let (Some(us), Some(fr), Some(ru)) = (codes("us", ""), codes("fr", ""), codes("ru", ""))
+        else {
+            return;
+        };
+        assert_eq!(agreed_code([&fr, &us], 'v'), Some(KEY_V));
+        assert_eq!(agreed_code([&fr, &us], 'a'), None);
+        assert_eq!(agreed_code([&fr], 'a'), Some(KEY_Q));
+        // A layout without Latin letters has no say.
+        assert_eq!(agreed_code([&ru, &fr], 'z'), Some(KEY_W));
     }
 
     #[test]
