@@ -116,6 +116,7 @@ pub fn run() {
             commands::toggle_handsfree,
             commands::handsfree_running,
             commands::test_groq_api_key,
+            commands::test_local_polish,
         ])
         // Must be the first plugin: it claims the instance lock before
         // anything else runs. Unix keeps its socket-based guard too (it
@@ -124,6 +125,10 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if args.iter().any(|arg| arg == "--toggle") {
                 crate::hotkey::toggle_dictation(app);
+                return;
+            }
+            if args.iter().any(|arg| arg == "--cancel") {
+                crate::hotkey::cancel_dictation(app);
                 return;
             }
             crate::tray::show_main(app);

@@ -2,14 +2,126 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 pub fn inject_text(app: &AppHandle, text: &str, mode: &str) -> Result<(), String> {
-    copy_to_system_clipboard(app, text)?;
+    // Copy only: the clipboard is the destination, so it is left in place.
     if mode == "clipboard" {
-        return Ok(());
+        forget_pending_restore();
+        return copy_to_system_clipboard(app, text);
     }
+    let restore = restores_clipboard(app)?;
+    let previous = if restore { user_clipboard(app) } else { None };
+    // Disarm an earlier restore so it cannot swap the clipboard between
+    // this write and the paste.
+    forget_pending_restore();
+    write_clipboards(app, text, restore)?;
+    // On any failure below the text stays on the clipboard, so the user can
+    // still paste it by hand.
     let terminal = uses_terminal_shortcuts(app)?;
     std::thread::sleep(std::time::Duration::from_millis(150));
     require_external_focus(app)?;
-    press_paste(terminal)
+    press_paste(terminal)?;
+    if let Some(previous) = previous {
+        schedule_restore(app, previous, text.to_string());
+    }
+    Ok(())
+}
+
+fn restores_clipboard(app: &AppHandle) -> Result<bool, String> {
+    let state = app.state::<crate::state::AppState>();
+    let settings = state.settings.lock().map_err(|e| e.to_string())?;
+    Ok(settings.restore_clipboard)
+}
+
+/// The target application reads the clipboard some time after the paste
+/// chord, so the old content must not come back too early.
+const RESTORE_DELAY: std::time::Duration = std::time::Duration::from_millis(800);
+
+struct PendingRestore {
+    id: u64,
+    previous: String,
+    injected: String,
+}
+
+static PENDING_RESTORE: std::sync::Mutex<Option<PendingRestore>> = std::sync::Mutex::new(None);
+static NEXT_RESTORE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn forget_pending_restore() {
+    if let Ok(mut pending) = PENDING_RESTORE.lock() {
+        *pending = None;
+    }
+}
+
+/// What the user had on the clipboard. While a restore is still waiting, the
+/// clipboard holds our own text and the user's content is the remembered one.
+/// `None` for an empty or non-text clipboard, which cannot be put back.
+pub fn user_clipboard(app: &AppHandle) -> Option<String> {
+    let current = read_clipboard(app)?;
+    let pending = PENDING_RESTORE.lock().ok()?;
+    Some(original_clipboard(
+        current,
+        pending
+            .as_ref()
+            .map(|p| (p.previous.as_str(), p.injected.as_str())),
+    ))
+}
+
+fn original_clipboard(current: String, pending: Option<(&str, &str)>) -> String {
+    match pending {
+        Some((previous, injected)) if current == injected => previous.to_string(),
+        _ => current,
+    }
+}
+
+fn read_clipboard(app: &AppHandle) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        match std::process::Command::new("timeout")
+            .args(["2", "wl-paste", "--no-newline", "--type", "text"])
+            .stderr(std::process::Stdio::null())
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                return String::from_utf8(out.stdout).ok().filter(|t| !t.is_empty())
+            }
+            // 127: wl-paste is not installed; ask the plugin instead.
+            Ok(out) if out.status.code() != Some(127) => return None,
+            _ => {}
+        }
+    }
+    app.clipboard().read_text().ok().filter(|t| !t.is_empty())
+}
+
+fn schedule_restore(app: &AppHandle, previous: String, injected: String) {
+    let id = NEXT_RESTORE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let Ok(mut pending) = PENDING_RESTORE.lock() else {
+        return;
+    };
+    *pending = Some(PendingRestore {
+        id,
+        previous,
+        injected,
+    });
+    drop(pending);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(RESTORE_DELAY);
+        let Ok(mut pending) = PENDING_RESTORE.lock() else {
+            return;
+        };
+        // A later insertion replaced or disarmed this restore.
+        if pending.as_ref().map(|p| p.id) != Some(id) {
+            return;
+        }
+        let Some(restore) = pending.take() else {
+            return;
+        };
+        // Something else was copied in the meantime: leave it alone.
+        if read_clipboard(&app).as_deref() != Some(restore.injected.as_str()) {
+            return;
+        }
+        if let Err(error) = write_clipboards(&app, &restore.previous, false) {
+            log::warn!("could not restore the clipboard: {error}");
+        }
+    });
 }
 
 pub fn uses_terminal_shortcuts(app: &AppHandle) -> Result<bool, String> {
@@ -134,7 +246,7 @@ fn ensure_external_focus(own_window_focused: bool) -> Result<(), String> {
 }
 
 pub fn copy_to_system_clipboard(app: &AppHandle, text: &str) -> Result<(), String> {
-    write_clipboards(app, text)
+    write_clipboards(app, text, false)
 }
 
 fn clipboard_write_result(any_succeeded: bool) -> Result<(), String> {
@@ -145,10 +257,29 @@ fn clipboard_write_result(any_succeeded: bool) -> Result<(), String> {
     }
 }
 
-fn write_clipboards(app: &AppHandle, text: &str) -> Result<(), String> {
+/// `private` marks the content so clipboard history tools skip it.
+fn write_clipboards(app: &AppHandle, text: &str, private: bool) -> Result<(), String> {
+    #[cfg(not(target_os = "linux"))]
+    if private && write_unrecorded(text).is_ok() {
+        return Ok(());
+    }
     let native_ok = app.clipboard().write_text(text.to_string()).is_ok();
     #[cfg(target_os = "linux")]
     {
+        // `--sensitive` needs wl-clipboard 2.3 and fails on older ones. When
+        // it works, xclip and xsel are skipped: taking the X selection again
+        // would replace the marked content, and the compositor already
+        // mirrors the Wayland clipboard to Xwayland.
+        if private
+            && std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && write_clipboard_tool(
+                "wl-copy",
+                &["--sensitive", "--type", "text/plain;charset=utf-8"],
+                text,
+            )
+        {
+            return Ok(());
+        }
         // Keep CLIPBOARD synchronized across Wayland and Xwayland. The target
         // profile chooses an explicit clipboard shortcut, never stale PRIMARY.
         let mut clipboard_ok = native_ok;
@@ -162,7 +293,29 @@ fn write_clipboards(app: &AppHandle, text: &str) -> Result<(), String> {
         clipboard_write_result(clipboard_ok)
     }
     #[cfg(not(target_os = "linux"))]
-    clipboard_write_result(native_ok)
+    {
+        let _ = private;
+        clipboard_write_result(native_ok)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn write_unrecorded(text: &str) -> Result<(), arboard::Error> {
+    use arboard::SetExtWindows;
+    arboard::Clipboard::new()?
+        .set()
+        .exclude_from_history()
+        .exclude_from_cloud()
+        .text(text)
+}
+
+#[cfg(target_os = "macos")]
+fn write_unrecorded(text: &str) -> Result<(), arboard::Error> {
+    use arboard::SetExtApple;
+    arboard::Clipboard::new()?
+        .set()
+        .exclude_from_history()
+        .text(text)
 }
 
 #[cfg(target_os = "linux")]
@@ -259,6 +412,21 @@ pub fn clean_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn back_to_back_inserts_keep_the_users_clipboard() {
+        let pending = Some(("mine", "first dictation"));
+        assert_eq!(
+            original_clipboard("first dictation".into(), pending),
+            "mine"
+        );
+        // The user copied something after the paste: that is theirs now.
+        assert_eq!(
+            original_clipboard("newer copy".into(), pending),
+            "newer copy"
+        );
+        assert_eq!(original_clipboard("mine".into(), None), "mine");
+    }
 
     #[test]
     fn clipboard_failure_prevents_paste_and_own_focus_is_rejected() {

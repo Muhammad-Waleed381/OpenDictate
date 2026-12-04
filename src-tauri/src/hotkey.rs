@@ -296,6 +296,55 @@ fn is_double_tap(hotkey: &str) -> bool {
     hotkey.trim().starts_with("double:")
 }
 
+/// Discards the dictation in progress, including one being transcribed.
+pub fn cancel_dictation(app: &AppHandle) {
+    // Not on the caller's thread or the ordered queue: cancel waits for the
+    // session transition, and callers include the main thread.
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let state = dictation::state_from_app(&app);
+        if let Err(error) = dictation::cancel(&app, &state) {
+            report_error(&app, &error);
+        }
+    });
+}
+
+/// Held only while there is something to cancel, so Escape keeps working in
+/// other applications the rest of the time.
+const CANCEL_KEY: &str = "escape";
+
+static CANCEL_KEY_QUEUE: std::sync::OnceLock<
+    Result<std::sync::mpsc::Sender<(AppHandle, bool)>, String>,
+> = std::sync::OnceLock::new();
+
+/// Arms or releases the cancel key. Runs on its own thread: registration hops
+/// to the main thread, and callers may hold session locks.
+pub fn set_cancel_key(app: &AppHandle, armed: bool) {
+    let queue = CANCEL_KEY_QUEUE.get_or_init(|| {
+        ordered_worker(|(app, armed): (AppHandle, bool)| {
+            let shortcuts = app.global_shortcut();
+            let registered = shortcuts.is_registered(CANCEL_KEY);
+            let result = if armed && !registered {
+                shortcuts.on_shortcut(CANCEL_KEY, |app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        cancel_dictation(app);
+                    }
+                })
+            } else if !armed && registered {
+                shortcuts.unregister(CANCEL_KEY)
+            } else {
+                Ok(())
+            };
+            if let Err(error) = result {
+                log::warn!("cancel key: {error}");
+            }
+        })
+    });
+    if let Ok(queue) = queue {
+        let _ = queue.send((app.clone(), armed));
+    }
+}
+
 fn report_error(app: &AppHandle, error: &str) {
     log::error!("hotkey dictation failed: {error}");
     crate::notify::notify("Dictation error", error);
@@ -590,6 +639,7 @@ fn handle_socket_request(
     match buf.as_slice() {
         b"toggle" => toggle_dictation(app),
         b"show" => crate::tray::show_main(app),
+        b"cancel" => cancel_dictation(app),
         other => {
             log::warn!(
                 "toggle socket: ignoring unknown request {:?}",
@@ -608,6 +658,8 @@ pub fn is_another_instance(path: &std::path::Path) -> bool {
     if let Ok(mut conn) = std::os::unix::net::UnixStream::connect(path) {
         let message: &[u8] = if std::env::args().any(|arg| arg == "--toggle") {
             b"toggle"
+        } else if std::env::args().any(|arg| arg == "--cancel") {
+            b"cancel"
         } else {
             b"show"
         };

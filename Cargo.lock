@@ -3694,6 +3694,7 @@ dependencies = [
 name = "opendictate"
 version = "0.4.2"
 dependencies = [
+ "arboard",
  "chrono",
  "core-foundation 0.9.4",
  "core-graphics 0.23.2",

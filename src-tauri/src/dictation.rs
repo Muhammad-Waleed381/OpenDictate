@@ -1110,7 +1110,7 @@ fn finalize_transcript(
     Ok(TranscriptResult { text, duration_ms })
 }
 
-/// Applies AI Voice Polish (Groq API or Local SLM) if configured in Settings.
+/// Applies AI Voice Polish (Groq API or a local server) if configured in Settings.
 fn apply_voice_polish(state: &AppState, text: &str) -> String {
     let settings = match state.settings.lock() {
         Ok(s) => s.clone(),
@@ -1118,7 +1118,7 @@ fn apply_voice_polish(state: &AppState, text: &str) -> String {
     };
     let provider = match settings.polish_provider.as_str() {
         "groq" => opendictate_core::text::PolishProvider::Groq,
-        "local_slm" => opendictate_core::text::PolishProvider::LocalSlm,
+        "local_server" => opendictate_core::text::PolishProvider::LocalServer,
         _ => return text.to_string(),
     };
     let mode = match settings.polish_mode.as_str() {
@@ -1130,11 +1130,14 @@ fn apply_voice_polish(state: &AppState, text: &str) -> String {
         mode,
         groq_api_key: settings.groq_api_key,
         groq_model: settings.groq_model,
+        local_url: Some(settings.local_polish_url),
+        local_model: Some(settings.local_polish_model),
     };
     match opendictate_core::text::polish_text(text, &config) {
         Ok(polished) => polished,
         Err(e) => {
             log::warn!("voice polish failed: {e}; using raw text");
+            crate::notify::notify("Polish skipped", &e.to_string());
             text.to_string()
         }
     }
@@ -1525,8 +1528,7 @@ fn handle_snippet_command_locked(
     else {
         return Ok(None);
     };
-    use tauri_plugin_clipboard_manager::ClipboardExt;
-    let clipboard = app.clipboard().read_text().ok();
+    let clipboard = inject::user_clipboard(app);
     let expanded =
         opendictate_core::text::expand_snippet_template(&snippet.text, clipboard.as_deref());
     let text = if tail.is_empty() {

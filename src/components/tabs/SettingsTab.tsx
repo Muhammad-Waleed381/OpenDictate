@@ -248,11 +248,25 @@ const micLabel = (mic: string | null, mics: api.MicDevice[]): string => {
   return found?.label ?? mic;
 };
 
+const POLISH_PROVIDERS = { off: "Off", local_server: "Local server", groq: "Groq" } as const;
+
+function isLoopbackUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return host === "localhost" || host === "[::1]" || /^127(\.\d+){3}$/.test(host);
+  } catch {
+    return true; // Still being typed; saving rejects a bad address.
+  }
+}
+
 export function SettingsTab() {
   const mics = useStore((s) => s.mics);
   const mic = useStore((s) => s.mic);
   const settings = useStore((s) => s.settings);
   const dockVisibility: api.DockVisibility = settings?.dock_visibility ?? "always";
+  // Older settings may say "type", which behaves like "auto".
+  const insertMode = settings?.insert_mode === "clipboard" ? "clipboard" : "auto";
+  const polishProvider = settings?.polish_provider ?? "off";
   const gpuBuild = useStore((s) => s.models?.gpu_build ?? false);
   const catalog = useStore((s) => s.catalog);
   const activeModel = catalog.find(
@@ -368,6 +382,10 @@ export function SettingsTab() {
   const [groqKeyInput, setGroqKeyInput] = useState(settings?.groq_api_key ?? "");
   const [testingGroq, setTestingGroq] = useState(false);
   const [testGroqResult, setTestGroqResult] = useState<string | null>(null);
+  const [localUrlInput, setLocalUrlInput] = useState("");
+  const [localModelInput, setLocalModelInput] = useState("");
+  const [testingLocal, setTestingLocal] = useState(false);
+  const [testLocalResult, setTestLocalResult] = useState<string | null>(null);
   const [showVoiceActionsHelp, setShowVoiceActionsHelp] = useState(false);
 
   const kwsProgress = modelProgress.find((p) => p.file.includes("kws"));
@@ -399,6 +417,11 @@ export function SettingsTab() {
     }
   }, [settings?.groq_api_key]);
 
+  useEffect(() => {
+    setLocalUrlInput(settings?.local_polish_url ?? "http://localhost:11434/v1");
+    setLocalModelInput(settings?.local_polish_model ?? "");
+  }, [settings?.local_polish_url, settings?.local_polish_model]);
+
   const handleSaveWakeWords = async () => {
     try {
       await api.setSettings({ wake_words: wakeWordsInput });
@@ -428,17 +451,13 @@ export function SettingsTab() {
   };
 
   const handlePolishProviderChange = async (provider: string | null) => {
-    if (provider !== "off" && provider !== "groq") return;
+    if (provider !== "off" && provider !== "groq" && provider !== "local_server") return;
     const current = useStore.getState().settings;
     if (!current) return;
-    useStore.getState().patchSettings({
-      polish_provider: provider as "off" | "groq" | "local_slm",
-    });
+    useStore.getState().patchSettings({ polish_provider: provider });
     try {
-      await api.setSettings({
-        polish_provider: provider as "off" | "groq" | "local_slm",
-      });
-      toast.success(`Voice Polish set to ${provider}`);
+      await api.setSettings({ polish_provider: provider });
+      toast.success(`Voice Polish set to ${POLISH_PROVIDERS[provider]}`);
     } catch (e) {
       // The backend kept the previous provider. Re-read it so the UI does
       // not claim that cloud polishing is enabled when it is not.
@@ -511,6 +530,54 @@ export function SettingsTab() {
       toast.error(`Groq API test failed: ${String(e)}`);
     } finally {
       setTestingGroq(false);
+    }
+  };
+
+  const handleSaveLocalPolish = async () => {
+    try {
+      await api.setSettings({
+        local_polish_url: localUrlInput.trim(),
+        local_polish_model: localModelInput.trim(),
+      });
+      await syncSavedSettings();
+      toast.success("Local server saved");
+    } catch (e) {
+      toast.error(`Failed to save the local server: ${String(e)}`);
+    }
+  };
+
+  const handleTestLocalPolish = async () => {
+    setTestingLocal(true);
+    setTestLocalResult(null);
+    try {
+      setTestLocalResult(
+        await api.testLocalPolish(localUrlInput.trim(), localModelInput.trim()),
+      );
+    } catch (e) {
+      toast.error(`Local server test failed: ${String(e)}`);
+    } finally {
+      setTestingLocal(false);
+    }
+  };
+
+  const handleInsertModeChange = async (mode: string | null) => {
+    if (mode !== "auto" && mode !== "clipboard") return;
+    useStore.getState().patchSettings({ insert_mode: mode });
+    try {
+      await api.setSettings({ insert_mode: mode });
+    } catch (e) {
+      toast.error(`Could not save: ${String(e)}`);
+      await syncSavedSettings();
+    }
+  };
+
+  const handleRestoreClipboardChange = async (restore: boolean) => {
+    useStore.getState().patchSettings({ restore_clipboard: restore });
+    try {
+      await api.setSettings({ restore_clipboard: restore });
+    } catch (e) {
+      toast.error(`Could not save: ${String(e)}`);
+      await syncSavedSettings();
     }
   };
 
@@ -877,7 +944,7 @@ export function SettingsTab() {
         )}
       </div>
 
-      {/* --- AI Voice Polish (Groq API & Local SLM) Card --- */}
+      {/* --- AI Voice Polish Card --- */}
       <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex flex-col gap-1">
@@ -885,40 +952,33 @@ export function SettingsTab() {
               <span className="text-sm font-semibold text-foreground">
                 AI voice polish
               </span>
-              <Badge variant={settings?.polish_provider === "groq" ? "default" : "outline"}>
-                {settings?.polish_provider === "groq"
-                  ? "Groq"
-                  : settings?.polish_provider === "local_slm"
-                  ? "Unavailable"
-                  : "Off"}
+              <Badge variant={polishProvider === "off" ? "outline" : "default"}>
+                {POLISH_PROVIDERS[polishProvider]}
               </Badge>
             </div>
             <p className="text-xs text-muted-foreground">
-              Automatically eliminates stutter, verbal fillers ("um", "like", "you know"), corrects grammar, and formats text in real-time.
+              Removes filler words and false starts and fixes punctuation. If it fails, your words are inserted unchanged.
             </p>
           </div>
 
-          <Select
-            value={settings?.polish_provider ?? "off"}
-            onValueChange={handlePolishProviderChange}
-          >
+          <Select value={polishProvider} onValueChange={handlePolishProviderChange}>
             <SelectTrigger id="polish-provider" className="w-48" aria-label="Polish provider">
-              <SelectValue>{settings?.polish_provider === "groq" ? "Groq" : settings?.polish_provider === "local_slm" ? "Local SLM (unavailable)" : "Off"}</SelectValue>
+              <SelectValue>{POLISH_PROVIDERS[polishProvider]}</SelectValue>
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="off">Off</SelectItem>
-              <SelectItem value="groq">Groq</SelectItem>
-              <SelectItem value="local_slm" disabled>Local SLM (unavailable)</SelectItem>
+              <SelectItem value="local_server">Local server</SelectItem>
+              <SelectItem value="groq">Groq (cloud)</SelectItem>
             </SelectContent>
           </Select>
         </div>
 
-        {settings?.polish_provider === "local_slm" && (
+        {polishProvider === "groq" && (
           <p className="text-xs text-muted-foreground">
-            Local SLM is unavailable. Your speech is left unpolished. Choose Off, or opt in to Groq to use cloud polish.
+            Groq is a cloud service: the text of each dictation is sent to it.
           </p>
         )}
-        {settings?.polish_provider === "groq" && (
+        {polishProvider !== "off" && (
           <div className="flex flex-col gap-3 border-t border-border/40 pt-3">
             <div className="flex items-center justify-between gap-2">
               <Label htmlFor="polish-mode" className="text-xs font-semibold ">
@@ -938,7 +998,58 @@ export function SettingsTab() {
               </Select>
             </div>
 
-            {settings?.polish_provider === "groq" && (
+            {polishProvider === "local_server" && (
+              <div className="flex flex-col gap-2.5 rounded border border-border/60 bg-muted/20 p-3">
+                <Label htmlFor="local-url" className="text-xs font-semibold">
+                  Server address
+                </Label>
+                <Input
+                  id="local-url"
+                  value={localUrlInput}
+                  onChange={(e) => setLocalUrlInput(e.target.value)}
+                  placeholder="http://localhost:11434/v1"
+                  className="text-xs font-mono"
+                />
+                <Label htmlFor="local-model" className="text-xs font-semibold">
+                  Model name
+                </Label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="local-model"
+                    value={localModelInput}
+                    onChange={(e) => setLocalModelInput(e.target.value)}
+                    placeholder="e.g. llama3.2"
+                    className="text-xs font-mono"
+                  />
+                  <Button size="sm" onClick={handleSaveLocalPolish}>
+                    Save
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={handleTestLocalPolish}
+                    disabled={testingLocal || !localModelInput.trim()}
+                  >
+                    {testingLocal ? "Testing..." : "Test"}
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Any OpenAI-compatible server: Ollama, LM Studio or llama.cpp.
+                </p>
+                {!isLoopbackUrl(localUrlInput) && (
+                  <p className="text-xs text-notice">
+                    This address is not on this computer. The text of each dictation will be sent to it.
+                  </p>
+                )}
+                {testLocalResult && (
+                  <div className="rounded-md bg-positive-soft p-2 text-xs text-positive">
+                    <strong>Test Output:</strong> {testLocalResult}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {polishProvider === "groq" && (
               <div className="flex flex-col gap-2.5 rounded border border-border/60 bg-muted/20 p-3">
                 <div className="flex items-center justify-between">
                   <Label htmlFor="groq-key" className="text-xs font-semibold ">
@@ -1029,6 +1140,41 @@ export function SettingsTab() {
             line deletion for default Bash/Zsh editing; custom or vi key maps may differ.
           </p>
         </div>
+        <div className="flex flex-col gap-2 sm:col-span-2">
+          <Label htmlFor="insert-mode">After transcribing</Label>
+          <Select
+            value={insertMode}
+            onValueChange={handleInsertModeChange}
+          >
+            <SelectTrigger id="insert-mode" className="w-full">
+              <SelectValue>{insertMode === "clipboard" ? "Copy only" : "Paste into the app"}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">Paste into the app</SelectItem>
+              <SelectItem value="clipboard">Copy only</SelectItem>
+            </SelectContent>
+          </Select>
+          {insertMode !== "clipboard" && (
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="restore-clipboard">Keep my clipboard</Label>
+                <p className="text-xs text-muted-foreground">
+                  Puts copied text back after pasting and asks clipboard history to skip dictations. Copied images and files are not restored.
+                </p>
+              </div>
+              <Switch
+                id="restore-clipboard"
+                checked={settings?.restore_clipboard ?? true}
+                onCheckedChange={handleRestoreClipboardChange}
+              />
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground">
+            To cancel a dictation, press Esc, click × on the dock or use the tray menu. Where Esc does not reach
+            the app, as in most Wayland windows, bind a desktop shortcut to <code className="bg-muted px-1">opendictate --cancel</code>.
+          </p>
+        </div>
+
         <div className="flex flex-col gap-2">
           <Label htmlFor="mic">Microphone</Label>
           <Select value={mic ?? "default"} onValueChange={handleMicChange}>

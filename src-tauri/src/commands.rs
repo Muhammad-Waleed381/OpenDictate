@@ -468,11 +468,21 @@ fn patched_settings(
     if let Some(value) = settings.voice_actions_enabled {
         current.voice_actions_enabled = value;
     }
-    if let Some(provider) = settings.polish_provider {
-        if provider == "local_slm" {
-            return Err("Local SLM polish is not available yet".into());
+    if let Some(restore) = settings.restore_clipboard {
+        current.restore_clipboard = restore;
+    }
+    if let Some(url) = settings.local_polish_url {
+        let url = url.trim();
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err("the server address must start with http:// or https://".into());
         }
-        if !matches!(provider.as_str(), "off" | "groq") {
+        current.local_polish_url = url.to_string();
+    }
+    if let Some(model) = settings.local_polish_model {
+        current.local_polish_model = model.trim().to_string();
+    }
+    if let Some(provider) = settings.polish_provider {
+        if !matches!(provider.as_str(), "off" | "groq" | "local_server") {
             return Err("unsupported polish provider".into());
         }
         current.polish_provider = provider;
@@ -630,9 +640,6 @@ fn apply_settings_with(
         .lock()
         .map_err(|e| e.to_string())?;
     let previous = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    if next.polish_provider == "local_slm" {
-        return Err("Local SLM polish is not available yet".into());
-    }
     let mic_changed = previous.mic != next.mic;
     if mic_changed && state.user_dictation_active.load(Ordering::SeqCst) {
         return Err("stop the active recording before changing microphones".into());
@@ -776,7 +783,7 @@ mod settings_session_tests {
         let original = crate::state::Settings::default();
         let patch = crate::state::SettingsPatch {
             handsfree_mode: Some(true),
-            polish_provider: Some("local_slm".into()),
+            polish_provider: Some("bogus".into()),
             ..Default::default()
         };
         assert!(patched_settings(original.clone(), patch).is_err());
@@ -948,12 +955,29 @@ pub async fn test_groq_api_key(api_key: String, model: Option<String>) -> Result
             mode: opendictate_core::text::PolishMode::Clean,
             groq_api_key: Some(api_key),
             groq_model: model,
+            ..Default::default()
         };
         opendictate_core::text::polish_text("um hello world this is a test like you know", &config)
             .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("api key test task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn test_local_polish(url: String, model: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = opendictate_core::text::PolishConfig {
+            provider: opendictate_core::text::PolishProvider::LocalServer,
+            local_url: Some(url),
+            local_model: Some(model),
+            ..Default::default()
+        };
+        opendictate_core::text::polish_text("um hello world this is a test like you know", &config)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("local polish test task failed: {e}"))?
 }
 
 #[tauri::command]

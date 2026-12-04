@@ -881,19 +881,12 @@ describe("interaction regressions", () => {
     await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("test_snippet", { text: "{date}: {clipboard}" }));
   });
 
-  it("B025 shows saved Local SLM as unavailable with no active polish mode", () => {
-    useStore.setState({ settings: { ...settings, polish_provider: "local_slm" } });
-    render(<SettingsTab />);
-    expect(screen.getByText(/Local SLM is unavailable/)).toBeInTheDocument();
-    expect(screen.queryByText("Polish Output Mode")).not.toBeInTheDocument();
-  });
-
-  it("B025 leaves Local SLM disabled in the provider menu", async () => {
+  it("B025 offers only polish providers that work", async () => {
     render(<SettingsTab />);
     const polish = screen.getByText("AI voice polish").closest("div.rounded-lg")!;
     fireEvent.click(within(polish as HTMLElement).getByRole("combobox"));
-    const option = await screen.findByRole("option", { name: /Local SLM/ });
-    expect(option).toHaveAttribute("aria-disabled", "true");
+    expect(await screen.findByRole("option", { name: "Local server" })).not.toHaveAttribute("aria-disabled", "true");
+    expect(screen.queryByRole("option", { name: /Local SLM/ })).toBeNull();
   });
 });
 
@@ -1241,5 +1234,36 @@ describe("review 2026-12 regressions", () => {
       emit("transcript", { text: "hello", injected: true });
       await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("models_status"));
     });
+  });
+});
+
+describe("cancel, clipboard and local polish", () => {
+  it("cancels from the dock while recording", async () => {
+    useStore.setState({ recording: true, partial: "recording…" });
+    render(<DockButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel dictation" }));
+    await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("cancel_recording"));
+    expect(ipc.invoke).not.toHaveBeenCalledWith("stop_recording");
+  });
+
+  it("offers no cancel button while idle", () => {
+    render(<DockButton />);
+    expect(screen.queryByRole("button", { name: "Cancel dictation" })).toBeNull();
+  });
+
+  it("warns only when the polish server is another machine", () => {
+    useStore.setState({
+      settings: { ...settings, polish_provider: "local_server", local_polish_url: "http://localhost:11434/v1" },
+    });
+    render(<SettingsTab />);
+    expect(screen.queryByText(/not on this computer/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Server address"), { target: { value: "http://10.0.0.5:11434/v1" } });
+    expect(screen.getByText(/not on this computer/)).toBeTruthy();
+  });
+
+  it("saves the clipboard preference", async () => {
+    render(<SettingsTab />);
+    fireEvent.click(screen.getByRole("switch", { name: "Keep my clipboard" }));
+    await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("set_settings", { settings: { restore_clipboard: false } }));
   });
 });
