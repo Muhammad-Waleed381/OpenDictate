@@ -1,6 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
 
 use sherpa_onnx::{
     OfflineCanaryModelConfig, OfflineCohereTranscribeModelConfig, OfflineModelConfig,
@@ -128,6 +126,19 @@ fn qwen3_hotwords(phrases: &str) -> Option<String> {
 /// 2.91% WER with 0.5 against 35.6% without (k2-fsa/sherpa-onnx#4084).
 const TDT_LENGTH_REWARD: &str = "0.5";
 
+/// Whether the NeMo transducer in `model_dir` is a TDT model. TDT models
+/// must decode with beam search and the length reward: greedy search drops
+/// whole sentences after a pause (Parakeet TDT 0.6B v3 lost 11 of 29 words
+/// of a 13 s clip). The RNN-T "unified" model has no such loss, and beam
+/// search makes it several times slower, to the point of never finishing a
+/// 35 s clip.
+fn is_tdt(model_dir: &Path) -> bool {
+    model_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.contains("tdt"))
+}
+
 /// Silence added so a Whisper clip reaches [`WHISPER_MIN_SAMPLES`].
 fn whisper_silence_padding(samples: usize) -> usize {
     WHISPER_MIN_SAMPLES.saturating_sub(samples)
@@ -183,16 +194,12 @@ impl ModelKind {
 }
 
 pub struct SttEngine {
-    /// The recognizer streams are created and decoded on. A NeMo transducer
-    /// starts on greedy search and is replaced by the beam-search build the
-    /// first time the user has hotwords (see [`Self::recognizer_for`]).
-    recognizer: RwLock<Arc<OfflineRecognizer>>,
+    recognizer: OfflineRecognizer,
     kind: ModelKind,
+    /// A TDT model, which decodes with beam search (see [`is_tdt`]).
+    tdt: bool,
+    /// Present when the decoder can bias toward the user's dictionary.
     hotword_tokenizer: Option<super::hotwords::HotwordTokenizer>,
-    /// Beam-search configuration for hotword biasing; built lazily.
-    beam_config: Option<OfflineRecognizerConfig>,
-    beam_active: AtomicBool,
-    beam_switch: Mutex<bool>,
     /// Qwen3-ASR takes its language per stream.
     qwen3_language: Option<&'static str>,
     /// Provider the engine actually came up on (after fallback).
@@ -298,10 +305,12 @@ impl SttEngine {
             .filter(|l| !l.is_empty() && l.as_str() != "auto")
             .cloned();
 
-        let hotword_tokenizer = (kind == ModelKind::NemoTransducer)
+        let tdt = kind == ModelKind::NemoTransducer && is_tdt(model_dir);
+        // Only beam search takes hotwords, so only TDT models get them.
+        let hotword_tokenizer = tdt
             .then(|| super::hotwords::HotwordTokenizer::load(model_dir))
             .flatten();
-        let config = match kind {
+        let mut config = match kind {
             ModelKind::Whisper => {
                 let find_part = |needle: &str| -> Option<PathBuf> {
                     let direct = model_dir.join(format!("{needle}.onnx"));
@@ -689,21 +698,25 @@ impl SttEngine {
             }
         };
 
-        // Only NeMo transducers implement the beam decoder and hotword stream;
-        // CTC/Whisper/LLM models keep greedy decoding and dictionary text
-        // repair. Beam search is not the default: the recognizer starts greedy
-        // and switches the first time the user actually has hotwords.
-        let beam_config = hotword_tokenizer.as_ref().map(|tokenizer| {
-            let mut beam = config.clone();
-            beam.decoding_method = Some("modified_beam_search".into());
-            beam.model_config.modeling_unit = Some("bpe".into());
-            beam.model_config.bpe_vocab = Some(tokenizer.path.to_string_lossy().into_owned());
-            beam.hotwords_score = 3.0;
-            beam.max_active_paths = 4;
-            beam
+        if tdt {
+            config.decoding_method = Some("modified_beam_search".into());
+            config.max_active_paths = 4;
+        }
+        let with_hotwords = hotword_tokenizer.as_ref().map(|tokenizer| {
+            let mut biased = config.clone();
+            biased.model_config.modeling_unit = Some("bpe".into());
+            biased.model_config.bpe_vocab = Some(tokenizer.path.to_string_lossy().into_owned());
+            biased.hotwords_score = 3.0;
+            biased
         });
-
-        let recognizer = OfflineRecognizer::create(&config).ok_or_else(|| {
+        // A vocabulary sherpa cannot use must not stop the model from loading:
+        // dictionary words are then only repaired in the text.
+        let (recognizer, hotword_tokenizer) =
+            match with_hotwords.as_ref().and_then(OfflineRecognizer::create) {
+                Some(recognizer) => (Some(recognizer), hotword_tokenizer),
+                None => (OfflineRecognizer::create(&config), None),
+            };
+        let recognizer = recognizer.ok_or_else(|| {
             CoreError::Transcription(format!(
                 "failed to create STT recognizer on provider '{}'; check model files",
                 provider.as_str()
@@ -737,12 +750,10 @@ impl SttEngine {
         );
 
         Ok(Self {
-            recognizer: RwLock::new(Arc::new(recognizer)),
+            recognizer,
             kind,
+            tdt,
             hotword_tokenizer,
-            beam_config,
-            beam_active: AtomicBool::new(false),
-            beam_switch: Mutex::new(false),
             qwen3_language: (kind == ModelKind::Qwen3Asr)
                 .then(|| qwen3_language(whisper_language.as_deref()))
                 .flatten(),
@@ -750,9 +761,9 @@ impl SttEngine {
         })
     }
 
-    /// Whether the engine decodes with beam search (hotword biasing) now.
+    /// Whether the engine decodes with beam search.
     pub fn uses_beam_search(&self) -> bool {
-        self.beam_active.load(Ordering::SeqCst)
+        self.tdt
     }
 
     /// Hotwords in the form the native decoder takes, when it takes any.
@@ -764,46 +775,12 @@ impl SttEngine {
         self.hotword_tokenizer.as_ref()?.prepare(words)
     }
 
-    /// The recognizer to decode on. With hotwords on a NeMo transducer this
-    /// swaps the greedy recognizer for the beam-search build once and keeps
-    /// it: beam search with a length reward is as accurate as greedy without
-    /// hotwords, and keeping one copy of the weights halves memory.
-    fn recognizer_for(&self, wants_beam: bool) -> Arc<OfflineRecognizer> {
-        if wants_beam && !self.beam_active.load(Ordering::SeqCst) {
-            if let Some(config) = &self.beam_config {
-                let mut tried = self.beam_switch.lock().unwrap_or_else(|e| e.into_inner());
-                if !*tried && !self.beam_active.load(Ordering::SeqCst) {
-                    *tried = true;
-                    match OfflineRecognizer::create(config) {
-                        Some(beam) => {
-                            *self.recognizer.write().unwrap_or_else(|e| e.into_inner()) =
-                                Arc::new(beam);
-                            self.beam_active.store(true, Ordering::SeqCst);
-                            log::info!("hotwords present; switched to modified_beam_search");
-                        }
-                        None => log::warn!(
-                            "beam-search recognizer failed to load; hotwords stay text-only"
-                        ),
-                    }
-                }
-            }
-        }
-        Arc::clone(&self.recognizer.read().unwrap_or_else(|e| e.into_inner()))
-    }
-
-    fn create_stream(
-        &self,
-        recognizer: &OfflineRecognizer,
-        native_hotwords: Option<&str>,
-    ) -> sherpa_onnx::OfflineStream {
-        let beam = self.beam_active.load(Ordering::SeqCst);
+    fn create_stream(&self, native_hotwords: Option<&str>) -> sherpa_onnx::OfflineStream {
         let stream = match native_hotwords {
-            Some(words) if beam && self.kind == ModelKind::NemoTransducer => {
-                recognizer.create_stream_with_hotwords(words)
-            }
-            _ => recognizer.create_stream(),
+            Some(words) if self.tdt => self.recognizer.create_stream_with_hotwords(words),
+            _ => self.recognizer.create_stream(),
         };
-        if beam && self.kind == ModelKind::NemoTransducer {
+        if self.tdt {
             stream.set_option("length_reward", TDT_LENGTH_REWARD);
         }
         if self.kind == ModelKind::Qwen3Asr {
@@ -860,19 +837,18 @@ impl SttEngine {
         }
 
         let native_hotwords = self.native_hotwords(hotwords);
-        let recognizer = self.recognizer_for(native_hotwords.is_some());
 
         let streams: Vec<_> = chunks
             .iter()
             .map(|chunk| {
-                let stream = self.create_stream(&recognizer, native_hotwords.as_deref());
+                let stream = self.create_stream(native_hotwords.as_deref());
                 self.feed(&stream, chunk);
                 stream
             })
             .collect();
 
         let stream_refs: Vec<&_> = streams.iter().collect();
-        recognizer.decode_multiple_streams(&stream_refs);
+        self.recognizer.decode_multiple_streams(&stream_refs);
 
         let mut results = Vec::with_capacity(streams.len());
         for stream in &streams {
@@ -913,10 +889,9 @@ impl SttEngine {
         }
 
         let native_hotwords = self.native_hotwords(hotwords);
-        let recognizer = self.recognizer_for(native_hotwords.is_some());
-        let stream = self.create_stream(&recognizer, native_hotwords.as_deref());
+        let stream = self.create_stream(native_hotwords.as_deref());
         self.feed(&stream, audio);
-        recognizer.decode(&stream);
+        self.recognizer.decode(&stream);
 
         let result = stream
             .get_result()
@@ -960,7 +935,7 @@ mod tests {
     fn installed_offline_nemo_hotwords_are_native_safe() {
         for id in [
             crate::stt::models::PARAKEET_TDT_06B_MODEL_ID,
-            crate::stt::models::PARAKEET_UNIFIED_EN_MODEL_ID,
+            crate::stt::models::PARAKEET_TDT_ULTRA_MODEL_ID,
         ] {
             let dir = crate::stt::models::model_dir_for(id);
             if !crate::stt::models::is_model_installed(id) {
@@ -976,6 +951,20 @@ mod tests {
                 .transcribe(&vec![0.0; 6400], Some("open dictate"))
                 .is_ok());
         }
+    }
+
+    #[test]
+    fn only_tdt_transducers_use_beam_search() {
+        use crate::stt::models::*;
+        for id in [
+            PARAKEET_TDT_06B_MODEL_ID,
+            PARAKEET_TDT_V2_MODEL_ID,
+            PARAKEET_TDT_ULTRA_MODEL_ID,
+            PARAKEET_TDT_110M_TRANSDUCER_MODEL_ID,
+        ] {
+            assert!(is_tdt(&model_dir_for(id)), "{id}");
+        }
+        assert!(!is_tdt(&model_dir_for(PARAKEET_UNIFIED_EN_MODEL_ID)));
     }
 
     #[test]
