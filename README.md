@@ -96,7 +96,9 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 - **Dictionary.** Add names, jargon and acronyms. Your spelling and capitalization are applied to every transcript, and streaming models that support it are also biased toward your terms. Import and export as a text file.
 - **Snippets.** Save text you type often and insert it by voice. Templates can use `{date}`, `{time}`, `{datetime}` and `{clipboard}`. Import and export as JSON.
 - **Spoken punctuation** (optional). Say "comma", "period", "question mark" or "exclamation point" and get the symbol.
-- 🪄 **Optional AI Voice Polish** — Clean up disfluencies, remove filler words ("um", "ah"), or auto-format raw thoughts into bullet points using local SLMs or cloud LLMs (Groq).
+- 🪄 **Optional AI Voice Polish** — Clean up disfluencies, remove filler words ("um", "ah"), or turn raw thoughts into bullet points, using a server on your own computer (Ollama, LM Studio, llama.cpp or anything OpenAI-compatible) or the Groq cloud. Set it up under **Settings → AI voice polish**.
+- **Cancel a dictation** with Esc, the × on the dock, the tray menu or `opendictate --cancel`. On most Wayland windows Esc does not reach the app, so bind a desktop shortcut to the command.
+- **Your clipboard is kept.** Copied text is put back after a dictation is pasted, and dictations are marked so clipboard history can skip them (on Linux this needs Wayland and wl-clipboard 2.3 or newer). Images and files are not restored.
 
 ### History and activity
 - **History.** Every dictation with its time, length and speed. Search all of it, edit an entry, copy or re-insert it, and export to JSON or CSV. When you fix a word in History, the app offers to add it to your Dictionary.
@@ -213,7 +215,7 @@ The app checks for updates when it opens and every 12 hours while it runs. You c
 ## 🔒 Privacy Guarantee
 
 OpenDictate is built on strict local-first principles:
-- **Zero Audio Transmission**: Your voice is processed directly on your CPU/GPU and never leaves your device.
+- **Zero Audio Transmission**: Your voice is processed directly on your CPU/GPU and never leaves your device. The optional AI polish sends the transcribed text to the server you choose: Groq is a cloud service.
 - **Zero Telemetry / Analytics**: No tracking pixels, analytics beacons, or remote logging.
 - **Local Storage**: Dictionary words, snippets, and dictation history are kept in a local SQLite file in your user data directory.
 

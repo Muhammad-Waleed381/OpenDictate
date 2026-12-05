@@ -71,7 +71,10 @@ export interface Settings {
   wake_words: string;
   handsfree_silence_timeout_sec: number;
   voice_actions_enabled: boolean;
-  polish_provider: "off" | "groq" | "local_slm";
+  polish_provider: "off" | "groq" | "local_server";
+  restore_clipboard?: boolean;
+  local_polish_url?: string;
+  local_polish_model?: string;
   polish_mode: "clean" | "bullets";
   groq_api_key?: string | null;
   groq_model?: string | null;
@@ -102,6 +105,9 @@ export type SettingsPatch = Partial<
     | "wake_words"
     | "handsfree_silence_timeout_sec"
     | "voice_actions_enabled"
+    | "restore_clipboard"
+    | "local_polish_url"
+    | "local_polish_model"
     | "polish_provider"
     | "polish_mode"
     | "groq_api_key"
@@ -392,6 +398,10 @@ export function toggleHandsfree(enabled: boolean): Promise<void> {
 
 export function testGroqApiKey(apiKey: string, model?: string): Promise<string> {
   return invoke<string>("test_groq_api_key", { apiKey, model });
+}
+
+export function testLocalPolish(url: string, model: string): Promise<string> {
+  return invoke<string>("test_local_polish", { url, model });
 }
 
 export function warmupModel(engineKey: string): Promise<void> {

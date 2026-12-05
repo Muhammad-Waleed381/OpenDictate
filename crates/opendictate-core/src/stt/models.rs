@@ -152,8 +152,9 @@ const PARAKEET_EU: Languages = Languages {
     auto: true,
     forced: false,
 };
-const WHISPER_MULTI: Languages = Languages {
-    codes: &[
+/// Whisper's language codes. Large-v3 and Turbo know all of them; the older
+/// tokenizers (Base, Small) stop before the last one, Cantonese.
+const WHISPER_CODES: &[&str] = &[
         "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv",
         "it", "id", "hi", "fi", "vi", "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no",
         "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa", "lv", "bn", "sr",
@@ -161,7 +162,14 @@ const WHISPER_MULTI: Languages = Languages {
         "gl", "mr", "pa", "si", "km", "sn", "yo", "so", "af", "oc", "ka", "be", "tg", "sd", "gu",
         "am", "yi", "lo", "uz", "fo", "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl",
         "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su", "yue",
-    ],
+    ];
+const WHISPER_TURBO_LANGS: Languages = Languages {
+    codes: WHISPER_CODES,
+    auto: true,
+    forced: true,
+};
+const WHISPER_MULTI: Languages = Languages {
+    codes: WHISPER_CODES.split_at(WHISPER_CODES.len() - 1).0,
     auto: true,
     forced: true,
 };
@@ -579,7 +587,7 @@ const MODELS: &[ModelDef] = &[
         available: true,
         streaming: false,
         family: Family::Whisper,
-        languages: WHISPER_MULTI,
+        languages: WHISPER_TURBO_LANGS,
         replaced_archives: false,
     },
     ModelDef {
@@ -821,7 +829,9 @@ pub fn engine_kind(id: &str) -> ModelKind {
 /// The language to hand the engine for `id`, given the Language setting.
 /// English-only models always get "en" (a Whisper-style multilingual
 /// tokenizer would otherwise translate or garble), models that cannot take a
-/// language get "auto", and the rest get the setting.
+/// language get "auto", and the rest get the setting if they list it. A code
+/// carried over from another model must never reach the engine: sherpa-onnx
+/// exits the process on a language Whisper does not know.
 pub fn effective_language(id: &str, setting: &str) -> String {
     let Some(def) = model_def(id) else {
         return setting.to_string();
@@ -830,7 +840,7 @@ pub fn effective_language(id: &str, setting: &str) -> String {
     if def.languages.codes == ["en"] {
         return "en".to_string();
     }
-    if !def.languages.forced {
+    if !def.languages.forced || !def.languages.codes.contains(&setting) {
         return "auto".to_string();
     }
     setting.to_string()
@@ -3396,6 +3406,12 @@ mod tests {
         assert_eq!(effective_language(WHISPER_DISTIL_LARGE_V35_MODEL_ID, "de"), "en");
         assert_eq!(effective_language(WHISPER_BASE_MULTI_MODEL_ID, "de"), "de");
         assert_eq!(effective_language(WHISPER_BASE_MULTI_MODEL_ID, "auto"), "auto");
+        // Unsupported codes would exit the process inside sherpa-onnx.
+        assert_eq!(effective_language(WHISPER_BASE_MULTI_MODEL_ID, "yue"), "auto");
+        assert_eq!(effective_language(WHISPER_SMALL_MULTI_MODEL_ID, "yue"), "auto");
+        assert_eq!(effective_language(WHISPER_TURBO_MODEL_ID, "yue"), "yue");
+        assert_eq!(effective_language(WHISPER_BASE_MULTI_MODEL_ID, "fil"), "auto");
+        assert_eq!(effective_language(WHISPER_TURBO_MODEL_ID, ""), "auto");
         assert_eq!(effective_language(PARAKEET_TDT_06B_MODEL_ID, "de"), "auto");
         assert_eq!(effective_language(CANARY_180M_FLASH_MODEL_ID, "fr"), "fr");
         assert_eq!(

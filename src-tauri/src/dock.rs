@@ -397,6 +397,10 @@ pub fn set_state(app: &AppHandle, status: &str, message: Option<&str>) {
     if SESSION_ACTIVE.swap(active, Ordering::Relaxed) != active {
         apply_visibility(app);
     }
+    let dictating = app
+        .try_state::<crate::state::AppState>()
+        .is_some_and(|s| s.user_dictation_active.load(Ordering::SeqCst));
+    crate::hotkey::set_cancel_key(app, dictating || status == "transcribing");
     emit_dock_event(app, "overlay-state", payload.clone());
     let _ = app.emit("overlay-state", payload);
     crate::tray::apply_state_icon(app, status);

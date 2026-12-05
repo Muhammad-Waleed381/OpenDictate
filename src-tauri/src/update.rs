@@ -336,37 +336,42 @@ fn run(command: &mut Command, what: &str) -> Result<(), String> {
 
 /// Runs as root under pkexec. The verified package sits in the user's cache,
 /// which any process of that user can rewrite while the password prompt is
-/// open, so the script copies it into a fresh root-only directory, checks the
-/// SHA-256 again on that copy and installs only the copy.
+/// open. Root therefore never opens that path: the package arrives on stdin,
+/// opened with the user's own rights, so a swapped-in symlink cannot expose a
+/// file the user could not already read. It is written into a root-only
+/// directory, checked against the SHA-256 there, and made readable only after
+/// it matches.
 ///
-/// Every value arrives as a positional argument (`$1` package, `$2` expected
-/// SHA-256, `$3` `deb` or `rpm`); nothing is interpolated into the script.
+/// Every value arrives as a positional argument (`$1` expected SHA-256, `$2`
+/// `deb` or `rpm`); nothing is interpolated into the script.
 ///
 /// A package manager is preferred over the low-level tool because `dpkg -i`
 /// and `rpm -U` cannot fetch a dependency that a new release adds: dpkg
 /// leaves the package half-configured.
 #[cfg(unix)]
 const PRIVILEGED_INSTALL_SCRIPT: &str = r#"set -eu
-src=$1
-expected=$2
-kind=$3
+expected=$1
+kind=$2
 case "$kind" in
   deb|rpm) ;;
   *) echo "unknown package type" >&2; exit 64 ;;
 esac
+umask 077
 dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT
-# Root-owned and not writable by anyone else; readable so apt's sandbox user
-# can open the file.
-chmod 755 "$dir"
 pkg="$dir/opendictate-update.$kind"
-cp -- "$src" "$pkg"
-chmod 644 "$pkg"
+cat > "$pkg"
 actual=$(sha256sum -- "$pkg" | cut -d ' ' -f 1)
 if [ "$actual" != "$expected" ]; then
   echo "the update changed after it was verified; nothing was installed" >&2
   exit 65
 fi
+# Root-owned and not writable by anyone else; readable so apt's sandbox user
+# can open the file.
+chmod 755 "$dir"
+chmod 644 "$pkg"
+# Package scripts expect the usual umask.
+umask 022
 if [ "$kind" = deb ]; then
   if command -v apt-get >/dev/null 2>&1; then
     DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg"
@@ -385,14 +390,21 @@ fi
 "#;
 
 /// The privileged install command for a `.deb`/`.rpm`. The script is a
-/// constant and the untrusted values are separate argv entries.
+/// constant, the untrusted values are separate argv entries and the package
+/// is the command's stdin.
 #[cfg(unix)]
 fn privileged_install_command(
     program: &str,
     method: &Method,
     package: &Path,
     digest: &str,
-) -> Command {
+) -> Result<Command, String> {
+    let cannot_open = |e: std::io::Error| format!("could not open the downloaded update: {e}");
+    // Checked first: opening a FIFO would block forever.
+    if !std::fs::metadata(package).map_err(cannot_open)?.is_file() {
+        return Err("the downloaded update is not a regular file".to_string());
+    }
+    let file = std::fs::File::open(package).map_err(cannot_open)?;
     let kind = if *method == Method::Deb { "deb" } else { "rpm" };
     let mut command = Command::new(program);
     command
@@ -400,10 +412,10 @@ fn privileged_install_command(
         .arg("-c")
         .arg(PRIVILEGED_INSTALL_SCRIPT)
         .arg("opendictate-update")
-        .arg(package)
         .arg(digest)
-        .arg(kind);
-    command
+        .arg(kind)
+        .stdin(Stdio::from(file));
+    Ok(command)
 }
 
 fn install(method: &Method, package: &Path, digest: &str) -> Result<(), String> {
@@ -425,10 +437,8 @@ fn install(method: &Method, package: &Path, digest: &str) -> Result<(), String> 
                 // that, /proc/self/exe reads "… (deleted)" and the relaunch
                 // would fail.
                 let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-                let package = std::fs::canonicalize(package)
-                    .map_err(|e| format!("could not find the downloaded update: {e}"))?;
                 run(
-                    &mut privileged_install_command("pkexec", method, &package, digest),
+                    &mut privileged_install_command("pkexec", method, package, digest)?,
                     "installing the package",
                 )?;
                 return restart_with("sleep 1; exec \"$0\"", &exe);
@@ -862,7 +872,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&root);
             let bin = root.join("bin");
             std::fs::create_dir_all(&bin).unwrap();
-            for tool in ["sh", "mktemp", "chmod", "cp", "sha256sum", "cut", "rm", "cat", "touch"] {
+            for tool in ["sh", "mktemp", "chmod", "sha256sum", "cut", "rm", "cat", "touch"] {
                 let found = ["/usr/bin", "/bin"]
                     .iter()
                     .map(|dir| Path::new(dir).join(tool))
@@ -889,6 +899,7 @@ mod tests {
 
         fn run(&self, method: &Method, package: &Path, digest: &str) -> bool {
             privileged_install_command("/usr/bin/env", method, package, digest)
+                .unwrap()
                 .env_clear()
                 .env("PATH", &self.bin)
                 .env("TMPDIR", &self.root)
@@ -939,6 +950,18 @@ mod tests {
         std::fs::write(&package, "malicious").unwrap();
         assert!(!sandbox.run(&Method::Deb, &package, &sha256_hex(b"package-bytes")));
         assert_eq!(sandbox.log(), "");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_readable_regular_file_is_handed_to_the_installer() {
+        let sandbox = ScriptSandbox::new("notfile", &["apt-get"]);
+        let command = |path: &Path| {
+            privileged_install_command("/usr/bin/env", &Method::Deb, path, "0")
+        };
+        assert!(command(&sandbox.root).is_err());
+        assert!(command(&sandbox.root.join("missing.deb")).is_err());
+        assert!(command(Path::new("/dev/zero")).is_err());
     }
 
     #[cfg(target_os = "linux")]

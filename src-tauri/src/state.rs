@@ -29,6 +29,9 @@ pub struct SettingsPatch {
     pub wake_words: Option<String>,
     pub handsfree_silence_timeout_sec: Option<u32>,
     pub voice_actions_enabled: Option<bool>,
+    pub restore_clipboard: Option<bool>,
+    pub local_polish_url: Option<String>,
+    pub local_polish_model: Option<String>,
     pub polish_provider: Option<String>,
     pub polish_mode: Option<String>,
     pub groq_api_key: Option<String>,
@@ -87,6 +90,14 @@ pub struct Settings {
     pub handsfree_silence_timeout_sec: u32,
     #[serde(default = "default_voice_actions_enabled")]
     pub voice_actions_enabled: bool,
+    /// Put the user's clipboard back after pasting a dictation.
+    #[serde(default = "default_restore_clipboard")]
+    pub restore_clipboard: bool,
+    /// Base URL of an OpenAI-compatible server, such as Ollama.
+    #[serde(default = "default_local_polish_url")]
+    pub local_polish_url: String,
+    #[serde(default)]
+    pub local_polish_model: String,
     #[serde(default = "default_polish_provider")]
     pub polish_provider: String,
     #[serde(default = "default_polish_mode")]
@@ -150,6 +161,14 @@ fn default_voice_actions_enabled() -> bool {
     true
 }
 
+fn default_restore_clipboard() -> bool {
+    true
+}
+
+fn default_local_polish_url() -> String {
+    "http://localhost:11434/v1".into()
+}
+
 fn default_polish_provider() -> String {
     "off".to_string()
 }
@@ -208,6 +227,9 @@ impl Default for Settings {
             wake_words: default_wake_words(),
             handsfree_silence_timeout_sec: default_handsfree_silence_timeout_sec(),
             voice_actions_enabled: default_voice_actions_enabled(),
+            restore_clipboard: default_restore_clipboard(),
+            local_polish_url: default_local_polish_url(),
+            local_polish_model: String::new(),
             polish_provider: default_polish_provider(),
             polish_mode: default_polish_mode(),
             groq_api_key: None,

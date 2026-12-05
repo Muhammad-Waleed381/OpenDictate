@@ -7,6 +7,7 @@ export function DockButton() {
   const overlayState = useStore((s) => s.overlayState);
   const recording = useStore((s) => s.recording);
   const busy = useStore((s) => s.recordingBusy || s.recordingMode === "test");
+  const testing = useStore((s) => s.recordingMode === "test");
   const partial = useStore((s) => s.partial);
   const [error, setError] = useState<string | null>(null);
   const [flash, setFlash] = useState<"inserted" | "error" | null>(null);
@@ -155,6 +156,18 @@ export function DockButton() {
     </div>
   );
 
+  // The × lives in the pill: the idle dock window only has room for the mic.
+  const cancellable = (isRecording || isProcessing) && !testing;
+  const cancel = async () => {
+    try {
+      await useStore.getState().cancelRecording();
+    } catch (e) {
+      setError(String(e));
+      setFlash("error");
+      scheduleFlashClear(2400);
+    }
+  };
+
   const pillElement = pillLabel ? (
     <span
       className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-1.5 text-[11px] leading-none font-semibold text-white shadow-lg ring-1 ${
@@ -191,6 +204,18 @@ export function DockButton() {
             />
           ))}
         </span>
+      )}
+      {cancellable && (
+        <button
+          type="button"
+          onClick={cancel}
+          onMouseDown={(event) => event.preventDefault()}
+          className="-my-1.5 -mr-2 flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/70 hover:bg-white/15 hover:text-white"
+          aria-label="Cancel dictation"
+          title="Cancel dictation"
+        >
+          <X className="size-3" strokeWidth={3} />
+        </button>
       )}
     </span>
   ) : null;
