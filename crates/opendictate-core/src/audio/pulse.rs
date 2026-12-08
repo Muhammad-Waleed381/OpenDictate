@@ -26,12 +26,16 @@ use crate::Result;
 
 /// Prefix stored in settings for a PulseAudio-selected microphone.
 pub const PULSE_PREFIX: &str = "pulse:";
+/// Prefix stored in settings for a Bluetooth headset, followed by its card.
+pub const BLUETOOTH_PREFIX: &str = "bluez:";
 
 /// A microphone visible to PulseAudio.
 #[derive(Debug, Clone)]
 pub struct PulseSource {
     pub name: String,
     pub description: String,
+    /// Index of the sound card the source belongs to.
+    pub card: u32,
 }
 
 /// Extracts the PulseAudio source name from a stored mic id (`pulse:<name>`).
@@ -48,7 +52,6 @@ unsafe fn cstr_to_string(ptr: *const c_char) -> Option<String> {
 
 struct ListState {
     tx: mpsc::Sender<PulseSource>,
-    done: Arc<AtomicBool>,
 }
 
 extern "C" fn source_info_cb(
@@ -58,11 +61,7 @@ extern "C" fn source_info_cb(
     userdata: *mut c_void,
 ) {
     let state = unsafe { &mut *(userdata as *mut ListState) };
-    if eol != 0 {
-        state.done.store(true, Ordering::SeqCst);
-        return;
-    }
-    if info.is_null() {
+    if eol != 0 || info.is_null() {
         return;
     }
     let info = unsafe { &*info };
@@ -79,95 +78,298 @@ extern "C" fn source_info_cb(
     let description = unsafe { cstr_to_string(info.description) }
         .filter(|d| !d.is_empty())
         .unwrap_or_else(|| name.clone());
-    let _ = state.tx.send(PulseSource { name, description });
+    let _ = state.tx.send(PulseSource {
+        name,
+        description,
+        card: info.card,
+    });
 }
 
-/// Lists every non-monitor input source the PulseAudio server exposes.
+/// Connects to the server, starts one operation and waits for it to finish.
 /// Returns `None` when the server is unreachable.
-pub fn list_sources() -> Option<Vec<PulseSource>> {
+///
+/// # Safety
+/// `start` must pass the context it is given to the operation, with userdata
+/// that stays valid until this function returns.
+unsafe fn run_operation(
+    start: impl FnOnce(*mut capi::pa_context) -> *mut capi::pa_operation,
+) -> Option<()> {
     unsafe {
         let mainloop = capi::pa_mainloop_new();
         if mainloop.is_null() {
             return None;
         }
         let api = capi::pa_mainloop_get_api(mainloop);
-        // Built before the mainloop so a failure cannot leak it.
-        let name = match CString::new("opendictate-list") {
-            Ok(name) => name,
-            Err(_) => {
-                capi::pa_mainloop_free(mainloop);
-                return None;
-            }
-        };
-        let context = capi::pa_context_new(api, name.as_ptr());
+        let context = capi::pa_context_new(api, c"opendictate-query".as_ptr());
         if context.is_null() {
             capi::pa_mainloop_free(mainloop);
             return None;
         }
-        if capi::pa_context_connect(context, std::ptr::null(), 0, std::ptr::null()) < 0 {
-            capi::pa_context_unref(context);
-            capi::pa_mainloop_free(mainloop);
-            return None;
-        }
-
         let mut rv: i32 = 0;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while capi::pa_context_get_state(context) != capi::pa_context_state_t::Ready {
-            if matches!(
-                capi::pa_context_get_state(context),
-                capi::pa_context_state_t::Failed | capi::pa_context_state_t::Terminated
-            ) {
-                capi::pa_context_disconnect(context);
-                capi::pa_context_unref(context);
-                capi::pa_mainloop_free(mainloop);
-                return None;
-            }
-            if Instant::now() > deadline {
-                capi::pa_context_disconnect(context);
-                capi::pa_context_unref(context);
-                capi::pa_mainloop_free(mainloop);
-                return None;
-            }
-            capi::pa_mainloop_iterate(mainloop, 0, &mut rv);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-
-        let (tx, rx) = mpsc::channel();
-        let done = Arc::new(AtomicBool::new(false));
-        let list_state = Box::into_raw(Box::new(ListState {
-            tx,
-            done: Arc::clone(&done),
-        }));
-        let operation = capi::pa_context_get_source_info_list(
-            context,
-            Some(source_info_cb),
-            list_state as *mut c_void,
-        );
-        if operation.is_null() {
-            drop(Box::from_raw(list_state));
-            capi::pa_context_disconnect(context);
-            capi::pa_context_unref(context);
-            capi::pa_mainloop_free(mainloop);
-            return None;
-        }
-
-        let deadline = Instant::now() + Duration::from_secs(3);
-        let mut sources = Vec::new();
-        while !done.load(Ordering::SeqCst) && Instant::now() < deadline {
-            capi::pa_mainloop_iterate(mainloop, 0, &mut rv);
-            std::thread::sleep(Duration::from_millis(5));
-            while let Ok(source) = rx.try_recv() {
-                sources.push(source);
+        let mut result = None;
+        if capi::pa_context_connect(context, std::ptr::null(), 0, std::ptr::null()) >= 0 {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let ready = loop {
+                match capi::pa_context_get_state(context) {
+                    capi::pa_context_state_t::Ready => break true,
+                    capi::pa_context_state_t::Failed | capi::pa_context_state_t::Terminated => {
+                        break false
+                    }
+                    _ if Instant::now() > deadline => break false,
+                    _ => {
+                        capi::pa_mainloop_iterate(mainloop, 0, &mut rv);
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            };
+            let operation = if ready {
+                start(context)
+            } else {
+                std::ptr::null_mut()
+            };
+            if !operation.is_null() {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while capi::pa_operation_get_state(operation) == capi::pa_operation_state_t::Running
+                    && Instant::now() < deadline
+                {
+                    capi::pa_mainloop_iterate(mainloop, 0, &mut rv);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                // Cancel callbacks before the caller releases their userdata.
+                capi::pa_operation_cancel(operation);
+                capi::pa_operation_unref(operation);
+                result = Some(());
             }
         }
-        // Cancel callbacks before releasing their userdata, including timeout paths.
-        capi::pa_operation_cancel(operation);
-        capi::pa_operation_unref(operation);
         capi::pa_context_disconnect(context);
         capi::pa_context_unref(context);
         capi::pa_mainloop_free(mainloop);
-        drop(Box::from_raw(list_state));
-        Some(sources)
+        result
+    }
+}
+
+/// Lists every non-monitor input source the PulseAudio server exposes.
+/// Returns `None` when the server is unreachable.
+pub fn list_sources() -> Option<Vec<PulseSource>> {
+    let (tx, rx) = mpsc::channel();
+    let mut state = ListState { tx };
+    let userdata = &mut state as *mut ListState as *mut c_void;
+    unsafe {
+        run_operation(|context| {
+            capi::pa_context_get_source_info_list(context, Some(source_info_cb), userdata)
+        })?;
+    }
+    Some(rx.try_iter().collect())
+}
+
+// ---- Bluetooth headsets ----------------------------------------------------
+//
+// A headset playing music is in the A2DP profile, which has no microphone, so
+// no source exists for it. Recording from it means switching its card to a
+// headset profile first, and back afterwards.
+
+/// A connected Bluetooth device that has a microphone.
+#[derive(Debug, Clone)]
+pub struct BluetoothMic {
+    /// Card name, such as `bluez_card.AA_BB_CC_DD_EE_FF`.
+    pub card: String,
+    pub label: String,
+    pub index: u32,
+    /// The best profile that offers a microphone.
+    headset_profile: String,
+    active_profile: String,
+    active_has_mic: bool,
+}
+
+struct CardProfile {
+    name: String,
+    sources: u32,
+    priority: u32,
+    available: bool,
+}
+
+fn best_mic_profile(profiles: &[CardProfile]) -> Option<&CardProfile> {
+    profiles
+        .iter()
+        .filter(|p| p.sources > 0 && p.available)
+        .max_by_key(|p| p.priority)
+}
+
+/// Whether a sink or source name belongs to the card. PipeWire and PulseAudio
+/// name them after the device address, with underscores or colons.
+fn belongs_to_card(node: &str, card: &str) -> bool {
+    card.strip_prefix("bluez_card.").is_some_and(|address| {
+        node.starts_with("bluez_")
+            && (node.contains(address) || node.contains(&address.replace('_', ":")))
+    })
+}
+
+extern "C" fn card_info_cb(
+    _context: *mut capi::pa_context,
+    info: *const capi::pa_card_info,
+    eol: i32,
+    userdata: *mut c_void,
+) {
+    if eol != 0 || info.is_null() {
+        return;
+    }
+    let cards = unsafe { &mut *(userdata as *mut Vec<BluetoothMic>) };
+    let info = unsafe { &*info };
+    let Some(card) = (unsafe { cstr_to_string(info.name) }) else {
+        return;
+    };
+    if !card.starts_with("bluez_card.") || info.profiles2.is_null() {
+        return;
+    }
+    let read = |profile: *const capi::pa_card_profile_info2| {
+        let profile = unsafe { profile.as_ref() }?;
+        Some(CardProfile {
+            name: unsafe { cstr_to_string(profile.name) }?,
+            sources: profile.n_sources,
+            priority: profile.priority,
+            available: profile.available != 0,
+        })
+    };
+    let profiles: Vec<CardProfile> = (0..info.n_profiles as usize)
+        .filter_map(|i| read(unsafe { *info.profiles2.add(i) }))
+        .collect();
+    let (Some(best), Some(active)) = (best_mic_profile(&profiles), read(info.active_profile2))
+    else {
+        return;
+    };
+    let label = unsafe {
+        cstr_to_string(capi::pa_proplist_gets(
+            info.proplist,
+            c"device.description".as_ptr(),
+        ))
+    }
+    .unwrap_or_else(|| card.clone());
+    cards.push(BluetoothMic {
+        label,
+        index: info.index,
+        headset_profile: best.name.clone(),
+        active_has_mic: active.sources > 0,
+        active_profile: active.name,
+        card,
+    });
+}
+
+/// Connected Bluetooth devices that have a microphone.
+pub fn bluetooth_mics() -> Vec<BluetoothMic> {
+    let mut cards: Vec<BluetoothMic> = Vec::new();
+    let userdata = &mut cards as *mut _ as *mut c_void;
+    unsafe {
+        run_operation(|context| {
+            capi::pa_context_get_card_info_list(context, Some(card_info_cb), userdata)
+        });
+    }
+    cards
+}
+
+extern "C" fn default_sink_cb(
+    _context: *mut capi::pa_context,
+    info: *const capi::pa_server_info,
+    userdata: *mut c_void,
+) {
+    if let Some(info) = unsafe { info.as_ref() } {
+        let sink = unsafe { &mut *(userdata as *mut Option<String>) };
+        *sink = unsafe { cstr_to_string(info.default_sink_name) };
+    }
+}
+
+/// The Bluetooth headset the user is listening through, if it has a mic.
+pub fn headset_in_use() -> Option<BluetoothMic> {
+    let mics = bluetooth_mics();
+    if mics.is_empty() {
+        return None;
+    }
+    let mut sink: Option<String> = None;
+    let userdata = &mut sink as *mut _ as *mut c_void;
+    unsafe {
+        run_operation(|context| {
+            capi::pa_context_get_server_info(context, Some(default_sink_cb), userdata)
+        });
+    }
+    let sink = sink?;
+    mics.into_iter()
+        .find(|mic| belongs_to_card(&sink, &mic.card))
+}
+
+fn set_card_profile(card: &str, profile: &str) -> Result<()> {
+    extern "C" fn done(_: *mut capi::pa_context, success: i32, userdata: *mut c_void) {
+        unsafe { *(userdata as *mut bool) = success != 0 };
+    }
+    let invalid = |_| CoreError::Audio("invalid Bluetooth card name".into());
+    let c_card = CString::new(card).map_err(invalid)?;
+    let c_profile = CString::new(profile).map_err(invalid)?;
+    let mut ok = false;
+    let userdata = &mut ok as *mut bool as *mut c_void;
+    unsafe {
+        run_operation(|context| {
+            capi::pa_context_set_card_profile_by_name(
+                context,
+                c_card.as_ptr(),
+                c_profile.as_ptr(),
+                Some(done),
+                userdata,
+            )
+        });
+    }
+    if ok {
+        Ok(())
+    } else {
+        Err(CoreError::Audio(format!(
+            "could not switch {card} to {profile}"
+        )))
+    }
+}
+
+/// Puts a headset back into its earlier profile when dropped.
+pub(crate) struct ProfileRestore {
+    card: String,
+    profile: String,
+}
+
+impl Drop for ProfileRestore {
+    fn drop(&mut self) {
+        if let Err(error) = set_card_profile(&self.card, &self.profile) {
+            log::warn!("{error}");
+        }
+    }
+}
+
+/// Makes the headset's microphone available and returns its source name.
+pub(crate) fn open_bluetooth_mic(card: &str) -> Result<(String, Option<ProfileRestore>)> {
+    let mic = bluetooth_mics()
+        .into_iter()
+        .find(|mic| mic.card == card)
+        .ok_or_else(|| CoreError::Audio(format!("Bluetooth headset {card} is not connected")))?;
+    let restore = if mic.active_has_mic {
+        None
+    } else {
+        set_card_profile(&mic.card, &mic.headset_profile)?;
+        Some(ProfileRestore {
+            card: mic.card.clone(),
+            profile: mic.active_profile.clone(),
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let source = list_sources().and_then(|sources| {
+            sources
+                .into_iter()
+                .find(|s| s.card == mic.index || belongs_to_card(&s.name, &mic.card))
+        });
+        if let Some(source) = source {
+            return Ok((source.name, restore));
+        }
+        if Instant::now() > deadline {
+            return Err(CoreError::Audio(format!(
+                "{} did not offer a microphone",
+                mic.label
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -523,6 +725,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn headset_profile_is_the_best_available_one_with_a_mic() {
+        let profile = |name: &str, sources, priority, available| CardProfile {
+            name: name.into(),
+            sources,
+            priority,
+            available,
+        };
+        let profiles = [
+            profile("a2dp-sink", 0, 40, true),
+            profile("headset-head-unit-cvsd", 1, 20, true),
+            profile("headset-head-unit", 1, 30, true),
+            profile("unavailable", 1, 99, false),
+        ];
+        assert_eq!(
+            best_mic_profile(&profiles).map(|p| p.name.as_str()),
+            Some("headset-head-unit")
+        );
+        assert!(best_mic_profile(&profiles[..1]).is_none());
+    }
+
+    #[test]
+    fn nodes_are_matched_to_their_bluetooth_card() {
+        let card = "bluez_card.41_42_F3_93_CC_E9";
+        assert!(belongs_to_card("bluez_output.41_42_F3_93_CC_E9.1", card));
+        assert!(belongs_to_card("bluez_input.41:42:F3:93:CC:E9", card));
+        assert!(!belongs_to_card("bluez_output.00_11_22_33_44_55.1", card));
+        assert!(!belongs_to_card("alsa_output.pci-0000.analog-stereo", card));
+    }
+
+    #[test]
     fn stalled_pulse_setup_observes_cancellation() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -594,6 +826,7 @@ mod tests {
         let s = PulseSource {
             name: "alsa_input.pci-0000_00_1f.3.analog-stereo".to_string(),
             description: "Built-in Audio Analog Stereo".to_string(),
+            card: 0,
         };
         assert_eq!(
             pulse_source_name(&format!("{}{}", PULSE_PREFIX, s.name)),

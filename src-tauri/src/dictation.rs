@@ -3,6 +3,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
+use opendictate_core::audio::headset::{headset_in_use, Headset};
 use opendictate_core::audio::vad::{
     apply_vad, sensitivity_to_energy_threshold, sensitivity_to_silero_threshold, SileroVad,
 };
@@ -73,19 +74,31 @@ fn play_sound(state: &AppState, event: crate::audio::SoundEvent) {
 }
 
 fn start_capture(state: &AppState) -> Result<(), String> {
-    let mic = state
-        .settings
-        .lock()
-        .map_err(|e| e.to_string())?
-        .mic
-        .clone();
+    let (mic, handsfree) = {
+        let settings = state.settings.lock().map_err(|e| e.to_string())?;
+        (settings.mic.clone(), settings.handsfree_mode)
+    };
     match mic {
         Some(name) if !name.is_empty() && name != "default" => {
             state.recorder.start_with_name(&name)
         }
-        _ => state.recorder.start(),
+        _ => match automatic_headset(handsfree) {
+            Some(headset) => state.recorder.start_with_name(&headset.id),
+            None => state.recorder.start(),
+        },
     }
     .map_err(|e| e.to_string())
+}
+
+/// The Bluetooth headset the automatic microphone choice would record from,
+/// Not in Handsfree mode: it keeps the microphone open,
+/// which would hold the headset in its low-quality call mode.
+pub(crate) fn automatic_headset(handsfree: bool) -> Option<Headset> {
+    if handsfree {
+        None
+    } else {
+        headset_in_use()
+    }
 }
 
 fn cancel_capture(state: &AppState) -> Result<(), String> {

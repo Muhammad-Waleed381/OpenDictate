@@ -10,8 +10,14 @@ use crate::state::{AppState, ModelsStatus, TranscriptResult};
 /// Enumeration can wait seconds on a stuck audio server, so it stays off the
 /// main thread.
 #[tauri::command]
-pub async fn list_mics() -> Result<Vec<opendictate_core::audio::MicDevice>, String> {
-    tauri::async_runtime::spawn_blocking(enumerate_mics)
+pub async fn list_mics(app: AppHandle) -> Result<Vec<opendictate_core::audio::MicDevice>, String> {
+    let handsfree = app
+        .state::<AppState>()
+        .settings
+        .lock()
+        .map_err(|e| e.to_string())?
+        .handsfree_mode;
+    tauri::async_runtime::spawn_blocking(move || enumerate_mics(handsfree))
         .await
         .map_err(|e| format!("microphone list worker failed: {e}"))
 }
@@ -28,19 +34,37 @@ pub fn hold_to_talk_supported(state: State<AppState>) -> bool {
     crate::hotkey::hold_to_talk_supported(&hotkey)
 }
 
-fn enumerate_mics() -> Vec<opendictate_core::audio::MicDevice> {
+fn enumerate_mics(handsfree: bool) -> Vec<opendictate_core::audio::MicDevice> {
     use opendictate_core::audio::MicDevice;
 
     let mut mics = vec![MicDevice {
         id: "default".to_string(),
-        label: "System default".to_string(),
+        label: dictation::automatic_headset(handsfree).map_or_else(
+            || "System default".to_string(),
+            |headset| format!("Automatic ({})", headset.name),
+        ),
     }];
 
     // Prefer PulseAudio sources when the server is reachable: they cover every
     // mic the OS can access (built-in, USB, Bluetooth), which cpal/ALSA cannot.
     #[cfg(target_os = "linux")]
     if let Some(sources) = opendictate_core::audio::pulse::list_sources() {
-        if !sources.is_empty() {
+        let headsets = opendictate_core::audio::pulse::bluetooth_mics();
+        for headset in &headsets {
+            mics.push(MicDevice {
+                id: format!(
+                    "{}{}",
+                    opendictate_core::audio::pulse::BLUETOOTH_PREFIX,
+                    headset.card
+                ),
+                label: format!("{} (Bluetooth)", headset.label),
+            });
+        }
+        if !sources.is_empty() || !headsets.is_empty() {
+            // A headset in call mode also shows up as a source: list it once.
+            let sources = sources
+                .into_iter()
+                .filter(|s| !headsets.iter().any(|h| h.index == s.card));
             for s in sources {
                 mics.push(MicDevice {
                     id: format!("{}{}", opendictate_core::audio::pulse::PULSE_PREFIX, s.name),

@@ -90,6 +90,9 @@ pub struct AudioRecorder {
     started_at: Arc<Mutex<Option<Instant>>>,
     capture_error: Arc<Mutex<Option<String>>>,
     lifecycle: Mutex<()>,
+    /// Set while a Bluetooth headset is switched to its microphone profile.
+    #[cfg(target_os = "linux")]
+    headset: Mutex<Option<crate::audio::pulse::ProfileRestore>>,
 }
 
 impl Default for AudioRecorder {
@@ -190,6 +193,8 @@ impl AudioRecorder {
             started_at: Arc::new(Mutex::new(None)),
             capture_error: Arc::new(Mutex::new(None)),
             lifecycle: Mutex::new(()),
+            #[cfg(target_os = "linux")]
+            headset: Mutex::new(None),
         }
     }
 
@@ -205,6 +210,7 @@ impl AudioRecorder {
     ///
     ///   - `"default"` / empty → the system default input (cpal/ALSA).
     ///   - `"pulse:<source>"` → that exact PulseAudio source (Linux).
+    ///   - `"bluez:<card>"` → that Bluetooth headset (Linux).
     ///   - anything else → a cpal device name, falling back to the default.
     pub fn start_with_name(&self, id: &str) -> Result<()> {
         let trimmed = id.trim();
@@ -219,7 +225,49 @@ impl AudioRecorder {
                 return fall_back_to_default(source, self.start_pulse(source), || self.start());
             }
         }
+        #[cfg(target_os = "linux")]
+        if let Some(card) = trimmed.strip_prefix(crate::audio::pulse::BLUETOOTH_PREFIX) {
+            return fall_back_to_default(card, self.start_bluetooth(card), || self.start());
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if crate::audio::headset::is_bluetooth_mic(trimmed) {
+            self.start_with_cpal_name(trimmed)?;
+            self.wait_for_sound();
+            return Ok(());
+        }
         self.start_with_cpal_name(trimmed)
+    }
+
+    /// A Bluetooth headset delivers silence for a moment after its microphone
+    /// is opened. Waits for sound (at most two seconds), so that the app does
+    /// not say it is listening before it can hear.
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    fn wait_for_sound(&self) {
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        while Instant::now() < deadline
+            && !self
+                .buffer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .samples
+                .iter()
+                .any(|sample| *sample != 0.0)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Records from a Bluetooth headset, switching it to a profile with a
+    /// microphone until the recording stops.
+    #[cfg(target_os = "linux")]
+    fn start_bluetooth(&self, card: &str) -> Result<()> {
+        let (source, restore) = crate::audio::pulse::open_bluetooth_mic(card)?;
+        self.start_pulse(&source)?;
+        if let Some(restore) = restore {
+            *self.headset.lock().unwrap_or_else(|e| e.into_inner()) = Some(restore);
+            self.wait_for_sound();
+        }
+        Ok(())
     }
 
     /// PulseAudio capture from a named source (Linux).
@@ -463,6 +511,9 @@ impl AudioRecorder {
         }
         self.stop_signal.store(true, Ordering::SeqCst);
         self.release_stream();
+        // Only after the stream is gone: the headset's source goes with it.
+        #[cfg(target_os = "linux")]
+        self.headset.lock().unwrap_or_else(|e| e.into_inner()).take();
         *self.started_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.state.store(STATE_IDLE, Ordering::SeqCst);
         Ok(())

@@ -1,4 +1,5 @@
 pub mod capture;
+pub mod headset;
 pub mod vad;
 
 #[cfg(target_os = "linux")]
