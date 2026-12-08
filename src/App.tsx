@@ -163,6 +163,18 @@ export function MainApp() {
     useStore.getState().refreshAll().catch(() => {});
   }, []);
 
+  // Headsets come and go while the app is open.
+  useEffect(() => {
+    const refreshMics = () => {
+      api
+        .listMics()
+        .then((mics) => useStore.getState().setMics(mics))
+        .catch(() => {});
+    };
+    window.addEventListener("focus", refreshMics);
+    return () => window.removeEventListener("focus", refreshMics);
+  }, []);
+
   // In-app links such as "Change model" navigate by hash.
   useEffect(() => {
     const onHashChange = () => {

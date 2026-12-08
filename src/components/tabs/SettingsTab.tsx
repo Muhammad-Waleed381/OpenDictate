@@ -243,7 +243,7 @@ const DOCK_VISIBILITY: Record<api.DockVisibility, string> = {
 };
 
 const micLabel = (mic: string | null, mics: api.MicDevice[]): string => {
-  if (mic === null) return "System default";
+  if (mic === null) return mics.find((m) => m.id === "default")?.label ?? "System default";
   const found = mics.find((m) => m.id === mic);
   return found?.label ?? mic;
 };
