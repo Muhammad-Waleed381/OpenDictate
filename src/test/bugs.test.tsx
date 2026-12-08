@@ -741,8 +741,12 @@ describe("interaction regressions", () => {
       // re-renders nearly 3,000 of them.
       act(() => { for (let i = 0; i < 8; i++) scrollListEnd(); });
       expect(rows()).toBe(500);
-      fireEvent.click(screen.getByText("Show older dictations"));
-      await waitFor(() => expect(screen.queryByText("Loading…")).not.toBeInTheDocument());
+      // Inside act, so the page has arrived and the list end is being watched
+      // again before the next scroll. Waiting for the DOM alone can win that race.
+      await act(async () => {
+        fireEvent.click(screen.getByText("Show older dictations"));
+      });
+      expect(screen.queryByText("Loading…")).not.toBeInTheDocument();
       expect(ipc.invoke).toHaveBeenCalledWith("get_history_before", { beforeId: 501 });
       act(() => (globalThis as unknown as { scrollListEnd: () => void }).scrollListEnd());
       expect(screen.getByText("an older note")).toBeInTheDocument();
