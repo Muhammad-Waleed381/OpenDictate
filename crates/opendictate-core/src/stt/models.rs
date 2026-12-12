@@ -40,6 +40,12 @@ pub const WHISPER_DISTIL_LARGE_V35_MODEL_ID: &str = "whisper-distil-large-v3.5";
 /// [`FASTCONFORMER_STREAMING_80MS_MODEL_ID`]).
 pub const OMNILINGUAL_ASR_MODEL_ID: &str = "omnilingual-asr-1600-languages-300m-ctc-int8";
 pub const COHERE_TRANSCRIBE_MODEL_ID: &str = "cohere-transcribe-14-lang-int8";
+pub const COHERE_TRANSCRIBE_2_MODEL_ID: &str = "cohere-transcribe-2.0";
+pub const COHERE_TRANSCRIBE_2_NANO_MODEL_ID: &str = "cohere-transcribe-2.0-nano";
+/// Language models for the built-in AI polish, run by `crate::llm`.
+pub const QWEN35_08B_MODEL_ID: &str = "qwen3.5-0.8b";
+pub const QWEN35_2B_MODEL_ID: &str = "qwen3.5-2b";
+pub const DEFAULT_POLISH_MODEL_ID: &str = QWEN35_08B_MODEL_ID;
 pub const CANARY_180M_FLASH_MODEL_ID: &str = "canary-180m-flash-int8";
 pub const QWEN3_ASR_MODEL_ID: &str = "qwen3-asr-0.6b-int8";
 pub const MOONSHINE_TINY_MODEL_ID: &str = "moonshine-tiny-en";
@@ -119,6 +125,11 @@ enum Family {
     Qwen3,
     Moonshine,
     SenseVoice,
+    /// One GGUF file run by transcribe.cpp instead of sherpa-onnx.
+    Ggml,
+    /// A GGUF language model for the built-in AI polish. Installing one also
+    /// installs llama.cpp's server, which runs it.
+    Llm,
     StreamingTransducer,
     StreamingCtc,
     Caption,
@@ -179,6 +190,11 @@ const COHERE_LANGS: Languages = Languages {
     ],
     auto: false,
     forced: true,
+};
+/// Cohere Transcribe 2 also detects the language by itself.
+const COHERE_2_LANGS: Languages = Languages {
+    auto: true,
+    ..COHERE_LANGS
 };
 const CANARY_LANGS: Languages = Languages {
     codes: super::engine::CANARY_LANGUAGES,
@@ -650,6 +666,71 @@ const MODELS: &[ModelDef] = &[
         languages: COHERE_LANGS,
         replaced_archives: false,
     },
+    // GGUF conversions by the transcribe.cpp authors, pinned to a commit of
+    // each repository. Q4_K_M scores the same word error rate as Q8_0 on
+    // LibriSpeech test-clean (1.59 % Nano, 1.38 % against 1.37 % the 2B).
+    ModelDef {
+        id: COHERE_TRANSCRIBE_2_NANO_MODEL_ID,
+        name: "Cohere Transcribe 2 Nano",
+        kind: "stt",
+        engine_key: Some("cohere2"),
+        company: Some("Cohere"),
+        size_bytes: 334_728_224,
+        url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+        sha256: Some("96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81"),
+        available: true,
+        streaming: false,
+        family: Family::Ggml,
+        languages: COHERE_2_LANGS,
+        replaced_archives: false,
+    },
+    ModelDef {
+        id: COHERE_TRANSCRIBE_2_MODEL_ID,
+        name: "Cohere Transcribe 2",
+        kind: "stt",
+        engine_key: Some("cohere2"),
+        company: Some("Cohere"),
+        size_bytes: 1_404_711_296,
+        url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q4_K_M.gguf",
+        sha256: Some("27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890"),
+        available: true,
+        streaming: false,
+        family: Family::Ggml,
+        languages: COHERE_2_LANGS,
+        replaced_archives: false,
+    },
+    // Qwen3.5 (Apache-2.0) in Unsloth's Q4_K_M quantisation, pinned to a
+    // commit of each repository.
+    ModelDef {
+        id: QWEN35_08B_MODEL_ID,
+        name: "Qwen3.5 0.8B",
+        kind: "llm",
+        engine_key: None,
+        company: Some("Qwen"),
+        size_bytes: 532_517_120,
+        url: "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0/Qwen3.5-0.8B-Q4_K_M.gguf",
+        sha256: Some("bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"),
+        available: true,
+        streaming: false,
+        family: Family::Llm,
+        languages: NONE,
+        replaced_archives: false,
+    },
+    ModelDef {
+        id: QWEN35_2B_MODEL_ID,
+        name: "Qwen3.5 2B",
+        kind: "llm",
+        engine_key: None,
+        company: Some("Qwen"),
+        size_bytes: 1_280_835_840,
+        url: "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/f6d5376be1edb4d416d56da11e5397a961aca8ae/Qwen3.5-2B-Q4_K_M.gguf",
+        sha256: Some("aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"),
+        available: true,
+        streaming: false,
+        family: Family::Llm,
+        languages: NONE,
+        replaced_archives: false,
+    },
     ModelDef {
         id: WHISPER_MEDIUM_MODEL_ID,
         name: "Whisper Medium (en)",
@@ -805,6 +886,11 @@ pub fn is_omnilingual_model(id: &str) -> bool {
     family(id) == Some(Family::Omnilingual)
 }
 
+/// A language model for the built-in AI polish.
+pub fn is_language_model(id: &str) -> bool {
+    family(id) == Some(Family::Llm)
+}
+
 pub fn is_cohere_model(id: &str) -> bool {
     family(id) == Some(Family::Cohere)
 }
@@ -822,6 +908,7 @@ pub fn engine_kind(id: &str) -> ModelKind {
         Some(Family::Qwen3) => ModelKind::Qwen3Asr,
         Some(Family::Moonshine) => ModelKind::Moonshine,
         Some(Family::SenseVoice) => ModelKind::SenseVoice,
+        Some(Family::Ggml) => ModelKind::Ggml,
         _ => ModelKind::NemoCtc,
     }
 }
@@ -1111,6 +1198,18 @@ fn is_moonshine_ready_in(dir: &Path) -> bool {
         && valid_file_size(&dir.join("tokens.txt"), TOKENS_MIN_BYTES).is_some()
 }
 
+/// A GGUF file starts with the bytes `GGUF`.
+fn is_gguf_ready_in(dir: &Path) -> bool {
+    let path = super::ggml::model_path(dir);
+    valid_file_size(&path, MODEL_MIN_BYTES).is_some()
+        && std::fs::File::open(&path)
+            .and_then(|mut file| {
+                let mut magic = [0u8; 4];
+                file.read_exact(&mut magic).map(|()| magic)
+            })
+            .is_ok_and(|magic| &magic == b"GGUF")
+}
+
 pub fn is_omnilingual_ready(id: &str) -> bool {
     is_nemo_ctc_ready_in(&model_dir_for(id))
 }
@@ -1145,6 +1244,8 @@ fn is_model_ready_in(id: &str, dir: &Path) -> bool {
         Family::Cohere | Family::Canary => is_encoder_decoder_ready_in(dir),
         Family::Qwen3 => is_qwen3_ready_in(dir),
         Family::Moonshine => is_moonshine_ready_in(dir),
+        Family::Ggml => is_gguf_ready_in(dir),
+        Family::Llm => is_gguf_ready_in(dir) && crate::llm::is_runtime_ready(),
         Family::Vad => false,
     }
 }
@@ -1298,7 +1399,14 @@ pub fn catalog() -> Vec<ModelInfo> {
             size_bytes: def.size_bytes,
             disk_bytes: model_disk_bytes(def.id),
             installed: is_model_installed(def.id),
-            available: def.available,
+            // transcribe.cpp needs AVX2 on x86 (see `ggml::cpu_supported`),
+            // and llama.cpp publishes servers for some platforms only.
+            available: def.available
+                && match def.family {
+                    Family::Ggml => super::ggml::cpu_supported(),
+                    Family::Llm => crate::llm::runtime_supported(),
+                    _ => true,
+                },
             streaming: def.streaming,
             languages: def.languages.codes.iter().map(|c| c.to_string()).collect(),
             language_auto: def.languages.auto,
@@ -1326,7 +1434,7 @@ fn copy_model_file(src: &Path, dst: &Path) -> std::io::Result<()> {
 /// How long a download may go without receiving a byte before the attempt is
 /// abandoned (and resumed). GitHub's CDN stalls for several seconds at times;
 /// 5 s restarted large downloads that would have recovered.
-const DOWNLOAD_INACTIVITY: std::time::Duration = std::time::Duration::from_secs(30);
+pub(crate) const DOWNLOAD_INACTIVITY: std::time::Duration = std::time::Duration::from_secs(30);
 /// Attempts per download; later attempts resume with an HTTP Range request.
 const DOWNLOAD_ATTEMPTS: usize = 4;
 #[cfg(not(test))]
@@ -1336,12 +1444,12 @@ const DOWNLOAD_BACKOFF_MS: [u64; DOWNLOAD_ATTEMPTS - 1] = [10, 20, 40];
 
 /// What a finished download must match.
 #[derive(Clone, Copy)]
-struct Expected<'a> {
-    sha256: &'a str,
-    size: u64,
+pub(crate) struct Expected<'a> {
+    pub sha256: &'a str,
+    pub size: u64,
 }
 
-fn cancelled_error() -> CoreError {
+pub(crate) fn cancelled_error() -> CoreError {
     CoreError::Download("download cancelled by user".to_string())
 }
 
@@ -1397,7 +1505,7 @@ fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
 /// Downloads `url` to `dest` through `<dest>.part`, retrying with backoff and
 /// resuming with HTTP Range after a dropped connection or a stall. With
 /// `expected`, the size and SHA-256 must match before `dest` is written.
-fn download_verified(
+pub(crate) fn download_verified(
     url: &str,
     dest: &Path,
     expected: Option<Expected<'_>>,
@@ -1662,7 +1770,7 @@ fn download_verified(
     Ok(())
 }
 
-fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     if let Ok(rd) = std::fs::read_dir(dir) {
         for entry in rd.flatten() {
             let path = entry.path();
@@ -2030,7 +2138,8 @@ fn placer_for(id: &str) -> Option<Placer> {
         Family::Cohere | Family::Canary => place_encoder_decoder,
         Family::Qwen3 => place_qwen3,
         Family::Moonshine => place_moonshine,
-        Family::Vad => return None,
+        // A single file, installed by `install_single_file`.
+        Family::Ggml | Family::Llm | Family::Vad => return None,
     })
 }
 
@@ -2150,9 +2259,82 @@ fn install_catalog_model(
 ) -> Result<()> {
     let def = model_def(id).ok_or_else(|| CoreError::Download(format!("unknown model '{id}'")))?;
     clean_install_artifacts(id);
-    let result = download_and_install(id, def.url, expected_for(def), on_progress, is_cancelled);
+    let result = if def.family == Family::Ggml {
+        install_single_file(def, on_progress, is_cancelled)
+    } else if def.family == Family::Llm {
+        install_language_model(def, on_progress, is_cancelled)
+    } else {
+        download_and_install(id, def.url, expected_for(def), on_progress, is_cancelled)
+    };
     clean_install_artifacts(id);
     result
+}
+
+/// Installs llama.cpp's server when it is missing, then the model, with one
+/// progress bar for both.
+fn install_language_model(
+    def: &ModelDef,
+    on_progress: &mut dyn FnMut(&str, u64, u64),
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
+    let id = def.id;
+    let runtime = if crate::llm::is_runtime_ready() {
+        0
+    } else {
+        crate::llm::runtime_download_size()
+    };
+    let total = runtime + def.size_bytes;
+    if runtime > 0 {
+        crate::llm::install_runtime(&mut |received, _| on_progress(id, received, total), is_cancelled)?;
+    }
+    install_single_file(
+        def,
+        &mut |id, received, _| on_progress(id, runtime + received, total),
+        is_cancelled,
+    )
+}
+
+/// Downloads a model that is one file (a GGUF) into the staging directory,
+/// checks it and renames the directory into place.
+fn install_single_file(
+    def: &ModelDef,
+    on_progress: &mut dyn FnMut(&str, u64, u64),
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
+    let id = def.id;
+    let staging = staging_dir_for(id);
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging).map_err(CoreError::Io)?;
+    }
+    std::fs::create_dir_all(&staging).map_err(CoreError::Io)?;
+    let result = (|| {
+        let dest = super::ggml::model_path(&staging);
+        log::info!("downloading {} -> {}", def.url, dest.display());
+        download_verified(
+            def.url,
+            &dest,
+            expected_for(def),
+            &mut |received, total| on_progress(id, received, total),
+            is_cancelled,
+            DOWNLOAD_INACTIVITY,
+        )?;
+        if is_cancelled() {
+            return Err(cancelled_error());
+        }
+        if !is_model_ready_in(id, &staging) {
+            return Err(CoreError::Download(format!(
+                "download of {id} did not produce a usable model"
+            )));
+        }
+        std::fs::write(staging.join(SOURCE_MARKER), archive_name(def.url)).map_err(CoreError::Io)?;
+        swap_into_place(id, &staging, &model_dir_for(id))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    result?;
+    log::info!("installed {id} -> {}", model_dir_for(id).display());
+    Ok(())
 }
 
 /// The default model tries its int8 archive, then the fp32 one. The error
@@ -2464,6 +2646,10 @@ pub fn remove_model_with_cancel(id: &str, is_cancelled: &dyn Fn() -> bool) -> Re
 
 fn remove_model_unlocked(id: &str) -> Result<()> {
     let path = checked_model_path(id)?;
+    if family(id) == Some(Family::Llm) {
+        // The server keeps the file open (Windows refuses to delete it).
+        crate::llm::stop_serving(id);
+    }
     clean_install_artifacts(id);
     if !path.exists() {
         return Ok(());
@@ -2474,6 +2660,12 @@ fn remove_model_unlocked(id: &str) -> Result<()> {
         std::fs::remove_file(&path).map_err(CoreError::Io)?;
     }
     log::info!("removed model {id} ({})", path.display());
+    let any_language_model = MODELS
+        .iter()
+        .any(|m| m.family == Family::Llm && is_gguf_ready_in(&model_dir_for(m.id)));
+    if family(id) == Some(Family::Llm) && !any_language_model {
+        crate::llm::remove_runtime();
+    }
     Ok(())
 }
 
@@ -3362,6 +3554,22 @@ mod tests {
     }
 
     #[test]
+    fn a_gguf_model_needs_its_magic_and_size() {
+        let dir = std::env::temp_dir().join(format!("od-gguf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = super::super::ggml::model_path(&dir);
+        let mut bytes = vec![0u8; MODEL_MIN_BYTES as usize + 16];
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(!is_gguf_ready_in(&dir), "no magic");
+        bytes[..4].copy_from_slice(b"GGUF");
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(is_gguf_ready_in(&dir));
+        std::fs::write(&path, b"GGUF").unwrap();
+        assert!(!is_gguf_ready_in(&dir), "truncated");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn every_catalog_entry_is_pinned_and_dispatchable() {
         for def in MODELS {
             if let Some(sha) = def.sha256 {
@@ -3369,11 +3577,25 @@ mod tests {
                 assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()), "{}", def.id);
             }
             assert!(def.size_bytes > 0, "{}", def.id);
+            if matches!(def.family, Family::Ggml | Family::Llm) {
+                // One file from Hugging Face, pinned to a commit and a digest.
+                let rest = def.url.strip_prefix("https://huggingface.co/").unwrap();
+                let revision = rest.split('/').nth(3).unwrap();
+                assert_eq!(rest.split('/').nth(2), Some("resolve"), "{}", def.id);
+                assert_eq!(revision.len(), 40, "{}", def.id);
+                assert!(def.url.ends_with(".gguf"), "{}", def.id);
+                assert!(def.sha256.is_some(), "{}", def.id);
+                assert!(placer_for(def.id).is_none(), "{}", def.id);
+                continue;
+            }
             assert!(def.url.starts_with("https://github.com/k2-fsa/sherpa-onnx/releases/download/"));
             if def.family != Family::Vad {
                 assert!(placer_for(def.id).is_some(), "{}", def.id);
             }
         }
+        assert_eq!(engine_kind(COHERE_TRANSCRIBE_2_MODEL_ID), ModelKind::Ggml);
+        assert!(is_language_model(QWEN35_2B_MODEL_ID));
+        assert!(!is_language_model(COHERE_TRANSCRIBE_2_NANO_MODEL_ID));
         // Digests the release API published must be pinned.
         for id in [
             STT_MODEL_ID,

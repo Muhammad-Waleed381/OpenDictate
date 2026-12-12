@@ -22,7 +22,7 @@ export interface ModelsStatus {
 export interface ModelInfo {
   id: string;
   name: string;
-  kind: "stt" | "vad" | "caption" | "kws";
+  kind: "stt" | "vad" | "caption" | "kws" | "llm";
   engine_key: string | null;
   company?: string | null;
   size_bytes: number;
@@ -71,7 +71,9 @@ export interface Settings {
   wake_words: string;
   handsfree_silence_timeout_sec: number;
   voice_actions_enabled: boolean;
-  polish_provider: "off" | "groq" | "local_server";
+  polish_provider: "off" | "groq" | "local_server" | "built_in";
+  /** The Models tab language model the built-in polish runs. */
+  builtin_polish_model?: string;
   restore_clipboard?: boolean;
   local_polish_url?: string;
   local_polish_model?: string;
@@ -108,6 +110,7 @@ export type SettingsPatch = Partial<
     | "restore_clipboard"
     | "local_polish_url"
     | "local_polish_model"
+    | "builtin_polish_model"
     | "polish_provider"
     | "polish_mode"
     | "groq_api_key"
@@ -402,6 +405,10 @@ export function testGroqApiKey(apiKey: string, model?: string): Promise<string> 
 
 export function testLocalPolish(url: string, model: string): Promise<string> {
   return invoke<string>("test_local_polish", { url, model });
+}
+
+export function testBuiltinPolish(model: string): Promise<string> {
+  return invoke<string>("test_builtin_polish", { model });
 }
 
 export function warmupModel(engineKey: string): Promise<void> {

@@ -1123,7 +1123,8 @@ fn finalize_transcript(
     Ok(TranscriptResult { text, duration_ms })
 }
 
-/// Applies AI Voice Polish (Groq API or a local server) if configured in Settings.
+/// Applies AI Voice Polish (Groq, a local server or the built-in model) if
+/// configured in Settings.
 fn apply_voice_polish(state: &AppState, text: &str) -> String {
     let settings = match state.settings.lock() {
         Ok(s) => s.clone(),
@@ -1132,6 +1133,7 @@ fn apply_voice_polish(state: &AppState, text: &str) -> String {
     let provider = match settings.polish_provider.as_str() {
         "groq" => opendictate_core::text::PolishProvider::Groq,
         "local_server" => opendictate_core::text::PolishProvider::LocalServer,
+        "built_in" => opendictate_core::text::PolishProvider::BuiltIn,
         _ => return text.to_string(),
     };
     let mode = match settings.polish_mode.as_str() {
@@ -1145,6 +1147,7 @@ fn apply_voice_polish(state: &AppState, text: &str) -> String {
         groq_model: settings.groq_model,
         local_url: Some(settings.local_polish_url),
         local_model: Some(settings.local_polish_model),
+        builtin_model: Some(settings.builtin_polish_model),
     };
     match opendictate_core::text::polish_text(text, &config) {
         Ok(polished) => polished,

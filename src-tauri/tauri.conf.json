@@ -68,6 +68,14 @@
     ],
     "macOS": {
       "infoPlist": "Info.plist"
+    },
+    "linux": {
+      "deb": {
+        "depends": ["libgomp1"]
+      },
+      "rpm": {
+        "depends": ["libgomp"]
+      }
     }
   }
 }

@@ -1271,3 +1271,34 @@ describe("cancel, clipboard and local polish", () => {
     await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("set_settings", { settings: { restore_clipboard: false } }));
   });
 });
+
+describe("built-in AI polish", () => {
+  const polishModels = [
+    model("qwen3.5-0.8b", { name: "Qwen3.5 0.8B", kind: "llm", engine_key: null, company: "Qwen", installed: true }),
+    model("qwen3.5-2b", { name: "Qwen3.5 2B", kind: "llm", engine_key: null, company: "Qwen" }),
+  ];
+
+  it("lists polish models apart from speech models and selects one for polish", async () => {
+    useStore.setState({ catalog: [model("parakeet-tdt-ctc-110m-int8", { name: "Parakeet TDT 110M" }), ...polishModels] });
+    render(<ModelCard />);
+    expect(screen.getByText("AI polish models")).toBeInTheDocument();
+    expect(screen.getByText("Qwen3.5 2B")).toBeInTheDocument();
+    // Only the downloaded model can be used.
+    fireEvent.click(screen.getByRole("button", { name: "Use for polish" }));
+    await waitFor(() =>
+      expect(ipc.invoke).toHaveBeenCalledWith("set_settings", {
+        settings: { polish_provider: "built_in", builtin_polish_model: "qwen3.5-0.8b" },
+      }),
+    );
+  });
+
+  it("asks for a download when the chosen model is missing", () => {
+    useStore.setState({
+      catalog: polishModels,
+      settings: { ...settings, polish_provider: "built_in", builtin_polish_model: "qwen3.5-2b" },
+    });
+    render(<SettingsTab />);
+    expect(screen.getByText(/Download Qwen3.5 2B in the/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Test" })).toBeDisabled();
+  });
+});

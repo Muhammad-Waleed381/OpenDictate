@@ -8,6 +8,7 @@ import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { Loader2, X } from "lucide-react";
 import { activeProviderLabel } from "@/lib/utils";
+import { DEFAULT_POLISH_MODEL } from "@/components/BuiltInPolish";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "—";
@@ -216,6 +217,16 @@ export function ModelCard() {
     }
   };
 
+  const handleUseForPolish = async (modelId: string) => {
+    try {
+      await api.setSettings({ polish_provider: "built_in", builtin_polish_model: modelId });
+      await useStore.getState().refreshAll();
+      toast.success("AI voice polish now uses this model");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   const handleDelete = async (id: string) => {
     if (useStore.getState().recording || useStore.getState().recordingBusy || isModelDownloading(id)) return;
     const isModelInUse = settings?.stt_model === id;
@@ -242,6 +253,8 @@ export function ModelCard() {
     .filter((m) => m.installed)
     .reduce((sum, m) => sum + (Number.isFinite(m.disk_bytes) ? m.disk_bytes : 0), 0);
   const sttModels = catalog.filter((m) => m.kind === "stt");
+  const polishModels = catalog.filter((m) => m.kind === "llm");
+  const polishModelId = settings?.builtin_polish_model || DEFAULT_POLISH_MODEL;
   const captionModel = catalog.find((m) => m.kind === "caption");
   const captionProgress = captionModel ? modelProgress.find((p) => p.file === captionModel.id) : undefined;
   const captionBusy = captionModel ? isModelDownloading(captionModel.id) : false;
@@ -664,6 +677,124 @@ export function ModelCard() {
             Powers live captions during dictation and works with every model. Auto-fetched in the
             background; safe to delete (it re-downloads on demand).
           </p>
+        </div>
+      )}
+
+      {polishModels.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-col">
+            <h3 className="text-xs font-semibold">AI polish models</h3>
+            <p className="mb-2 text-xs text-muted-foreground">
+              Small language models for AI voice polish, run on this computer by llama.cpp (downloaded
+              with the first model). Pick one under Settings, AI voice polish, Built-in.
+            </p>
+          </div>
+          {polishModels.map((model) => {
+            const progress = modelProgress.find((p) => p.file === model.id);
+            const busy = isModelDownloading(model.id);
+            const cancelling = isModelCancelling(model.id);
+            const size = modelSize(model);
+            const inUse = settings?.polish_provider === "built_in" && polishModelId === model.id;
+            return (
+              <div
+                key={model.id}
+                className={`flex flex-col gap-2 rounded-lg border p-3 ${
+                  model.available
+                    ? inUse
+                      ? "border-brand bg-card ring-1 ring-brand"
+                      : "border-border bg-card"
+                    : "border-border bg-muted"
+                }`}
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold">{model.name}</span>
+                  {model.company && (
+                    <span className="inline-flex items-center gap-1 rounded-sm bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                      {model.company}
+                    </span>
+                  )}
+                  <span className="ml-auto min-w-0 truncate text-[11px] font-semibold tabular-nums text-muted-foreground">
+                    {size !== null
+                      ? `${formatBytes(size)}${model.installed ? " on disk" : " download"}`
+                      : "size unknown"}
+                  </span>
+                </div>
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  {model.installed ? (
+                    <>
+                      <span className="rounded-sm bg-positive-soft px-1.5 py-0.5 text-xs font-medium text-positive">
+                        Installed
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-muted-foreground"
+                        onClick={() => handleDelete(model.id)}
+                        disabled={busy}
+                      >
+                        Delete
+                      </Button>
+                      {inUse ? (
+                        <span className="ml-auto border border-primary-foreground px-1.5 py-0.5 text-[11px] font-semibold">
+                          In use
+                        </span>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="ml-auto"
+                          onClick={() => handleUseForPolish(model.id)}
+                          disabled={busy}
+                        >
+                          Use for polish
+                        </Button>
+                      )}
+                    </>
+                  ) : !model.available ? (
+                    <span className="text-[11px] font-semibold text-muted-foreground">
+                      Not available on this computer
+                    </span>
+                  ) : busy ? (
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      disabled={cancelling}
+                      onClick={() => handleCancelDownload(model.id)}
+                    >
+                      {cancelling ? "Cancelling…" : "Cancel"}
+                    </Button>
+                  ) : (
+                    <Button size="sm" onClick={() => handleDownload(model.id)} disabled={anyDownloading}>
+                      Download
+                    </Button>
+                  )}
+                </div>
+                {progress ? (
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between text-[11px] font-semibold tabular-nums">
+                      <span>
+                        {cancelling
+                          ? "Cancelling…"
+                          : progress.total > 0 && progress.received >= progress.total
+                            ? "Installing…"
+                            : "Downloading…"}
+                      </span>
+                      <span>
+                        {formatBytes(progress.received)}
+                        {progress.total > 0 ? ` / ${formatBytes(progress.total)}` : " so far"}
+                      </span>
+                    </div>
+                    <Progress value={progressPercent(progress.received, progress.total)} className="w-full" />
+                  </div>
+                ) : busy ? (
+                  <span className="flex items-center gap-1.5 text-[11px] font-semibold">
+                    <Loader2 className="size-3 animate-spin" />
+                    {cancelling ? "Cancelling…" : "Connecting…"}
+                  </span>
+                ) : null}
+              </div>
+            );
+          })}
         </div>
       )}
 

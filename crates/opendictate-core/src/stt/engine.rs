@@ -167,6 +167,8 @@ pub enum ModelKind {
     Qwen3Asr,
     Moonshine,
     SenseVoice,
+    /// A GGUF model run by transcribe.cpp (see [`super::ggml`]).
+    Ggml,
 }
 
 impl ModelKind {
@@ -186,15 +188,19 @@ impl ModelKind {
             // Past about 40 s Cohere silently drops everything after the
             // first sentences.
             ModelKind::CohereTranscribe => Some(16_000 * 30),
+            // transcribe.cpp splits long audio itself, for the model at hand.
             ModelKind::NemoCtc
             | ModelKind::NemoTransducer
-            | ModelKind::OmnilingualCtc => None,
+            | ModelKind::OmnilingualCtc
+            | ModelKind::Ggml => None,
         }
     }
 }
 
 pub struct SttEngine {
-    recognizer: OfflineRecognizer,
+    /// The sherpa-onnx recognizer; `None` for a transcribe.cpp model.
+    recognizer: Option<OfflineRecognizer>,
+    ggml: Option<super::ggml::GgmlEngine>,
     kind: ModelKind,
     /// A TDT model, which decodes with beam search (see [`is_tdt`]).
     tdt: bool,
@@ -296,6 +302,24 @@ impl SttEngine {
                 "STT model directory not found at {}",
                 model_dir.display()
             )));
+        }
+
+        if kind == ModelKind::Ggml {
+            let ggml = super::ggml::GgmlEngine::load(model_dir, language)?;
+            log::info!(
+                "STT engine loaded from {} (transcribe.cpp, {})",
+                model_dir.display(),
+                ggml.provider
+            );
+            return Ok(Self {
+                recognizer: None,
+                provider: ggml.provider,
+                ggml: Some(ggml),
+                kind,
+                tdt: false,
+                hotword_tokenizer: None,
+                qwen3_language: None,
+            });
         }
 
         let n_threads = super::cpu::optimal_stt_threads();
@@ -696,6 +720,7 @@ impl SttEngine {
                     ..Default::default()
                 }
             }
+            ModelKind::Ggml => unreachable!("transcribe.cpp models return above"),
         };
 
         if tdt {
@@ -750,7 +775,8 @@ impl SttEngine {
         );
 
         Ok(Self {
-            recognizer,
+            recognizer: Some(recognizer),
+            ggml: None,
             kind,
             tdt,
             hotword_tokenizer,
@@ -759,6 +785,22 @@ impl SttEngine {
                 .flatten(),
             provider: provider.as_str(),
         })
+    }
+
+    /// The sherpa-onnx recognizer. Only transcribe.cpp engines lack one, and
+    /// every public entry point hands those to [`super::ggml`] first.
+    fn recognizer(&self) -> &OfflineRecognizer {
+        self.recognizer
+            .as_ref()
+            .expect("sherpa-onnx path taken by a transcribe.cpp engine")
+    }
+
+    /// Leave fillers, repetitions and false starts out of transcripts, for
+    /// models that can (Cohere Transcribe 2). Others ignore it.
+    pub fn set_clean_transcript(&self, clean: bool) {
+        if let Some(ggml) = &self.ggml {
+            ggml.set_clean_transcript(clean);
+        }
     }
 
     /// Whether the engine decodes with beam search.
@@ -777,8 +819,8 @@ impl SttEngine {
 
     fn create_stream(&self, native_hotwords: Option<&str>) -> sherpa_onnx::OfflineStream {
         let stream = match native_hotwords {
-            Some(words) if self.tdt => self.recognizer.create_stream_with_hotwords(words),
-            _ => self.recognizer.create_stream(),
+            Some(words) if self.tdt => self.recognizer().create_stream_with_hotwords(words),
+            _ => self.recognizer().create_stream(),
         };
         if self.tdt {
             stream.set_option("length_reward", TDT_LENGTH_REWARD);
@@ -797,6 +839,9 @@ impl SttEngine {
     pub fn transcribe(&self, audio: &[f32], hotwords: Option<&str>) -> Result<String> {
         if audio.len() < MIN_AUDIO_SAMPLES {
             return Ok(String::new());
+        }
+        if let Some(ggml) = &self.ggml {
+            return ggml.transcribe(audio, hotwords);
         }
 
         // Whisper models have a hard 30-second context window.
@@ -830,6 +875,14 @@ impl SttEngine {
         if chunks.is_empty() {
             return Ok(Vec::new());
         }
+        if let Some(ggml) = &self.ggml {
+            return chunks
+                .iter()
+                .filter(|chunk| chunk.len() >= MIN_AUDIO_SAMPLES)
+                .map(|chunk| ggml.transcribe(chunk, hotwords))
+                .filter(|text| !matches!(text, Ok(t) if t.is_empty()))
+                .collect();
+        }
 
         if chunks.len() == 1 {
             let text = self.transcribe_single(chunks[0], hotwords)?;
@@ -848,7 +901,7 @@ impl SttEngine {
             .collect();
 
         let stream_refs: Vec<&_> = streams.iter().collect();
-        self.recognizer.decode_multiple_streams(&stream_refs);
+        self.recognizer().decode_multiple_streams(&stream_refs);
 
         let mut results = Vec::with_capacity(streams.len());
         for stream in &streams {
@@ -891,7 +944,7 @@ impl SttEngine {
         let native_hotwords = self.native_hotwords(hotwords);
         let stream = self.create_stream(native_hotwords.as_deref());
         self.feed(&stream, audio);
-        self.recognizer.decode(&stream);
+        self.recognizer().decode(&stream);
 
         let result = stream
             .get_result()
