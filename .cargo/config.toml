@@ -3,8 +3,9 @@
 # processor unless told otherwise, and a release built on a CI runner would
 # then crash on older user machines. Build x86 for the AVX2 generation instead;
 # `stt::ggml::cpu_supported` hides the models on processors without it. The
-# flags are ignored on ARM.
-TRANSCRIBE_CMAKE_ARGS = "-DTRANSCRIBE_X86_CONSERVATIVE=ON -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON"
+# flags are ignored on ARM. CMAKE_MSVC_RUNTIME_LIBRARY picks the static C
+# runtime on Windows (see below); other compilers ignore it.
+TRANSCRIBE_CMAKE_ARGS = "-DTRANSCRIBE_X86_CONSERVATIVE=ON -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"
 
 # sherpa-onnx ships its Windows static libraries built against the static C
 # runtime (/MT). Every other C/C++ dependency, transcribe.cpp included, must
