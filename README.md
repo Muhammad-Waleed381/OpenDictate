@@ -96,7 +96,7 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 - **Dictionary.** Add names, jargon and acronyms. Your spelling and capitalization are applied to every transcript, and streaming models that support it are also biased toward your terms. Import and export as a text file.
 - **Snippets.** Save text you type often and insert it by voice. Templates can use `{date}`, `{time}`, `{datetime}` and `{clipboard}`. Import and export as JSON.
 - **Spoken punctuation** (optional). Say "comma", "period", "question mark" or "exclamation point" and get the symbol.
-- 🪄 **Optional AI Voice Polish** — Clean up disfluencies, remove filler words ("um", "ah"), or turn raw thoughts into bullet points, using a server on your own computer (Ollama, LM Studio, llama.cpp or anything OpenAI-compatible) or the Groq cloud. Set it up under **Settings → AI voice polish**.
+- 🪄 **Optional AI Voice Polish** — Clean up disfluencies, remove filler words ("um", "ah"), or turn raw thoughts into bullet points, using the **built-in** model (Qwen3.5, downloaded from the Models tab and run on your computer by llama.cpp, no other software needed), a server on your own computer (Ollama, LM Studio, llama.cpp or anything OpenAI-compatible) or the Groq cloud. Set it up under **Settings → AI voice polish**.
 - **Cancel a dictation** with Esc, the × on the dock, the tray menu or `opendictate --cancel`. On most Wayland windows Esc does not reach the app, so bind a desktop shortcut to the command.
 - **Your clipboard is kept.** Copied text is put back after a dictation is pasted, and dictations are marked so clipboard history can skip them (on Linux this needs Wayland and wl-clipboard 2.3 or newer). Images and files are not restored.
 
@@ -130,7 +130,7 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 
 ## Speech models
 
-Pick and download models in the **Models** tab. They come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) model releases and run on your CPU.
+Pick and download models in the **Models** tab. Most come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) model releases; Cohere Transcribe 2 runs on [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). They run on your CPU (Cohere Transcribe 2 uses the GPU on Macs).
 
 Speeds were measured on a 4-core laptop CPU (Intel Core i5-8350U, no GPU) with real speech, as time spent per second of audio. **0.1× means 10 seconds of speech takes about 1 second.** Newer CPUs are faster. To time models on your own machine, run `cargo run --release -p opendictate-core --example bench_inference -- <16 kHz wav>`.
 
@@ -148,8 +148,19 @@ Speeds were measured on a 4-core laptop CPU (Intel Core i5-8350U, no GPU) with r
 | Whisper Medium (en) | OpenAI | ~1.9 GB | English | Not measured | |
 | Omnilingual ASR 300M | Meta | ~293 MB | 1600+ languages | Not measured | For languages other models don't cover. |
 | Cohere Transcribe 2B (int8) | Cohere | ~1.7 GB | 14 languages | Not measured | Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Vietnamese. |
+| Cohere Transcribe 2 Nano | Cohere | ~335 MB | 14 languages | Not measured | The second generation, small. Detects the language by itself. |
+| Cohere Transcribe 2 | Cohere | ~1.4 GB | 14 languages | Not measured | The second generation at full size. On x86 computers, both need a processor with AVX2 (2013 or later). |
 
 The language picker in Settings applies to Whisper and Cohere. The other models work out the language themselves or only support English.
+
+### AI polish models
+
+For **Settings → AI voice polish → Built-in**. The first download also fetches llama.cpp's server (about 25 MB), which runs the model in a separate process on your computer.
+
+| Model | From | Download | Notes |
+| :--- | :--- | :---: | :--- |
+| Qwen3.5 0.8B | Qwen | ~533 MB | **Default.** Quick on any recent CPU. |
+| Qwen3.5 2B | Qwen | ~1.3 GB | Follows the instructions better; slower without a GPU. |
 
 ### Transcribe while you speak
 
@@ -234,17 +245,19 @@ Live captions   Speech detection            Wake phrase spotting
                     ▼
             Speech recognition
   (Parakeet, Whisper, FastConformer, Omnilingual, Cohere)
+  (sherpa-onnx, or transcribe.cpp for Cohere Transcribe 2)
                     │
                     ▼
      Voice commands, snippets, spoken punctuation,
           dictionary spelling, optional AI polish
+          (built-in llama.cpp server, a local server or Groq)
                     │
                     ▼
        Clipboard + paste shortcut into the active app
  (uinput / ydotool / wtype / xdotool on Linux, enigo on Windows and macOS)
 ```
 
-The app is a [Tauri 2](https://tauri.app) desktop app: a React and TypeScript interface (`src/`), a Rust backend (`src-tauri/`), and a Rust core for audio, models and text processing (`crates/opendictate-core/`) built on [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx).
+The app is a [Tauri 2](https://tauri.app) desktop app: a React and TypeScript interface (`src/`), a Rust backend (`src-tauri/`), and a Rust core for audio, models and text processing (`crates/opendictate-core/`) built on [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). The built-in AI polish runs llama.cpp's `llama-server` as a helper process: llama.cpp and transcribe.cpp each bundle their own copy of ggml, so they cannot share one program.
 
 ---
 
@@ -253,7 +266,7 @@ The app is a [Tauri 2](https://tauri.app) desktop app: a React and TypeScript in
 ### Prerequisites
 - **Node.js** and npm (CI uses Node 24)
 - **Rust** stable
-- **CMake** and a C++ compiler, for the native sherpa-onnx bindings
+- **CMake** and a C++ compiler, for the native sherpa-onnx and transcribe.cpp bindings
 
 On Ubuntu or Debian, also install:
 
@@ -292,6 +305,6 @@ Bug fixes, new models, voice commands and UI work are all welcome. Read the [con
 
 [MIT](LICENSE) © Muhammad Waleed.
 
-Model names belong to their respective owners (NVIDIA, OpenAI, Meta, Cohere, Silero, Next-gen Kaldi). Each model is distributed under its own license.
+Model names belong to their respective owners (NVIDIA, OpenAI, Meta, Cohere, Qwen, Silero, Next-gen Kaldi). Each model is distributed under its own license.
 
 > *All product names, logos, and brands mentioned (such as Wispr Flow, Superwhisper, Apple Dictation, Windows Speech Recognition) are property of their respective owners. All company, product, and service names used in this document are for identification and comparative purposes only. Use of these names does not imply any endorsement or affiliation.*

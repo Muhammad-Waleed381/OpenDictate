@@ -15,6 +15,7 @@ import { useTheme } from "@/lib/theme";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { UpdateSettings } from "@/components/UpdatePrompt";
+import { BuiltInPolishSettings } from "@/components/BuiltInPolish";
 
 const KEY_NAMES: Record<string, string> = {
   " ": "space",
@@ -248,7 +249,12 @@ const micLabel = (mic: string | null, mics: api.MicDevice[]): string => {
   return found?.label ?? mic;
 };
 
-const POLISH_PROVIDERS = { off: "Off", local_server: "Local server", groq: "Groq" } as const;
+const POLISH_PROVIDERS = {
+  off: "Off",
+  built_in: "Built-in",
+  local_server: "Local server",
+  groq: "Groq",
+} as const;
 
 function isLoopbackUrl(url: string): boolean {
   try {
@@ -451,7 +457,13 @@ export function SettingsTab() {
   };
 
   const handlePolishProviderChange = async (provider: string | null) => {
-    if (provider !== "off" && provider !== "groq" && provider !== "local_server") return;
+    if (
+      provider !== "off" &&
+      provider !== "groq" &&
+      provider !== "local_server" &&
+      provider !== "built_in"
+    )
+      return;
     const current = useStore.getState().settings;
     if (!current) return;
     useStore.getState().patchSettings({ polish_provider: provider });
@@ -967,6 +979,7 @@ export function SettingsTab() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="off">Off</SelectItem>
+              <SelectItem value="built_in">Built-in (on this computer)</SelectItem>
               <SelectItem value="local_server">Local server</SelectItem>
               <SelectItem value="groq">Groq (cloud)</SelectItem>
             </SelectContent>
@@ -997,6 +1010,8 @@ export function SettingsTab() {
                 </SelectContent>
               </Select>
             </div>
+
+            {polishProvider === "built_in" && <BuiltInPolishSettings />}
 
             {polishProvider === "local_server" && (
               <div className="flex flex-col gap-2.5 rounded border border-border/60 bg-muted/20 p-3">

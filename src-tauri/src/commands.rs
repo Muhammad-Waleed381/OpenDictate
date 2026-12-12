@@ -431,6 +431,9 @@ fn patched_settings(
         }
     }
     if let Some(model) = settings.stt_model {
+        if models::is_language_model(&model) {
+            return Err(format!("'{model}' is a polish model, not a speech model"));
+        }
         if !model.is_empty() {
             current.stt_model = model;
         }
@@ -505,8 +508,14 @@ fn patched_settings(
     if let Some(model) = settings.local_polish_model {
         current.local_polish_model = model.trim().to_string();
     }
+    if let Some(model) = settings.builtin_polish_model {
+        if !models::is_language_model(&model) {
+            return Err(format!("'{model}' is not a polish model"));
+        }
+        current.builtin_polish_model = model;
+    }
     if let Some(provider) = settings.polish_provider {
-        if !matches!(provider.as_str(), "off" | "groq" | "local_server") {
+        if !matches!(provider.as_str(), "off" | "groq" | "local_server" | "built_in") {
             return Err("unsupported polish provider".into());
         }
         current.polish_provider = provider;
@@ -767,6 +776,20 @@ fn apply_settings_with(
     if previous.dock_visibility != next.dock_visibility {
         crate::dock::apply_visibility(app);
     }
+    let builtin = |s: &crate::state::Settings| {
+        (s.polish_provider == "built_in").then(|| s.builtin_polish_model.clone())
+    };
+    if builtin(&previous) != builtin(&next) {
+        match builtin(&next) {
+            // Load the model now rather than on the first dictation.
+            Some(model) if models::is_model_installed(&model) => {
+                opendictate_core::llm::warm_up(&model)
+            }
+            Some(_) => {}
+            // Frees the memory the model held.
+            None => opendictate_core::llm::stop(),
+        }
+    }
     let _ = app.emit("settings-changed", serde_json::json!({}));
     Ok(())
 }
@@ -1002,6 +1025,21 @@ pub async fn test_local_polish(url: String, model: String) -> Result<String, Str
     })
     .await
     .map_err(|e| format!("local polish test task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn test_builtin_polish(model: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = opendictate_core::text::PolishConfig {
+            provider: opendictate_core::text::PolishProvider::BuiltIn,
+            builtin_model: Some(model),
+            ..Default::default()
+        };
+        opendictate_core::text::polish_text("um hello world this is a test like you know", &config)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("built-in polish test task failed: {e}"))?
 }
 
 #[tauri::command]

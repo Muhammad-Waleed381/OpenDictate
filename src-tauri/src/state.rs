@@ -32,6 +32,7 @@ pub struct SettingsPatch {
     pub restore_clipboard: Option<bool>,
     pub local_polish_url: Option<String>,
     pub local_polish_model: Option<String>,
+    pub builtin_polish_model: Option<String>,
     pub polish_provider: Option<String>,
     pub polish_mode: Option<String>,
     pub groq_api_key: Option<String>,
@@ -98,6 +99,9 @@ pub struct Settings {
     pub local_polish_url: String,
     #[serde(default)]
     pub local_polish_model: String,
+    /// The Models tab language model the built-in polish runs.
+    #[serde(default = "default_builtin_polish_model")]
+    pub builtin_polish_model: String,
     #[serde(default = "default_polish_provider")]
     pub polish_provider: String,
     #[serde(default = "default_polish_mode")]
@@ -169,6 +173,10 @@ fn default_local_polish_url() -> String {
     "http://localhost:11434/v1".into()
 }
 
+fn default_builtin_polish_model() -> String {
+    opendictate_core::stt::models::DEFAULT_POLISH_MODEL_ID.into()
+}
+
 fn default_polish_provider() -> String {
     "off".to_string()
 }
@@ -230,6 +238,7 @@ impl Default for Settings {
             restore_clipboard: default_restore_clipboard(),
             local_polish_url: default_local_polish_url(),
             local_polish_model: String::new(),
+            builtin_polish_model: default_builtin_polish_model(),
             polish_provider: default_polish_provider(),
             polish_mode: default_polish_mode(),
             groq_api_key: None,

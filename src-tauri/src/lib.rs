@@ -117,6 +117,7 @@ pub fn run() {
             commands::handsfree_running,
             commands::test_groq_api_key,
             commands::test_local_polish,
+            commands::test_builtin_polish,
         ])
         // Must be the first plugin: it claims the instance lock before
         // anything else runs. Unix keeps its socket-based guard too (it
@@ -244,6 +245,14 @@ pub fn run() {
                 let state = dictation::state_from_app(&handle);
                 // Pre-warm the currently configured model and VAD in background
                 dictation::warmup_current_model(&state);
+                let polish_model = state.settings.lock().ok().and_then(|s| {
+                    (s.polish_provider == "built_in").then(|| s.builtin_polish_model.clone())
+                });
+                if let Some(model) = polish_model {
+                    if opendictate_core::stt::models::is_model_installed(&model) {
+                        opendictate_core::llm::warm_up(&model);
+                    }
+                }
 
                 if !opendictate_core::stt::models::is_caption_model_ready() {
                     log::info!("fetching caption model in background");
@@ -315,8 +324,14 @@ pub fn run() {
             },
             _ => {}
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                // The built-in polish server is a separate process.
+                opendictate_core::llm::stop();
+            }
+        });
 }
 
 #[cfg(test)]

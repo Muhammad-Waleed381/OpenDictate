@@ -18,6 +18,8 @@ bzip2 = "0.5"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 cpal = "0.15"
 env_logger = "0.11"
+# Unpack the llama.cpp server for the built-in AI polish.
+flate2 = "1"
 sherpa-onnx = { version = "2.0.3", default-features = false }
 tar = "0.4"
 thiserror = "2"
@@ -26,7 +28,11 @@ memchr = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+# Speech engine for GGUF models (Cohere Transcribe 2). CPU everywhere; the
+# macOS build adds Metal below.
+transcribe-cpp = { version = "0.6.0", default-features = false }
 ureq = { version = "3", features = ["json"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libpulse-sys = "1.23.0"
@@ -43,6 +49,7 @@ windows = { version = "0.54", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+transcribe-cpp = { version = "0.6.0", default-features = false, features = ["metal"] }
 objc2-core-audio = "0.3"
 objc2-core-foundation = "0.3"
 

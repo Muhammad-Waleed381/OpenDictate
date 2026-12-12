@@ -13,6 +13,8 @@ pub enum PolishProvider {
     Groq,
     /// An OpenAI-compatible server such as Ollama, LM Studio or llama.cpp.
     LocalServer,
+    /// A model from the Models tab, run by `crate::llm`.
+    BuiltIn,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -31,6 +33,8 @@ pub struct PolishConfig {
     pub groq_model: Option<String>,
     pub local_url: Option<String>,
     pub local_model: Option<String>,
+    /// The catalog id of the built-in model.
+    pub builtin_model: Option<String>,
 }
 
 const GROQ_API_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
@@ -59,6 +63,7 @@ pub fn polish_text(text: &str, config: &PolishConfig) -> Result<String> {
         // transcript, including its leading/trailing whitespace.
         PolishProvider::Groq => polish_with_groq(trimmed, text, config),
         PolishProvider::LocalServer => polish_with_local_server(trimmed, text, config),
+        PolishProvider::BuiltIn => polish_with_builtin(trimmed, text, config),
     }
 }
 
@@ -102,6 +107,25 @@ fn polish_with_local_server(
         api_key: None,
         model: &model,
         // The first request may have to load the model into memory.
+        timeout: Duration::from_secs(60),
+    };
+    request.complete(payload, original, config.mode)
+}
+
+fn polish_with_builtin(payload: &str, original: &str, config: &PolishConfig) -> Result<String> {
+    let model = config
+        .builtin_model
+        .as_deref()
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or(crate::stt::models::DEFAULT_POLISH_MODEL_ID);
+    let endpoint = crate::llm::endpoint(model)?;
+    let request = ChatRequest {
+        name: "Built-in model",
+        url: chat_completions_url(&endpoint.url),
+        api_key: Some(&endpoint.api_key),
+        model,
+        // A CPU may need a while for a long dictation, and the model loads
+        // again after the server has slept.
         timeout: Duration::from_secs(60),
     };
     request.complete(payload, original, config.mode)
@@ -180,8 +204,42 @@ impl ChatRequest<'_> {
 
         let parsed: ChatResponse = serde_json::from_str(&raw)
             .map_err(|e| CoreError::Transcription(format!("invalid {name} response: {e}")))?;
-        completed_polish_output(parsed, original)
+        let output = completed_polish_output(parsed, original)?;
+        if mode == PolishMode::Clean && !keeps_the_words(payload, &output) {
+            log::warn!("discarding polish that does not keep the dictated words: {output:?}");
+            return Ok(original.to_string());
+        }
+        Ok(output)
     }
+}
+
+/// A cleaned-up dictation keeps most of the speaker's words. Small models
+/// sometimes answer the dictation or comment on it instead; such a reply
+/// shares few words with it, or runs much longer. Text without spaces
+/// between words (Chinese, Japanese) is not checked.
+fn keeps_the_words(dictated: &str, polished: &str) -> bool {
+    fn words(text: &str) -> Vec<String> {
+        text.split_whitespace()
+            .map(|w| {
+                w.chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .flat_map(char::to_lowercase)
+                    .collect::<String>()
+            })
+            .filter(|w| !w.is_empty())
+            .collect()
+    }
+    let dictated = words(dictated);
+    if dictated.len() < 4 {
+        return true;
+    }
+    let polished = words(polished);
+    if polished.len() > dictated.len() * 2 + 10 {
+        return false;
+    }
+    let known: std::collections::HashSet<&str> = dictated.iter().map(String::as_str).collect();
+    let kept = polished.iter().filter(|w| known.contains(w.as_str())).count();
+    kept * 2 >= polished.len()
 }
 
 /// Reasoning models served locally put their thinking before the answer.
@@ -343,6 +401,27 @@ mod tests {
         let request = server.join().unwrap();
         assert!(request.starts_with("POST /v1/chat/completions "));
         assert!(!request.to_lowercase().contains("authorization:"));
+    }
+
+    #[test]
+    fn a_reply_instead_of_a_polish_is_rejected() {
+        let dictated =
+            "um so i was thinking that uh we should like move the meeting to tuesday you know";
+        assert!(keeps_the_words(
+            dictated,
+            "I was thinking that we should move the meeting to Tuesday."
+        ));
+        assert!(!keeps_the_words(
+            dictated,
+            "I'm sorry, but as a voice dictation polisher I can't edit spoken language."
+        ));
+        assert!(!keeps_the_words(
+            "move the meeting to tuesday",
+            &"move the meeting to tuesday ".repeat(5)
+        ));
+        // Too short to judge, or written without spaces.
+        assert!(keeps_the_words("um yes", "Sure, here you go."));
+        assert!(keeps_the_words("我们明天开会吧嗯", "我们明天开会吧。"));
     }
 
     #[test]

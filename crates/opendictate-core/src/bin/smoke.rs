@@ -9,7 +9,8 @@ use opendictate_core::stt::streaming::StreamingRecognizer;
 /// `smoke file <model-dir> <kind> <wav> [language] [hotwords]` transcribes a
 /// 16 kHz wav with any engine kind, without a microphone. `<kind>` is
 /// whisper, nemo-ctc, transducer, omnilingual, cohere, canary, qwen3,
-/// moonshine, sense-voice, or streaming (online NeMo transducer/CTC).
+/// moonshine, sense-voice, ggml (a GGUF for transcribe.cpp), or streaming
+/// (online NeMo transducer/CTC).
 fn transcribe_file(args: &[String]) -> Result<(), String> {
     let [dir, kind, wav, rest @ ..] = args else {
         return Err("usage: smoke file <model-dir> <kind> <wav> [language] [hotwords]".into());
@@ -66,6 +67,7 @@ fn transcribe_file(args: &[String]) -> Result<(), String> {
         "qwen3" => ModelKind::Qwen3Asr,
         "moonshine" => ModelKind::Moonshine,
         "sense-voice" => ModelKind::SenseVoice,
+        "ggml" => ModelKind::Ggml,
         other => return Err(format!("unknown kind '{other}'")),
     };
     let started = std::time::Instant::now();
