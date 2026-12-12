@@ -5,3 +5,9 @@
 # `stt::ggml::cpu_supported` hides the models on processors without it. The
 # flags are ignored on ARM.
 TRANSCRIBE_CMAKE_ARGS = "-DTRANSCRIBE_X86_CONSERVATIVE=ON -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON"
+
+# sherpa-onnx ships its Windows static libraries built against the static C
+# runtime (/MT). Every other C/C++ dependency, transcribe.cpp included, must
+# use the same runtime or the link fails with duplicate C++ library symbols.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
