@@ -54,7 +54,10 @@ jobs:
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ". -> target"
-          key: cuda
+          key: cuda-v2
+          # sherpa-onnx's build script unpacks its libraries here. Without it a
+          # cached build script output points at a folder that is gone.
+          cache-directories: target/sherpa-onnx-prebuilt
 
       - run: npm ci
 
