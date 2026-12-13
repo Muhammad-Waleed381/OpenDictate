@@ -60,9 +60,9 @@ jobs:
         with:
           workspaces: ". -> target"
           key: test-v2
-          # sherpa-onnx's build script unpacks its libraries here. Without it a
-          # cached build script output points at a folder that is gone.
-          cache-directories: target/sherpa-onnx-prebuilt
+
+      - name: Unpack sherpa-onnx afresh
+        uses: ./.github/actions/sherpa-onnx-fresh
 
       # The Tauri crate embeds the built frontend at compile time.
       - name: Build the frontend
@@ -94,6 +94,10 @@ jobs:
           - platform: macos-latest
             features: ""
     runs-on: ${{ matrix.platform }}
+    env:
+      # What tauri.conf.json's minimumSystemVersion gives the release build;
+      # plain cargo would target macOS 11. Ignored on Windows.
+      MACOSX_DEPLOYMENT_TARGET: "10.15"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -114,9 +118,9 @@ jobs:
         with:
           workspaces: ". -> target"
           key: platforms-v2
-          # sherpa-onnx's build script unpacks its libraries here. Without it a
-          # cached build script output points at a folder that is gone.
-          cache-directories: target/sherpa-onnx-prebuilt
+
+      - name: Unpack sherpa-onnx afresh
+        uses: ./.github/actions/sherpa-onnx-fresh
 
       # The Tauri crate embeds the built frontend at compile time.
       - name: Build the frontend

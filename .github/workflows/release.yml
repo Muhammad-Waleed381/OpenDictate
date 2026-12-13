@@ -132,9 +132,9 @@ jobs:
           workspaces: ". -> target"
           # The CUDA build links different native libraries.
           key: ${{ matrix.cuda && 'cuda-v2' || 'cpu-v2' }}
-          # sherpa-onnx's build script unpacks its libraries here. Without it a
-          # cached build script output points at a folder that is gone.
-          cache-directories: target/sherpa-onnx-prebuilt
+
+      - name: Unpack sherpa-onnx afresh
+        uses: ./.github/actions/sherpa-onnx-fresh
 
       - name: Install Linux system deps
         if: matrix.platform == 'ubuntu-22.04'

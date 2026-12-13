@@ -1,0 +1,22 @@
+name: Unpack sherpa-onnx afresh
+description: >
+  Run after swatinem/rust-cache. Before saving, rust-cache deletes every file
+  in target/ outside Cargo's profile folders, so target/sherpa-onnx-prebuilt
+  comes back as empty folders while the cached sherpa-onnx-sys build script
+  output still links from them, and any rebuild of that crate fails with
+  "could not find native static library sherpa-onnx-c-api". Dropping the
+  crate's build state makes its build script download and unpack the
+  libraries again. A build that sets SHERPA_ONNX_LIB_DIR (cuda-libs) only
+  rebuilds the crate.
+
+runs:
+  using: composite
+  steps:
+    - name: Drop the cached sherpa-onnx-sys build state
+      shell: bash
+      run: |
+        set -euo pipefail
+        [ -d target ] || exit 0
+        rm -rf target/sherpa-onnx-prebuilt
+        # target/<profile>/... and target/<triple>/<profile>/...
+        find target -maxdepth 4 \( -path '*/build/sherpa-onnx-sys-*' -o -path '*/.fingerprint/sherpa-onnx-sys-*' \) -prune -exec rm -rf {} +
