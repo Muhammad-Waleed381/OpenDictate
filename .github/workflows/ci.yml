@@ -60,9 +60,9 @@ jobs:
         with:
           workspaces: ". -> target"
           key: test-v2
-          # sherpa-onnx's build script unpacks its libraries here. Without it a
-          # cached build script output points at a folder that is gone.
-          cache-directories: target/sherpa-onnx-prebuilt
+
+      - name: Unpack sherpa-onnx afresh
+        uses: ./.github/actions/sherpa-onnx-fresh
 
       # The Tauri crate embeds the built frontend at compile time.
       - name: Build the frontend
@@ -118,9 +118,9 @@ jobs:
         with:
           workspaces: ". -> target"
           key: platforms-v2
-          # sherpa-onnx's build script unpacks its libraries here. Without it a
-          # cached build script output points at a folder that is gone.
-          cache-directories: target/sherpa-onnx-prebuilt
+
+      - name: Unpack sherpa-onnx afresh
+        uses: ./.github/actions/sherpa-onnx-fresh
 
       # The Tauri crate embeds the built frontend at compile time.
       - name: Build the frontend
