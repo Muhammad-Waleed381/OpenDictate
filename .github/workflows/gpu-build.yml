@@ -64,9 +64,12 @@ jobs:
       - name: Stage the CUDA libraries
         uses: ./.github/actions/cuda-libs
 
+      - name: Install the Vulkan SDK
+        uses: ./.github/actions/vulkan-sdk
+
       - name: Build
         shell: bash
-        run: npm run tauri -- build --bundles ${{ matrix.bundles }} --features gpu-shared -- --no-default-features
+        run: npm run tauri -- build --bundles ${{ matrix.bundles }} --features gpu-shared,vulkan -- --no-default-features
 
       - name: Upload installer
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

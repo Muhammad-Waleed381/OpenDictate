@@ -20,3 +20,9 @@ f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f  AppRun-x86_64
 # from it.
 240afaa2788151d03be43da257c90c95400f298b8bc81e6934534cb97a25b483  sherpa-onnx-v2.0.3-cuda-12.x-cudnn-9.x-onnxruntime1.28.2-linux-x64-gpu.tar.bz2
 4c5f21e6c72ae45cb66138bfe953f573413461a2d45553baf7843f3bec1db288  sherpa-onnx-v2.0.3-win-x64-shared-MD-Release-lib.tar.bz2
+
+# LunarG Vulkan SDK 1.4.341.1 (.github/actions/vulkan-sdk), for the
+# `--features vulkan` builds. Computed from the downloads at
+# https://sdk.lunarg.com/sdk/download/1.4.341.1/ (linux/ and windows/).
+3bf0f762afb6c79bc6a9d9fb5998745ccff928800a29619b501ed9de7fd9789b  vulkansdk-linux-x86_64-1.4.341.1.tar.xz
+bcf2d75aa9556889ab974858666e20b3655b6055a0db704ccb47279ff33b5bfe  vulkansdk-windows-X64-1.4.341.1.exe

@@ -2,17 +2,78 @@
 //! sherpa-onnx. It runs Cohere Transcribe 2, which sherpa-onnx does not.
 //!
 //! A model is one GGUF file, `model.gguf` in its directory.
+//!
+//! GPU: macOS builds compile Metal in. On Linux and Windows the `vulkan`
+//! feature builds transcribe.cpp as shared libraries whose compute backends
+//! (the CPU variants and Vulkan) are modules loaded at runtime from the
+//! directory of the transcribe library. A machine without a Vulkan driver
+//! skips the Vulkan module and runs on the CPU. See docs/GPU.md.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use transcribe_cpp::{Feature, Model, RunOptions, Session, TranscriptStyle};
+use transcribe_cpp::{Backend, Feature, Model, ModelOptions, RunOptions, Session, TranscriptStyle};
 
 use crate::error::{CoreError, Result};
 
 /// File name of the model inside its directory.
 pub const MODEL_FILE: &str = "model.gguf";
+
+/// True when this build can run the GGUF models on a Vulkan GPU.
+pub const GPU_BUILD: bool = cfg!(all(feature = "vulkan", not(target_os = "macos")));
+
+static BACKEND_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Where the app installed the backend modules (its resource directory).
+/// They normally sit next to the transcribe library and are found without
+/// this; it covers a package tool that moved that library, as linuxdeploy
+/// can in the AppImage. Set it before the first model load.
+pub fn set_backend_dir(dir: PathBuf) {
+    let _ = BACKEND_DIR.set(dir);
+}
+
+/// Loads the backend modules of a `vulkan` build, once per process, before
+/// the first model load. A no-op in the static builds.
+fn init_backends() -> Result<()> {
+    static INIT: std::sync::OnceLock<std::result::Result<(), String>> = std::sync::OnceLock::new();
+    INIT.get_or_init(|| {
+        if !GPU_BUILD {
+            return Ok(());
+        }
+        let mut result = transcribe_cpp::init_backends_default().map_err(|e| e.to_string());
+        if let (Err(e), Some(dir)) = (&result, BACKEND_DIR.get()) {
+            log::info!("no backend modules next to the transcribe library ({e}); trying {}", dir.display());
+            result = transcribe_cpp::init_backends(dir).map_err(|e| e.to_string());
+        }
+        let devices: Vec<String> = transcribe_cpp::devices()
+            .into_iter()
+            .map(|d| format!("{} [{}] {}", d.name, d.kind, d.description))
+            .collect();
+        log::info!("transcribe.cpp devices: {}", devices.join("; "));
+        result
+    })
+    .clone()
+    .map_err(|e| CoreError::Transcription(format!("could not load the speech engine backends: {e}")))
+}
+
+/// The kind of device a model landed on ("cpu", "vulkan", ...), as the
+/// Models tab names it. The backend name is ggml's, such as "Vulkan0".
+fn provider_of(model: &Model) -> &'static str {
+    let kind = model
+        .device()
+        .map(|device| device.kind)
+        .unwrap_or_else(|_| model.backend());
+    provider_name(&kind)
+}
+
+fn provider_name(kind: &str) -> &'static str {
+    let kind = kind.to_ascii_lowercase();
+    ["cpu", "vulkan", "metal", "cuda"]
+        .into_iter()
+        .find(|name| kind.starts_with(name))
+        .unwrap_or("gpu")
+}
 
 /// Whether this computer can run the engine.
 ///
@@ -51,7 +112,11 @@ pub struct GgmlEngine {
 }
 
 impl GgmlEngine {
-    pub fn load(model_dir: &Path, language: Option<String>) -> Result<Self> {
+    /// Loads the model. With `gpu` set, a `vulkan` build tries the GPU first
+    /// (a discrete one before an integrated one) and falls back to the CPU
+    /// when there is none or it fails. Without it, the model runs on the CPU.
+    /// macOS always uses Metal when it can.
+    pub fn load(model_dir: &Path, language: Option<String>, gpu: bool) -> Result<Self> {
         if !cpu_supported() {
             return Err(CoreError::Transcription(
                 "this model needs a processor with AVX2 (2013 or newer)".to_string(),
@@ -64,23 +129,57 @@ impl GgmlEngine {
                 model_dir.display()
             )));
         }
-        let model = Model::load(&path)
-            .map_err(|e| CoreError::Transcription(format!("could not load {}: {e}", path.display())))?;
+        init_backends()?;
+        let language = language.filter(|code| !code.is_empty() && code != "auto");
+        if cfg!(target_os = "macos") {
+            // Metal is compiled in on macOS and used when the GPU allows it.
+            let model = load_model(&path, Backend::Auto)?;
+            return Self::start(model, language, "metal");
+        }
+        if gpu && GPU_BUILD {
+            match load_model(&path, Backend::Auto).and_then(|model| {
+                let provider = provider_of(&model);
+                let engine = Self::start(model, language.clone(), provider)?;
+                if provider != "cpu" {
+                    // Compiles the GPU pipelines now rather than on the first
+                    // dictation, and shows a driver that cannot run the model.
+                    engine.warm_up()?;
+                }
+                Ok(engine)
+            }) {
+                Ok(engine) => return Ok(engine),
+                Err(e) => log::warn!("GPU unavailable for {} ({e}); using the CPU", path.display()),
+            }
+        }
+        let model = load_model(&path, Backend::Cpu)?;
+        Self::start(model, language, "cpu")
+    }
+
+    fn start(model: Model, language: Option<String>, provider: &'static str) -> Result<Self> {
         let vocabulary = model.supports(Feature::Vocabulary);
         let style = model.supports(Feature::TranscriptStyle);
         let session = model
             .session()
             .map_err(|e| CoreError::Transcription(format!("could not start the model: {e}")))?;
-        let language = language.filter(|code| !code.is_empty() && code != "auto");
         Ok(Self {
             session: Mutex::new(session),
             language,
             vocabulary,
             style,
             clean: AtomicBool::new(false),
-            // Metal is compiled in on macOS and used when the GPU allows it.
-            provider: if cfg!(target_os = "macos") { "metal" } else { "cpu" },
+            provider,
         })
+    }
+
+    /// Transcribes one second of silence. A decode stopped early still
+    /// counts as working; only a failed run is an error.
+    fn warm_up(&self) -> Result<()> {
+        let mut session = self.session.lock().unwrap_or_else(|e| e.into_inner());
+        match session.run(&[0.0; 16_000], &RunOptions::default()) {
+            Ok(_) => Ok(()),
+            Err(error) if error.partial().is_some() => Ok(()),
+            Err(error) => Err(CoreError::Transcription(format!("warm-up run failed: {error}"))),
+        }
     }
 
     /// Whether the model can leave out fillers, repetitions and false starts.
@@ -126,6 +225,15 @@ impl GgmlEngine {
     }
 }
 
+fn load_model(path: &Path, backend: Backend) -> Result<Model> {
+    let options = ModelOptions {
+        backend,
+        ..Default::default()
+    };
+    Model::load_with(path, &options)
+        .map_err(|e| CoreError::Transcription(format!("could not load {}: {e}", path.display())))
+}
+
 /// The dictionary as a list of terms. Hotwords arrive one per line, each
 /// optionally followed by ` :<boost>`.
 fn vocabulary(hotwords: Option<&str>) -> Vec<String> {
@@ -152,8 +260,25 @@ mod tests {
     }
 
     #[test]
+    fn backends_are_named_for_the_models_tab() {
+        assert_eq!(provider_name("vulkan"), "vulkan");
+        assert_eq!(provider_name("Vulkan0"), "vulkan");
+        assert_eq!(provider_name("cpu"), "cpu");
+        assert_eq!(provider_name("something-new"), "gpu");
+    }
+
+    /// Loads the backend modules; in a `vulkan` build the CPU must always
+    /// register, with or without a Vulkan driver on this machine.
+    #[test]
+    fn backend_modules_load() {
+        init_backends().unwrap();
+        assert!(transcribe_cpp::backend_available(Backend::Cpu));
+    }
+
+    #[test]
     fn a_missing_model_fails_to_load() {
         let dir = std::env::temp_dir().join("opendictate-no-gguf-here");
-        assert!(GgmlEngine::load(&dir, None).is_err());
+        assert!(GgmlEngine::load(&dir, None, false).is_err());
+        assert!(GgmlEngine::load(&dir, None, true).is_err());
     }
 }

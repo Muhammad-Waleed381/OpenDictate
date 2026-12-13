@@ -140,7 +140,7 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 
 ## Speech models
 
-Pick and download models in the **Models** tab. Most come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) model releases; Cohere Transcribe 2 runs on [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). They run on your CPU (Cohere Transcribe 2 uses the GPU on Macs).
+Pick and download models in the **Models** tab. Most come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) model releases; Cohere Transcribe 2 runs on [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). They run on your CPU (Cohere Transcribe 2 can use the GPU; see [GPU acceleration](#gpu-acceleration)).
 
 Speeds were measured on a 4-core laptop CPU (Intel Core i5-8350U, no GPU) with real speech, as time spent per second of audio. **0.1× means 10 seconds of speech takes about 1 second.** Newer CPUs are faster. To time models on your own machine, run `cargo run --release -p opendictate-core --example bench_inference -- <16 kHz wav>`.
 
@@ -191,13 +191,15 @@ These download on their own when needed.
 
 ### GPU acceleration
 
-The standard installers run models on the CPU, which is fast enough for the default model on any recent machine. For the larger models, the **CUDA installer** (`_amd64-cuda.deb`, Linux only for now) runs them on an NVIDIA GPU:
+The standard installers run models on the CPU, which is fast enough for the default model on any recent machine. Cohere Transcribe 2 and 2 Nano are the exception: they use the GPU in every installer, through Metal on macOS and Vulkan on Linux and Windows. Vulkan works with the usual graphics drivers from NVIDIA, AMD and Intel, integrated GPUs included; set **Settings → GPU acceleration** to **Auto** or **Vulkan** (new installs start on Auto). On an Intel UHD 620 laptop GPU, Cohere Transcribe 2 Nano ran about twice as fast as on the CPU. The first load after installing takes longer (40 seconds on that laptop) while the driver compiles the shaders.
+
+For the other models, the **CUDA installer** (`_amd64-cuda.deb`, Linux only for now) runs them on an NVIDIA GPU:
 
 1. Install the NVIDIA driver, the CUDA 12 runtime and cuDNN 9.
 2. Install the `-cuda` package from the [releases page](https://github.com/Muhammad-Waleed381/OpenDictate/releases). CUDA builds are published from v0.4.2 onward.
 3. Leave **Settings → GPU acceleration** on **Auto**, or pick **CUDA**.
 
-The Models tab shows `Running on: CUDA` while a model runs on the GPU. If the GPU can't be used, the app falls back to the CPU. Details are in [docs/GPU.md](docs/GPU.md).
+The Models tab shows `Running on: CUDA` or `Running on: Vulkan` while a model runs on the GPU. If the GPU can't be used, the app falls back to the CPU. Details are in [docs/GPU.md](docs/GPU.md).
 
 ---
 

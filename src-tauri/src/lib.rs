@@ -147,6 +147,12 @@ pub fn run() {
             let data_dir = app.path().app_data_dir().expect("app data dir must exist");
             std::fs::create_dir_all(&data_dir)?;
 
+            // The Vulkan build installs the GGUF engine's backend modules
+            // with the app's resources (see build.rs).
+            if let Ok(dir) = app.path().resource_dir() {
+                opendictate_core::stt::ggml::set_backend_dir(dir);
+            }
+
             let socket_path = data_dir.join("toggle.sock");
             if hotkey::is_another_instance(&socket_path) {
                 log::info!("another instance is running; exiting");

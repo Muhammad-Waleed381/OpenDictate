@@ -137,8 +137,12 @@ pub struct Settings {
 /// the GPU-enabled sherpa-onnx libraries. The standard build is CPU only.
 pub const GPU_BUILD: bool = cfg!(feature = "gpu-shared");
 
+/// True when the GGUF models can run on a Vulkan GPU (`--features vulkan`,
+/// Linux and Windows).
+pub const VULKAN_BUILD: bool = opendictate_core::stt::ggml::GPU_BUILD;
+
 fn default_gpu() -> String {
-    if GPU_BUILD { "auto" } else { "off" }.to_string()
+    if GPU_BUILD || VULKAN_BUILD { "auto" } else { "off" }.to_string()
 }
 
 fn default_check_updates() -> bool {
@@ -306,16 +310,18 @@ pub struct ModelsStatus {
     pub caption_ready: bool,
     pub kws_ready: bool,
     pub streaming_rtf_x100: u32,
-    /// Requested gpu mode ("off" | "auto" | "cuda" | "coreml").
+    /// Requested gpu mode ("off" | "auto" | "cuda" | "coreml" | "vulkan").
     pub gpu_mode: String,
     /// True when an STT engine is actually running on a non-CPU provider.
     pub gpu_active: bool,
     /// Execution provider of the loaded engine for the selected model:
-    /// "cpu", "cuda" or "coreml", after any fallback. `None` until that
+    /// "cpu", "cuda", "coreml", "vulkan" or "metal", after any fallback. `None` until that
     /// model has been loaded (a `models-status-changed` event follows).
     pub active_provider: Option<String>,
     /// True in the CUDA build; the standard build can only use the CPU.
     pub gpu_build: bool,
+    /// True when the GGUF models can run on a Vulkan GPU.
+    pub vulkan_build: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

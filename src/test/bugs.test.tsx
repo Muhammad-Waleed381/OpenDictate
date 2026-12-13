@@ -378,6 +378,16 @@ describe("model lifecycle regressions", () => {
     expect(screen.queryByRole("option", { name: /CoreML/ })).not.toBeInTheDocument();
   });
 
+  it("offers Vulkan but not CUDA in the Vulkan build", async () => {
+    useStore.setState({ models: { ...status, gpu_build: false, vulkan_build: true }, settings: { ...settings, gpu: "vulkan" } });
+    render(<SettingsTab />);
+    const gpu = screen.getByRole("combobox", { name: "GPU acceleration" });
+    expect(gpu).toHaveTextContent("Vulkan");
+    fireEvent.click(gpu);
+    expect(await screen.findByRole("option", { name: "Auto" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "CUDA (NVIDIA)" })).not.toBeInTheDocument();
+  });
+
   it("lists every language Cohere Transcribe accepts", async () => {
     render(<SettingsTab />);
     fireEvent.click(screen.getByRole("combobox", { name: "Language" }));

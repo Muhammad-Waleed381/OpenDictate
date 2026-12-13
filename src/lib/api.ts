@@ -10,10 +10,12 @@ export interface ModelsStatus {
   gpu_active: boolean;
   /** True in the CUDA build; the standard build can only use the CPU. */
   gpu_build?: boolean;
+  /** True when the GGUF models (Cohere Transcribe 2) can run on a Vulkan GPU. */
+  vulkan_build?: boolean;
   /**
    * The execution provider the loaded STT engine really runs on ("cpu",
-   * "cuda", "coreml"); null before an engine has loaded. Absent from older
-   * backends, so callers fall back to `gpu_mode`.
+   * "cuda", "coreml", "vulkan"); null before an engine has loaded. Absent
+   * from older backends, so callers fall back to `gpu_mode`.
    */
   active_provider?: string | null;
   streaming_rtf_x100: number;

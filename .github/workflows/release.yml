@@ -4,7 +4,8 @@ name: Release
 # Windows: NSIS .exe + MSI. macOS: universal .dmg/.app. Linux: .deb/.rpm/.AppImage.
 # CUDA build for NVIDIA GPUs: a Linux .deb linked against the CUDA build of
 # sherpa-onnx and named with a "-cuda" suffix. (No Windows CUDA build while
-# sherpa-onnx publishes no Windows CUDA archive.)
+# sherpa-onnx publishes no Windows CUDA archive.) The Linux and Windows builds
+# run the GGUF models on a Vulkan GPU when there is one (--features vulkan).
 #
 # Local cross-compilation is not possible (sherpa-onnx builds C++ per
 # platform), so CI is the only place these artifacts are produced.
@@ -93,16 +94,16 @@ jobs:
           - platform: macos-latest
             args: "--target universal-apple-darwin"
           - platform: windows-latest
-            args: ""
+            args: "--features vulkan"
           - platform: ubuntu-22.04
-            args: ""
+            args: "--features vulkan"
           # No Windows CUDA build: sherpa-onnx 2.0.2+ publishes no Windows CUDA
           # archive. To restore it, add the archive to .github/checksums.txt and
           # an entry here: windows-latest, cuda: true,
-          # args "--bundles nsis --features gpu-shared -- --no-default-features".
+          # args "--bundles nsis --features gpu-shared,vulkan -- --no-default-features".
           - platform: ubuntu-22.04
             cuda: true
-            args: "--bundles deb --features gpu-shared -- --no-default-features"
+            args: "--bundles deb --features gpu-shared,vulkan -- --no-default-features"
             assetNamePattern: "[name]_[version]_[arch]-cuda[setup][ext]"
 
     name: build (${{ matrix.platform }}${{ matrix.cuda && ', cuda' || '' }})
@@ -141,7 +142,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev \
             patchelf libasound2-dev libpulse-dev libudev-dev libgtk-3-dev \
-            libfuse2 zsync pkg-config cmake build-essential
+            libfuse2 zsync pkg-config cmake build-essential libvulkan1
           echo "APPIMAGE_EXTRACT_AND_RUN=1" >> "$GITHUB_ENV"
           echo "NO_STRIP=true" >> "$GITHUB_ENV"
           echo "ARCH=x86_64" >> "$GITHUB_ENV"
@@ -159,6 +160,10 @@ jobs:
       - name: Stage the CUDA libraries
         if: matrix.cuda
         uses: ./.github/actions/cuda-libs
+
+      - name: Install the Vulkan SDK
+        if: matrix.platform != 'macos-latest'
+        uses: ./.github/actions/vulkan-sdk
 
       - name: Build the app
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2

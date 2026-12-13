@@ -10,7 +10,8 @@ use opendictate_core::stt::streaming::StreamingRecognizer;
 /// 16 kHz wav with any engine kind, without a microphone. `<kind>` is
 /// whisper, nemo-ctc, transducer, omnilingual, cohere, canary, qwen3,
 /// moonshine, sense-voice, ggml (a GGUF for transcribe.cpp), or streaming
-/// (online NeMo transducer/CTC).
+/// (online NeMo transducer/CTC). `OPENDICTATE_GPU` takes a GPU setting
+/// (off, auto, cuda, vulkan) for the offline engines; the default is off.
 fn transcribe_file(args: &[String]) -> Result<(), String> {
     let [dir, kind, wav, rest @ ..] = args else {
         return Err("usage: smoke file <model-dir> <kind> <wav> [language] [hotwords]".into());
@@ -70,19 +71,25 @@ fn transcribe_file(args: &[String]) -> Result<(), String> {
         "ggml" => ModelKind::Ggml,
         other => return Err(format!("unknown kind '{other}'")),
     };
+    let gpu = std::env::var("OPENDICTATE_GPU").unwrap_or_default();
+    let provider = opendictate_core::stt::provider::resolve(&gpu);
     let started = std::time::Instant::now();
-    let engine = SttEngine::new(dir, kind, language).map_err(|e| e.to_string())?;
-    println!("loaded in {:?}", started.elapsed());
-    let started = std::time::Instant::now();
-    let text = engine
-        .transcribe(audio, hotwords.as_deref())
-        .map_err(|e| e.to_string())?;
-    let elapsed = started.elapsed();
-    println!(
-        "TRANSCRIPT: {text}\n{seconds:.1} s audio in {elapsed:?} (RTF {:.2}, beam search: {})",
-        elapsed.as_secs_f32() / seconds,
-        engine.uses_beam_search()
-    );
+    let engine =
+        SttEngine::new_with_provider(dir, kind, language, provider).map_err(|e| e.to_string())?;
+    println!("loaded in {:?} on {}", started.elapsed(), engine.provider);
+    // The second run shows the speed once caches and GPU pipelines are warm.
+    for run in ["first", "second"] {
+        let started = std::time::Instant::now();
+        let text = engine
+            .transcribe(audio, hotwords.as_deref())
+            .map_err(|e| e.to_string())?;
+        let elapsed = started.elapsed();
+        println!(
+            "TRANSCRIPT: {text}\n{run} run: {seconds:.1} s audio in {elapsed:?} (RTF {:.2}, beam search: {})",
+            elapsed.as_secs_f32() / seconds,
+            engine.uses_beam_search()
+        );
+    }
     Ok(())
 }
 

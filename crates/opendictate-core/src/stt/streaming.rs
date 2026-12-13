@@ -51,6 +51,7 @@ impl StreamingRecognizer {
         model_type: Option<&str>,
         requested: Provider,
     ) -> Result<Self> {
+        let requested = requested.for_onnx();
         match Self::build(model_dir, model_type, requested) {
             Ok(r) => Ok(r),
             Err(e) if requested.is_gpu() => {

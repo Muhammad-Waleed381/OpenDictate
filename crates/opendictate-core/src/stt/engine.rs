@@ -278,6 +278,13 @@ impl SttEngine {
         language: Option<String>,
         requested: Provider,
     ) -> Result<Self> {
+        // The GGUF engine picks its device and falls back to the CPU itself;
+        // the sherpa-onnx models see the request as ONNX Runtime can take it.
+        let requested = if kind == ModelKind::Ggml {
+            requested
+        } else {
+            requested.for_onnx()
+        };
         match Self::build(model_dir, kind, language.clone(), requested) {
             Ok(e) => Ok(e),
             Err(err) if requested.is_gpu() => {
@@ -305,7 +312,7 @@ impl SttEngine {
         }
 
         if kind == ModelKind::Ggml {
-            let ggml = super::ggml::GgmlEngine::load(model_dir, language)?;
+            let ggml = super::ggml::GgmlEngine::load(model_dir, language, provider.is_gpu())?;
             log::info!(
                 "STT engine loaded from {} (transcribe.cpp, {})",
                 model_dir.display(),

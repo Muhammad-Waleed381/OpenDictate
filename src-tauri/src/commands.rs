@@ -133,6 +133,7 @@ pub fn models_status(state: State<AppState>) -> ModelsStatus {
         gpu_mode: current_gpu_mode(&state),
         gpu_active: state.gpu_active.load(std::sync::atomic::Ordering::SeqCst),
         gpu_build: crate::state::GPU_BUILD,
+        vulkan_build: crate::state::VULKAN_BUILD,
         active_provider: dictation::active_provider(&state),
     }
 }
@@ -413,8 +414,8 @@ fn patched_settings(
     }
     if let Some(gpu) = settings.gpu {
         let gpu = gpu.trim().to_lowercase();
-        if !matches!(gpu.as_str(), "" | "off" | "auto" | "cuda" | "coreml") {
-            return Err("gpu must be one of: off, auto, cuda, coreml".into());
+        if !matches!(gpu.as_str(), "" | "off" | "auto" | "cuda" | "coreml" | "vulkan") {
+            return Err("gpu must be one of: off, auto, cuda, coreml, vulkan".into());
         }
         if !gpu.is_empty() {
             current.gpu = gpu;
