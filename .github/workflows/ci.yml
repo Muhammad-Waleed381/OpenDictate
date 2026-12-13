@@ -88,11 +88,13 @@ jobs:
       matrix:
         include:
           # Windows is released with Vulkan for the GGUF models; macOS uses
-          # Metal and has no Vulkan build.
+          # Metal and has no Vulkan build. macOS builds the release profile:
+          # its fat LTO drops std's __isPlatformVersionAtLeast, which only a
+          # release link shows missing (see link_clang_runtime in build.rs).
           - platform: windows-latest
-            features: "--features opendictate/vulkan"
+            args: "--features opendictate/vulkan"
           - platform: macos-latest
-            features: ""
+            args: "--release"
     runs-on: ${{ matrix.platform }}
     env:
       # What tauri.conf.json's minimumSystemVersion gives the release build;
@@ -132,7 +134,7 @@ jobs:
         if: runner.os == 'Windows'
         uses: ./.github/actions/vulkan-sdk
 
-      - run: cargo build --workspace ${{ matrix.features }}
+      - run: cargo build --workspace ${{ matrix.args }}
 
   packaging:
     name: packaging scripts
