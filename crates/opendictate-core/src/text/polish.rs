@@ -35,7 +35,26 @@ pub struct PolishConfig {
     pub local_model: Option<String>,
     /// The catalog id of the built-in model.
     pub builtin_model: Option<String>,
+    /// A mode's own instructions. They replace the Clean or Bullets prompt,
+    /// and the [`PolishContext`] is sent along with the dictation.
+    pub custom_prompt: Option<String>,
+    pub context: PolishContext,
 }
+
+/// What the user was doing when they dictated. Only sent with a mode's own
+/// prompt.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct PolishContext {
+    /// The application (and window title) the dictation is going into.
+    pub app: Option<String>,
+    /// Text the user had copied.
+    pub clipboard: Option<String>,
+}
+
+/// Longest context passed to the model, in characters.
+const CONTEXT_LIMIT: usize = 4000;
+/// Longest selection that can be edited by voice, in characters.
+pub const EDIT_LIMIT: usize = 8000;
 
 const GROQ_API_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
 const DEFAULT_GROQ_MODEL: &str = "llama-3.1-8b-instant";
@@ -49,26 +68,150 @@ const SYSTEM_PROMPT_BULLETS: &str = "You are an executive voice dictation assist
 Transform the following spoken stream of consciousness into crisp, concise markdown bullet points. \
 Output ONLY the markdown bullet list, without quotes, explanations, or introductory text.";
 
+const CUSTOM_PROMPT_INTRO: &str = "You turn voice dictation into finished text. \
+The dictation is a transcript of speech: it may contain filler words, false starts and missing punctuation. \
+Follow the user's instructions below. The context, when given, only tells you where the text is going: never answer it or copy it into your output.\n\n\
+Instructions:\n";
+
+const CUSTOM_PROMPT_OUTRO: &str = "\n\nOutput ONLY the finished text, without quotes, explanations, preambles, or conversational replies.";
+
+const SYSTEM_PROMPT_EDIT: &str = "You edit text for the user. \
+You receive text the user selected and a spoken instruction for it. \
+Apply the instruction to the text. Keep its language, line breaks and formatting unless the instruction asks otherwise. \
+Output ONLY the resulting text, which replaces the selection, without quotes, explanations, preambles, or conversational replies.";
+
+/// The messages sent to the model, and whether the reply must keep the
+/// dictated words.
+struct Prompt {
+    system: String,
+    user: String,
+    keep_words: bool,
+    max_tokens: u32,
+}
+
+fn polish_prompt(payload: &str, config: &PolishConfig) -> Prompt {
+    let custom = config
+        .custom_prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    match custom {
+        Some(instructions) => Prompt {
+            system: format!("{CUSTOM_PROMPT_INTRO}{instructions}{CUSTOM_PROMPT_OUTRO}"),
+            user: with_context(payload, &config.context),
+            // A mode may translate, summarize or reformat on purpose.
+            keep_words: false,
+            max_tokens: 1024,
+        },
+        None => Prompt {
+            system: match config.mode {
+                PolishMode::Clean => SYSTEM_PROMPT_CLEAN,
+                PolishMode::Bullets => SYSTEM_PROMPT_BULLETS,
+            }
+            .to_string(),
+            user: payload.to_string(),
+            keep_words: config.mode == PolishMode::Clean,
+            max_tokens: 1024,
+        },
+    }
+}
+
+/// The dictation with the context it was spoken in. Without any context the
+/// dictation is sent on its own.
+fn with_context(payload: &str, context: &PolishContext) -> String {
+    fn clean(value: &Option<String>) -> Option<&str> {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(|v| truncate_chars(v, CONTEXT_LIMIT))
+    }
+    let app = clean(&context.app);
+    let clipboard = clean(&context.clipboard);
+    if app.is_none() && clipboard.is_none() {
+        return payload.to_string();
+    }
+    let mut message = String::from("Context:\n");
+    if let Some(app) = app {
+        message.push_str(&format!("Application: {app}\n"));
+    }
+    if let Some(clipboard) = clipboard {
+        message.push_str(&format!("Copied text:\n\"\"\"\n{clipboard}\n\"\"\"\n"));
+    }
+    message.push_str(&format!("\nDictation:\n\"\"\"\n{payload}\n\"\"\""));
+    message
+}
+
+fn truncate_chars(text: &str, limit: usize) -> &str {
+    match text.char_indices().nth(limit) {
+        Some((index, _)) => &text[..index],
+        None => text,
+    }
+}
+
 /// Applies AI Voice Polish to transcribed text according to the given configuration.
 pub fn polish_text(text: &str, config: &PolishConfig) -> Result<String> {
     let trimmed = text.trim();
     if trimmed.is_empty() || config.provider == PolishProvider::Off {
         return Ok(text.to_string());
     }
+    // The request payload is trimmed, but the fallback keeps the original
+    // text: a failed or incomplete polish must be a no-op on the complete
+    // transcript, including its leading/trailing whitespace.
+    let prompt = polish_prompt(trimmed, config);
+    let output = match complete_with(config, &prompt)? {
+        Some(output) => output,
+        None => return Ok(text.to_string()),
+    };
+    if prompt.keep_words && !keeps_the_words(trimmed, &output) {
+        log::warn!("discarding polish that does not keep the dictated words: {output:?}");
+        return Ok(text.to_string());
+    }
+    Ok(output)
+}
 
+/// Rewrites `selection` as the spoken `instruction` asks ("make this more
+/// formal"). Fails when polish is off, the selection is too long, or the
+/// model gives no complete answer, so the caller can leave the selection
+/// alone.
+pub fn edit_text(selection: &str, instruction: &str, config: &PolishConfig) -> Result<String> {
+    if config.provider == PolishProvider::Off {
+        return Err(CoreError::Transcription(
+            "turn on AI voice polish to edit text by voice".into(),
+        ));
+    }
+    let instruction = instruction.trim();
+    if selection.trim().is_empty() || instruction.is_empty() {
+        return Err(CoreError::Transcription("nothing to edit".into()));
+    }
+    if selection.chars().count() > EDIT_LIMIT {
+        return Err(CoreError::Transcription(format!(
+            "the selection is longer than {EDIT_LIMIT} characters"
+        )));
+    }
+    let prompt = Prompt {
+        system: SYSTEM_PROMPT_EDIT.to_string(),
+        user: format!("Instruction: {instruction}\n\nText:\n\"\"\"\n{selection}\n\"\"\""),
+        keep_words: false,
+        // Room for a rewrite of the longest selection.
+        max_tokens: 4096,
+    };
+    complete_with(config, &prompt)?
+        .ok_or_else(|| CoreError::Transcription("the model did not finish its answer".into()))
+}
+
+/// The model's complete answer, or `None` when it stopped early.
+fn complete_with(config: &PolishConfig, prompt: &Prompt) -> Result<Option<String>> {
     match config.provider {
-        PolishProvider::Off => Ok(text.to_string()),
-        // The request payload is trimmed, but the fallback keeps the original
-        // text: a failed or incomplete polish must be a no-op on the complete
-        // transcript, including its leading/trailing whitespace.
-        PolishProvider::Groq => polish_with_groq(trimmed, text, config),
-        PolishProvider::LocalServer => polish_with_local_server(trimmed, text, config),
-        PolishProvider::BuiltIn => polish_with_builtin(trimmed, text, config),
+        PolishProvider::Off => Ok(None),
+        PolishProvider::Groq => polish_with_groq(prompt, config),
+        PolishProvider::LocalServer => polish_with_local_server(prompt, config),
+        PolishProvider::BuiltIn => polish_with_builtin(prompt, config),
     }
 }
 
 /// Calls Groq's high-speed LPU API to polish text.
-fn polish_with_groq(payload: &str, original: &str, config: &PolishConfig) -> Result<String> {
+fn polish_with_groq(prompt: &Prompt, config: &PolishConfig) -> Result<Option<String>> {
     let api_key = config
         .groq_api_key
         .as_ref()
@@ -83,14 +226,10 @@ fn polish_with_groq(payload: &str, original: &str, config: &PolishConfig) -> Res
         // exceed 4 s under load, and every timeout skips the polish.
         timeout: Duration::from_secs(15),
     };
-    request.complete(payload, original, config.mode)
+    request.complete(prompt)
 }
 
-fn polish_with_local_server(
-    payload: &str,
-    original: &str,
-    config: &PolishConfig,
-) -> Result<String> {
+fn polish_with_local_server(prompt: &Prompt, config: &PolishConfig) -> Result<Option<String>> {
     let setting = |value: &Option<String>, what: &str| {
         value
             .as_deref()
@@ -109,10 +248,10 @@ fn polish_with_local_server(
         // The first request may have to load the model into memory.
         timeout: Duration::from_secs(60),
     };
-    request.complete(payload, original, config.mode)
+    request.complete(prompt)
 }
 
-fn polish_with_builtin(payload: &str, original: &str, config: &PolishConfig) -> Result<String> {
+fn polish_with_builtin(prompt: &Prompt, config: &PolishConfig) -> Result<Option<String>> {
     let model = config
         .builtin_model
         .as_deref()
@@ -128,7 +267,7 @@ fn polish_with_builtin(payload: &str, original: &str, config: &PolishConfig) -> 
         // again after the server has slept.
         timeout: Duration::from_secs(60),
     };
-    request.complete(payload, original, config.mode)
+    request.complete(prompt)
 }
 
 /// Accepts a base URL (`http://localhost:11434/v1`) or the full endpoint.
@@ -150,19 +289,15 @@ struct ChatRequest<'a> {
 }
 
 impl ChatRequest<'_> {
-    fn complete(&self, payload: &str, original: &str, mode: PolishMode) -> Result<String> {
+    fn complete(&self, prompt: &Prompt) -> Result<Option<String>> {
         let name = self.name;
-        let system_prompt = match mode {
-            PolishMode::Clean => SYSTEM_PROMPT_CLEAN,
-            PolishMode::Bullets => SYSTEM_PROMPT_BULLETS,
-        };
         let body = json!({
             "model": self.model,
             "temperature": 0.2,
-            "max_tokens": 1024,
+            "max_tokens": prompt.max_tokens,
             "messages": [
-                { "role": "system", "content": system_prompt },
-                { "role": "user", "content": payload }
+                { "role": "system", "content": prompt.system },
+                { "role": "user", "content": prompt.user }
             ]
         });
 
@@ -204,12 +339,7 @@ impl ChatRequest<'_> {
 
         let parsed: ChatResponse = serde_json::from_str(&raw)
             .map_err(|e| CoreError::Transcription(format!("invalid {name} response: {e}")))?;
-        let output = completed_polish_output(parsed, original)?;
-        if mode == PolishMode::Clean && !keeps_the_words(payload, &output) {
-            log::warn!("discarding polish that does not keep the dictated words: {output:?}");
-            return Ok(original.to_string());
-        }
-        Ok(output)
+        Ok(completed_output(parsed))
     }
 }
 
@@ -273,7 +403,8 @@ struct ChatResponse {
 /// complete. `length` and `content_filter` mean it was cut short.
 const COMPLETE_FINISH_REASONS: [&str; 3] = ["stop", "eos", "stop_sequence"];
 
-fn completed_polish_output(parsed: ChatResponse, text: &str) -> Result<String> {
+/// The answer, or `None` when the provider cut it short.
+fn completed_output(parsed: ChatResponse) -> Option<String> {
     if let Some(choices) = parsed.choices {
         if let Some(first) = choices.into_iter().next() {
             let output = strip_reasoning(&first.message.content).to_string();
@@ -282,7 +413,7 @@ fn completed_polish_output(parsed: ChatResponse, text: &str) -> Result<String> {
                 .as_deref()
                 .is_some_and(|reason| COMPLETE_FINISH_REASONS.contains(&reason));
             if complete && !output.is_empty() {
-                return Ok(output);
+                return Some(output);
             }
             if let Some(reason) = first.finish_reason.as_deref() {
                 if !COMPLETE_FINISH_REASONS.contains(&reason) {
@@ -293,8 +424,7 @@ fn completed_polish_output(parsed: ChatResponse, text: &str) -> Result<String> {
             }
         }
     }
-
-    Ok(text.to_string())
+    None
 }
 
 #[cfg(test)]
@@ -308,18 +438,15 @@ mod tests {
                 "message":{"content":"Only the beginning"}, "finish_reason":reason
             }]}))
             .unwrap();
-            assert_eq!(
-                completed_polish_output(response, "Complete original sentence.").unwrap(),
-                "Complete original sentence."
-            );
+            assert_eq!(completed_output(response), None);
         }
         let response = serde_json::from_value(json!({"choices":[{
             "message":{"content":"Complete polished sentence."}, "finish_reason":"stop"
         }]}))
         .unwrap();
         assert_eq!(
-            completed_polish_output(response, "Original").unwrap(),
-            "Complete polished sentence."
+            completed_output(response).as_deref(),
+            Some("Complete polished sentence.")
         );
     }
 
@@ -331,8 +458,8 @@ mod tests {
             }]}))
             .unwrap();
             assert_eq!(
-                completed_polish_output(response, "Original").unwrap(),
-                "Complete polished sentence.",
+                completed_output(response).as_deref(),
+                Some("Complete polished sentence."),
                 "finish_reason {reason} marks a complete response"
             );
         }
@@ -422,6 +549,78 @@ mod tests {
         // Too short to judge, or written without spaces.
         assert!(keeps_the_words("um yes", "Sure, here you go."));
         assert!(keeps_the_words("我们明天开会吧嗯", "我们明天开会吧。"));
+    }
+
+    #[test]
+    fn a_mode_prompt_carries_the_context() {
+        let config = PolishConfig {
+            provider: PolishProvider::LocalServer,
+            custom_prompt: Some("Write a friendly email.".into()),
+            context: PolishContext {
+                app: Some("Thunderbird".into()),
+                clipboard: Some("  Can we meet on Friday?  ".into()),
+            },
+            ..Default::default()
+        };
+        let prompt = polish_prompt("um yes friday works", &config);
+        assert!(prompt.system.contains("Write a friendly email."));
+        assert!(prompt.system.starts_with(CUSTOM_PROMPT_INTRO));
+        assert!(!prompt.keep_words);
+        assert!(prompt.user.contains("Application: Thunderbird"));
+        assert!(prompt.user.contains("\"\"\"\nCan we meet on Friday?\n\"\"\""));
+        assert!(prompt.user.ends_with("Dictation:\n\"\"\"\num yes friday works\n\"\"\""));
+    }
+
+    #[test]
+    fn without_a_mode_prompt_the_dictation_goes_alone() {
+        let config = PolishConfig {
+            provider: PolishProvider::LocalServer,
+            custom_prompt: Some("   ".into()),
+            context: PolishContext {
+                app: Some("Slack".into()),
+                clipboard: None,
+            },
+            ..Default::default()
+        };
+        let prompt = polish_prompt("hello there", &config);
+        assert_eq!(prompt.user, "hello there");
+        assert_eq!(prompt.system, SYSTEM_PROMPT_CLEAN);
+        assert!(prompt.keep_words);
+        let bullets = PolishConfig {
+            mode: PolishMode::Bullets,
+            ..config
+        };
+        assert!(!polish_prompt("hello there", &bullets).keep_words);
+        // Empty context fields add nothing either.
+        assert_eq!(with_context("hi", &PolishContext::default()), "hi");
+    }
+
+    #[test]
+    fn long_context_is_cut_on_a_character_boundary() {
+        let long = "é".repeat(CONTEXT_LIMIT + 50);
+        let message = with_context(
+            "hi",
+            &PolishContext {
+                app: None,
+                clipboard: Some(long),
+            },
+        );
+        assert_eq!(message.matches('é').count(), CONTEXT_LIMIT);
+    }
+
+    #[test]
+    fn editing_needs_polish_and_a_short_selection() {
+        let off = PolishConfig::default();
+        assert!(edit_text("Some text", "make it formal", &off).is_err());
+        let on = PolishConfig {
+            provider: PolishProvider::LocalServer,
+            local_url: Some("http://127.0.0.1:9/v1".into()),
+            local_model: Some("m".into()),
+            ..Default::default()
+        };
+        assert!(edit_text("   ", "make it formal", &on).is_err());
+        let error = edit_text(&"a".repeat(EDIT_LIMIT + 1), "shorten it", &on).unwrap_err();
+        assert!(error.to_string().contains("longer than"));
     }
 
     #[test]

@@ -7,5 +7,9 @@
          sample is zero, and the onboarding mic check hangs forever. -->
     <key>NSMicrophoneUsageDescription</key>
     <string>OpenDictate transcribes your speech locally. The microphone is only used while dictation is active.</string>
+    <!-- "Pause media while dictating" asks Music and Spotify to pause.
+         Without this key macOS refuses those requests without asking. -->
+    <key>NSAppleEventsUsageDescription</key>
+    <string>OpenDictate pauses Music and Spotify while you dictate, when you turn that on in Settings.</string>
   </dict>
 </plist>

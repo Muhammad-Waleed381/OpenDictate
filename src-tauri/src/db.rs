@@ -217,6 +217,7 @@ fn history_query_with(
             created_at: r.get(2)?,
             duration_ms: r.get::<_, i64>(3)? as u64,
             source: r.get(4)?,
+            has_audio: false,
         })
     })?;
     rows.collect()
@@ -459,6 +460,7 @@ mod tests {
                     created_at: "83".into(),
                     duration_ms: 1000,
                     source: "test".into(),
+                    has_audio: false,
                 },
             )
             .unwrap();
@@ -521,6 +523,7 @@ mod tests {
             created_at: "83".into(),
             duration_ms: 1000,
             source: "dictate".into(),
+            has_audio: false,
         };
         insert_history(&conn, &entry).unwrap();
         reset_word_stats(&conn).unwrap();
@@ -553,6 +556,7 @@ mod tests {
                 created_at: "83".into(),
                 duration_ms: 1000,
                 source: "dictate".into(),
+                has_audio: false,
             },
         )
         .unwrap();
@@ -614,6 +618,7 @@ mod tests {
             created_at: "83".into(),
             duration_ms: 1000,
             source: "dictate".into(),
+            has_audio: false,
         };
         insert_history(&conn, &entry).unwrap();
         let day = word_stats(&conn).unwrap()[0].0.clone();
@@ -641,6 +646,7 @@ mod tests {
                     created_at: "83".into(),
                     duration_ms: 10,
                     source: "dictate".into(),
+                    has_audio: false,
                 },
             )
             .unwrap();

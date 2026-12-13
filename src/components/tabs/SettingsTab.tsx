@@ -16,6 +16,7 @@ import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { UpdateSettings } from "@/components/UpdatePrompt";
 import { BuiltInPolishSettings } from "@/components/BuiltInPolish";
+import { ModesSettings } from "@/components/ModesSettings";
 
 const KEY_NAMES: Record<string, string> = {
   " ": "space",
@@ -337,7 +338,9 @@ export function SettingsTab() {
       | "spoken_punctuation"
       | "audio_feedback"
       | "handsfree_mode"
-      | "voice_actions_enabled",
+      | "voice_actions_enabled"
+      | "pause_media"
+      | "keep_audio",
     enabled: boolean,
   ) => {
     const current = useStore.getState().settings;
@@ -1134,6 +1137,8 @@ export function SettingsTab() {
         )}
       </div>
 
+      <ModesSettings />
+
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="flex flex-col gap-2 sm:col-span-2">
           <Label htmlFor="input-target">Input target</Label>
@@ -1264,7 +1269,7 @@ export function SettingsTab() {
           <Label htmlFor="hold-to-talk">Hold-to-talk mode</Label>
           <p className="text-xs text-muted-foreground">
             {holdToTalkSupported
-              ? "Hold your global hotkey while speaking and release to type."
+              ? "Hold your global hotkey while speaking and release to type. A quick tap starts a recording that runs until you press again."
               : "Not available on GNOME: its shortcuts only report a key press, so the hotkey toggles dictation."}
           </p>
         </div>
@@ -1273,6 +1278,41 @@ export function SettingsTab() {
           checked={holdToTalkSupported && (settings?.hold_to_talk ?? false)}
           onCheckedChange={handleHoldToTalkChange}
           disabled={!holdToTalkSupported}
+        />
+      </div>
+
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-col gap-1">
+          <Label htmlFor="pause-media">Pause media while dictating</Label>
+          <p className="text-xs text-muted-foreground">
+            {IS_MAC
+              ? "Pauses Music and Spotify while you record, and resumes them afterwards. macOS asks once for permission."
+              : IS_LINUX
+                ? "Pauses music and videos while you record (any player that shows in your media controls), and resumes them afterwards."
+                : "Pauses music and videos while you record (any app in the Windows media controls), and resumes them afterwards."}
+          </p>
+        </div>
+        <Switch
+          id="pause-media"
+          checked={settings?.pause_media ?? false}
+          onCheckedChange={(enabled) => persistToggle("pause_media", enabled)}
+        />
+      </div>
+
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-col gap-1">
+          <Label htmlFor="keep-audio">Keep recordings</Label>
+          <p className="text-xs text-muted-foreground">
+            Saves the audio of each dictation on this computer, so you can play it or transcribe it
+            again with another model from History. About 2 MB per minute. Deleting a History entry
+            deletes its recording. Not kept for live (streaming) models, continuous dictation or
+            Handsfree.
+          </p>
+        </div>
+        <Switch
+          id="keep-audio"
+          checked={settings?.keep_audio ?? false}
+          onCheckedChange={(enabled) => persistToggle("keep_audio", enabled)}
         />
       </div>
 

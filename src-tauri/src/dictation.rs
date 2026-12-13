@@ -240,6 +240,9 @@ pub fn start(app: &AppHandle, state: &AppState, test: bool) -> Result<(), String
     if !test {
         notify::notify("Dictation on", "Recording — use your hotkey to stop");
         play_sound(state, crate::audio::SoundEvent::Listening);
+        if state.settings.lock().map(|s| s.pause_media).unwrap_or(false) {
+            crate::media::pause();
+        }
         let worker_app = app.clone();
         std::thread::Builder::new()
             .name("opendictate-eager-warmup".into())
@@ -362,6 +365,7 @@ fn begin_stop_session(
     state.user_dictation_active.store(false, Ordering::SeqCst);
     *state.recording_token.lock().map_err(|e| e.to_string())? = None;
     state.set_test_mode(false);
+    crate::media::resume_paused();
     if !test && state.sessions.current(token) {
         dock::set_state(app, "transcribing", None);
         dock::set_caption(app, Some("finalizing…"));
@@ -463,6 +467,7 @@ pub fn cancel(app: &AppHandle, state: &AppState) -> Result<(), String> {
     } else {
         cancel_capture(state)?;
     }
+    crate::media::resume_paused();
     let _ = app.emit(
         "recording-changed",
         serde_json::json!({ "recording": false }),
@@ -923,6 +928,11 @@ fn process_utterance(
         return finalize_transcript(app, state, "", 0, token, continuous, finish);
     }
     ensure_current(state, token)?;
+    let keep = !continuous
+        && token.handsfree_generation.is_none()
+        && state.settings.lock().map(|s| s.keep_audio).unwrap_or(false);
+    *state.pending_audio.lock().map_err(|e| e.to_string())? =
+        keep.then(|| (token, final_audio.clone()));
     let raw = transcribe_utterance(state, &final_audio)?;
     finalize_transcript(app, state, &raw, duration_ms, token, continuous, finish)
 }
@@ -1104,6 +1114,20 @@ fn finalize_transcript(
         }
         return Ok(TranscriptResult { text, duration_ms });
     }
+    let active_app = detect_active_app(state);
+    if let Some(instruction) = edit_instruction(state, raw, active_app.as_ref()) {
+        if let Some(text) = edit_selection(
+            app,
+            state,
+            &instruction,
+            duration_ms,
+            token,
+            continuous,
+            finish,
+        )? {
+            return Ok(TranscriptResult { text, duration_ms });
+        }
+    }
     if let Some(text) = handle_voice_action_or_snippet(app, state, &prepared, token)? {
         return Ok(TranscriptResult { text, duration_ms });
     }
@@ -1115,39 +1139,258 @@ fn finalize_transcript(
         text
     };
     ensure_current(state, token)?;
+    let mode = active_app
+        .as_ref()
+        .and_then(|active| matching_mode(state, active));
     let text = opendictate_core::text::correct_dictionary_terms(
-        &apply_voice_polish(state, &text),
+        &apply_voice_polish(app, state, &text, mode.as_ref(), active_app.as_ref()),
         &dictionary,
     );
-    commit_text(app, state, &text, duration_ms, token, continuous, finish)?;
+    let send = mode.as_ref().is_some_and(|m| m.press_enter) && !continuous;
+    if send {
+        let inserted = submit_after_insert(
+            || commit_text(app, state, &text, duration_ms, token, false, false),
+            || {
+                std::thread::sleep(Duration::from_millis(60));
+                inject::press_enter()
+            },
+        )?;
+        *state.continuous_tail.lock().map_err(|e| e.to_string())? = None;
+        if inserted {
+            if let Ok(_commit) = state.sessions.commit_guard(token) {
+                show_completed(app, state, token, "✓ Sent");
+            }
+        }
+    } else {
+        commit_text(app, state, &text, duration_ms, token, continuous, finish)?;
+    }
     Ok(TranscriptResult { text, duration_ms })
 }
 
-/// Applies AI Voice Polish (Groq, a local server or the built-in model) if
-/// configured in Settings.
-fn apply_voice_polish(state: &AppState, text: &str) -> String {
-    let settings = match state.settings.lock() {
-        Ok(s) => s.clone(),
-        Err(_) => return text.to_string(),
+/// Transcribes a kept recording again, with `model_id` or the selected
+/// model, then applies the dictionary and AI voice polish. Nothing is
+/// inserted.
+pub fn transcribe_again(
+    app: &AppHandle,
+    state: &AppState,
+    audio: &[f32],
+    model_id: Option<&str>,
+) -> Result<String, String> {
+    let selected = selected_model_id(state);
+    let model = model_id
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(&selected)
+        .to_string();
+    if models::is_language_model(&model) {
+        return Err(format!("'{model}' is a polish model, not a speech model"));
+    }
+    if !models::is_model_installed(&model) {
+        return Err(format!("'{model}' is not downloaded"));
+    }
+    let dictionary = dictionary_terms(state);
+    let (punctuation, language) = state
+        .settings
+        .lock()
+        .map(|s| (s.spoken_punctuation, s.language.clone()))
+        .map_err(|e| e.to_string())?;
+    let raw = {
+        // One decode at a time, dictations included.
+        let _inference = state.sessions.inference.lock().map_err(|e| e.to_string())?;
+        if model == selected {
+            transcribe_utterance(state, audio)?
+        } else if models::is_streaming_model(&model) {
+            return Err("Pick this model in the Models tab to transcribe with it.".into());
+        } else {
+            // Loaded for this one recording, so the dictation model stays loaded.
+            let engine = SttEngine::new_with_provider(
+                &models::model_dir_for(&model),
+                models::engine_kind(&model),
+                Some(models::effective_language(&model, &language)),
+                desired_provider(state),
+            )
+            .map_err(|e| e.to_string())?;
+            engine
+                .transcribe(audio, dictionary_hotwords(&dictionary).as_deref())
+                .map_err(|e| e.to_string())?
+        }
     };
+    let text = normalize_transcript(raw.trim(), punctuation, &dictionary);
+    if text.is_empty() {
+        return Err("No speech was recognized in this recording.".into());
+    }
+    Ok(opendictate_core::text::correct_dictionary_terms(
+        &apply_voice_polish(app, state, &text, None, None),
+        &dictionary,
+    ))
+}
+
+/// The application the dictation goes into, when a mode or editing by
+/// voice needs it. Remembered for the Modes settings.
+fn detect_active_app(state: &AppState) -> Option<opendictate_core::text::ActiveApp> {
+    let needed = state
+        .settings
+        .lock()
+        .map(|s| s.edit_by_voice || s.modes.iter().any(|m| m.enabled))
+        .unwrap_or(false);
+    if !needed {
+        return None;
+    }
+    let (name, title) = crate::active_app::active_app()?;
+    let active = opendictate_core::text::ActiveApp { name, title };
+    if let Ok(mut last) = state.last_active_app.lock() {
+        *last = Some(active.clone());
+    }
+    Some(active)
+}
+
+fn matching_mode(
+    state: &AppState,
+    active: &opendictate_core::text::ActiveApp,
+) -> Option<opendictate_core::text::Mode> {
+    let settings = state.settings.lock().ok()?;
+    let mode = opendictate_core::text::match_mode(&settings.modes, active)?.clone();
+    log::info!("mode \"{}\" for {}", mode.name, active.label());
+    Some(mode)
+}
+
+/// Copying the selection presses Ctrl+C, which stops the running program in
+/// a terminal.
+fn is_terminal_app(active: &opendictate_core::text::ActiveApp) -> bool {
+    const TERMINALS: [&str; 15] = [
+        "terminal", "konsole", "alacritty", "kitty", "wezterm", "iterm", "warp", "ghostty",
+        "powershell", "cmd", "xterm", "foot", "tilix", "terminator", "rio",
+    ];
+    let name = active.name.to_lowercase();
+    TERMINALS.iter().any(|t| name.contains(t))
+}
+
+/// The spoken instruction when the user asked to change the selected text
+/// ("make this more formal") and editing by voice can run here.
+fn edit_instruction(
+    state: &AppState,
+    raw: &str,
+    active: Option<&opendictate_core::text::ActiveApp>,
+) -> Option<String> {
+    let enabled = state
+        .settings
+        .lock()
+        .map(|s| s.edit_by_voice && s.polish_provider != "off" && s.input_target != "terminal")
+        .unwrap_or(false);
+    if !enabled || active.is_some_and(is_terminal_app) {
+        return None;
+    }
+    opendictate_core::text::parse_edit_instruction(raw)
+}
+
+/// Rewrites the selected text as `instruction` asks and pastes the result
+/// over it. `None` when nothing is selected: the words are then dictated as
+/// usual.
+fn edit_selection(
+    app: &AppHandle,
+    state: &AppState,
+    instruction: &str,
+    duration_ms: u64,
+    token: WorkToken,
+    continuous: bool,
+    finish: bool,
+) -> Result<Option<String>, String> {
+    ensure_current(state, token)?;
+    let selection = match inject::copy_selection(app) {
+        Ok(Some(selection)) => selection,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            log::warn!("could not read the selection: {error}");
+            return Ok(None);
+        }
+    };
+    dock::set_caption(app, Some("Editing the selection…"));
+    let config = polish_config(state, None, None, None);
+    let edited = match config.map(|c| opendictate_core::text::edit_text(&selection, instruction, &c)) {
+        Some(Ok(edited)) => edited,
+        Some(Err(error)) => {
+            let _commit = state.sessions.commit_guard(token)?;
+            notify::notify("Selection not changed", &error.to_string());
+            if finish {
+                restore_dock(app, state);
+            }
+            return Ok(Some(String::new()));
+        }
+        None => return Ok(None),
+    };
+    ensure_current(state, token)?;
+    // The selection is still selected: the paste replaces it.
+    commit_text(app, state, &edited, duration_ms, token, continuous, finish)?;
+    Ok(Some(edited))
+}
+
+/// The polish settings, with a mode's style and context. `None` when polish
+/// is off.
+fn polish_config(
+    state: &AppState,
+    mode: Option<&opendictate_core::text::Mode>,
+    active: Option<&opendictate_core::text::ActiveApp>,
+    clipboard: Option<String>,
+) -> Option<opendictate_core::text::PolishConfig> {
+    use opendictate_core::text::{ModeStyle, PolishContext, PolishMode, PolishProvider};
+    let settings = state.settings.lock().ok()?.clone();
     let provider = match settings.polish_provider.as_str() {
-        "groq" => opendictate_core::text::PolishProvider::Groq,
-        "local_server" => opendictate_core::text::PolishProvider::LocalServer,
-        "built_in" => opendictate_core::text::PolishProvider::BuiltIn,
-        _ => return text.to_string(),
+        "groq" => PolishProvider::Groq,
+        "local_server" => PolishProvider::LocalServer,
+        "built_in" => PolishProvider::BuiltIn,
+        _ => return None,
     };
-    let mode = match settings.polish_mode.as_str() {
-        "bullets" => opendictate_core::text::PolishMode::Bullets,
-        _ => opendictate_core::text::PolishMode::Clean,
+    let default_mode = match settings.polish_mode.as_str() {
+        "bullets" => PolishMode::Bullets,
+        _ => PolishMode::Clean,
     };
-    let config = opendictate_core::text::PolishConfig {
+    let (polish_mode, custom_prompt) = match mode.map(|m| (m.style, m.prompt.trim())) {
+        Some((ModeStyle::Clean, _)) => (PolishMode::Clean, None),
+        Some((ModeStyle::Bullets, _)) => (PolishMode::Bullets, None),
+        Some((ModeStyle::Custom, prompt)) if !prompt.is_empty() => {
+            (default_mode, Some(prompt.to_string()))
+        }
+        _ => (default_mode, None),
+    };
+    let context = if custom_prompt.is_some() {
+        PolishContext {
+            app: active.map(|a| a.label()),
+            clipboard,
+        }
+    } else {
+        PolishContext::default()
+    };
+    Some(opendictate_core::text::PolishConfig {
         provider,
-        mode,
+        mode: polish_mode,
         groq_api_key: settings.groq_api_key,
         groq_model: settings.groq_model,
         local_url: Some(settings.local_polish_url),
         local_model: Some(settings.local_polish_model),
         builtin_model: Some(settings.builtin_polish_model),
+        custom_prompt,
+        context,
+    })
+}
+
+/// Applies AI Voice Polish (Groq, a local server or the built-in model) if
+/// configured in Settings, in the style of the matching mode.
+fn apply_voice_polish(
+    app: &AppHandle,
+    state: &AppState,
+    text: &str,
+    mode: Option<&opendictate_core::text::Mode>,
+    active: Option<&opendictate_core::text::ActiveApp>,
+) -> String {
+    if mode.is_some_and(|m| m.style == opendictate_core::text::ModeStyle::Raw) {
+        return text.to_string();
+    }
+    // The clipboard is read before the paste replaces it.
+    let clipboard = mode
+        .filter(|m| m.use_clipboard && m.style == opendictate_core::text::ModeStyle::Custom)
+        .and_then(|_| inject::user_clipboard(app));
+    let Some(config) = polish_config(state, mode, active, clipboard) else {
+        return text.to_string();
     };
     match opendictate_core::text::polish_text(text, &config) {
         Ok(polished) => polished,
@@ -1688,11 +1931,14 @@ fn commit_text_locked(
         } else {
             "hotkey".into()
         },
+        has_audio: false,
     };
-    {
+    let history_id = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
         db::insert_history(&conn, &entry).map_err(|e| format!("failed to save transcript: {e}"))?;
-    }
+        conn.last_insert_rowid()
+    };
+    keep_recording(state, token, history_id);
     let _ = app.emit("history-updated", serde_json::json!({}));
     let mode = insert_mode(state);
     // Each segment is trimmed, so consecutive segments of one continuous
@@ -1747,6 +1993,24 @@ fn commit_text_locked(
         play_sound(state, crate::audio::SoundEvent::Inserted);
     }
     Ok(inserted)
+}
+
+/// Saves the audio of this session's utterance with its history entry, when
+/// the user keeps recordings.
+fn keep_recording(state: &AppState, token: WorkToken, history_id: i64) {
+    let audio = match state.pending_audio.lock() {
+        Ok(mut pending) => match pending.take() {
+            Some((owner, audio)) if owner == token => audio,
+            other => {
+                *pending = other;
+                return;
+            }
+        },
+        Err(_) => return,
+    };
+    if let Err(error) = crate::recordings::save(&state.recordings_dir, history_id, &audio) {
+        log::warn!("could not keep the recording: {error}");
+    }
 }
 
 pub fn ensure_kws_spotter(
@@ -2283,6 +2547,9 @@ mod session_regressions {
             vad: Arc::new(std::sync::Mutex::new(None)),
             active_downloads: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             continuous_tail: Arc::new(std::sync::Mutex::new(None)),
+            last_active_app: Arc::new(std::sync::Mutex::new(None)),
+            pending_audio: Arc::new(std::sync::Mutex::new(None)),
+            recordings_dir: std::env::temp_dir().join("opendictate-test-recordings"),
         };
         warmup_current_model(&state);
         assert!(state.stt_engine.lock().unwrap().is_none());

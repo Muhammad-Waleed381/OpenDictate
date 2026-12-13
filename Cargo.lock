@@ -3757,6 +3757,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "ureq 3.4.0",
+ "windows 0.61.3",
  "winreg",
  "xkbcommon",
 ]

@@ -52,15 +52,21 @@ Once installed, OpenDictate tells you when a new version is out and can install 
 
 Cloud dictation tools require sending raw audio across the internet, paying recurring monthly fees, and suffer from network latency. OpenDictate runs state-of-the-art speech models **100% locally on your hardware** — after a one-time model download, voice typing is fast, completely private, and free forever.
 
-| Feature | **OpenDictate** | **Wispr Flow** | **Superwhisper** | **Apple / Windows Dictation** |
-| :--- | :---: | :---: | :---: | :---: |
-| **Pricing** | **100% Free & Open Source (MIT)** | \$12 – \$20 / month | \$8 / month or \$199 | Built-in |
-| **Privacy & Cloud** | **100% Local (Zero Cloud Required)** | Cloud API dependency | Local (Mac only) | Cloud / Telemetry |
-| **Platform Support** | **Linux, macOS, Windows** | Mac & Windows | macOS only | Single OS |
-| **AI Speech Models** | **Whisper, FastConformer, Parakeet, Omnilingual, Cohere** | Proprietary Cloud | Whisper | Proprietary |
-| **Voice Actions / Coding** | **Yes** (Casing, navigation, undo, edit) | Partial | Partial | Basic |
-| **Custom Dictionary** | **Yes** (Hotword boosting) | Yes | Yes | Limited |
-| **Telemetry / Tracking** | **Zero Telemetry** | Analytics tracked | Basic analytics | OS telemetry |
+How it compares with two popular alternatives, from their public sites, docs and source code in December 2026:
+
+| | **OpenDictate** | **OpenWhispr** | **Superwhisper** |
+| :--- | :--- | :--- | :--- |
+| **Price** | Free | Free with local models; cloud plans from \$8 / month | Free with local Whisper; Pro \$8.49 / month, \$84.99 / year or \$249.99 once |
+| **Source code** | Open (MIT) | Open (MIT) | Closed |
+| **Account** | None | Only for its cloud features | Licence key for Pro |
+| **Platforms** | Windows, macOS, Linux | Windows, macOS, Linux, iOS | macOS, Windows, Linux (Wayland only), iOS, Android |
+| **Local speech models** | Parakeet, Whisper, Cohere Transcribe 2, Canary, SenseVoice, Qwen3-ASR, Moonshine, Omnilingual, Nemotron | Whisper, Parakeet, Nemotron, Cohere Transcribe 2 | Whisper; Parakeet and Cohere Transcribe 2 with Pro |
+| **AI polish on your computer** | Yes, built in (Qwen3.5) | Yes, built in | Yes (S1-mini, English) |
+| **A different style per app** | Yes (Modes) | Yes (tone per kind of app) | Yes (Modes, with Pro) |
+| **Edit selected text by voice** | Yes | Yes | Yes (Super mode) |
+| **Meeting recording** | No | Yes | Yes, with Pro |
+
+OpenDictate does one job, dictation, in a small native app with no account and no cloud service behind it.
 
 ---
 
@@ -68,7 +74,8 @@ Cloud dictation tools require sending raw audio across the internet, paying recu
 
 ### Dictation
 - **One shortcut everywhere.** <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> on Windows and Linux, <kbd>⌘</kbd>+<kbd>⇧</kbd>+<kbd>Space</kbd> on macOS. You can change it in Settings.
-- **Toggle or hold-to-talk.** Press once to start and again to stop, or hold the keys while you speak. Hold-to-talk isn't available on GNOME, where shortcuts only report the key press.
+- **Toggle or hold-to-talk.** Press once to start and again to stop, or hold the keys while you speak. With hold-to-talk on, a quick tap starts a recording that runs until you press again. Hold-to-talk isn't available on GNOME, where shortcuts only report the key press.
+- **Pause media while dictating** (optional). Music and videos pause while you record and resume afterwards: any player in your media controls on Linux and Windows, Music and Spotify on macOS.
 - **Double-tap shortcuts on macOS.** Double-tap Fn, ⌘, ⌃, ⌥ or ⇧ to start dictating.
 - **Hands-free mode.** Say a wake phrase ("hey dictate" or "computer" by default) to start. OpenDictate goes back to sleep after a period of silence that you choose, or when you say "go to sleep".
 - **Live captions.** A small floating dock shows what you're saying as you say it.
@@ -97,11 +104,14 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 - **Snippets.** Save text you type often and insert it by voice. Templates can use `{date}`, `{time}`, `{datetime}` and `{clipboard}`. Import and export as JSON.
 - **Spoken punctuation** (optional). Say "comma", "period", "question mark" or "exclamation point" and get the symbol.
 - 🪄 **Optional AI Voice Polish** — Clean up disfluencies, remove filler words ("um", "ah"), or turn raw thoughts into bullet points, using the **built-in** model (Qwen3.5, downloaded from the Models tab and run on your computer by llama.cpp, no other software needed), a server on your own computer (Ollama, LM Studio, llama.cpp or anything OpenAI-compatible) or the Groq cloud. Set it up under **Settings → AI voice polish**.
+- **Modes.** Polish each app's dictations in its own way: an email in Thunderbird or Gmail, a short message in Slack, Markdown in Obsidian, no changes in a code editor or terminal. Write your own instructions, let a mode see the text you copied (for a reply), or have it press Enter to send a chat message. Set them up under **Settings → Modes**. Modes need to know which app is in front: on GNOME with Wayland, install the [Window Calls](https://extensions.gnome.org/extension/4724/window-calls/) extension; on KDE with Wayland, install `kdotool`.
+- **Edit selected text by voice** (optional). Select text, then say "make this more formal", "translate this to Spanish" or "turn this into bullet points". The rewrite replaces the selection. It uses the AI voice polish model and is not used in terminals, where the copy shortcut would stop the running program.
 - **Cancel a dictation** with Esc, the × on the dock, the tray menu or `opendictate --cancel`. On most Wayland windows Esc does not reach the app, so bind a desktop shortcut to the command.
 - **Your clipboard is kept.** Copied text is put back after a dictation is pasted, and dictations are marked so clipboard history can skip them (on Linux this needs Wayland and wl-clipboard 2.3 or newer). Images and files are not restored.
 
 ### History and activity
 - **History.** Every dictation with its time, length and speed. Search all of it, edit an entry, copy or re-insert it, and export to JSON or CSV. When you fix a word in History, the app offers to add it to your Dictionary.
+- **Keep recordings** (optional). Saves the audio of each dictation on your computer, so you can play it back or transcribe it again with another downloaded model and compare. About 2 MB per minute; deleting an entry deletes its recording. Recordings are not kept for live (streaming) models, continuous dictation or Handsfree.
 - **Activity.** Words transcribed, number of dictations, day streak, best day, average speed compared with typing, and a year-long heatmap.
 
 ### Comfort and control
@@ -228,7 +238,8 @@ The app checks for updates when it opens and every 12 hours while it runs. You c
 OpenDictate is built on strict local-first principles:
 - **Zero Audio Transmission**: Your voice is processed directly on your CPU/GPU and never leaves your device. The optional AI polish sends the transcribed text to the server you choose: Groq is a cloud service.
 - **Zero Telemetry / Analytics**: No tracking pixels, analytics beacons, or remote logging.
-- **Local Storage**: Dictionary words, snippets, and dictation history are kept in a local SQLite file in your user data directory.
+- **Local Storage**: Dictionary words, snippets, and dictation history are kept in a local SQLite file in your user data directory. Recordings, when you choose to keep them, are WAV files in a `recordings` folder next to it.
+- **Context stays with your polish choice**: Modes send the name of the app you are in, and the copied text if you turn that on, to the same polish model as your dictation. With the built-in model nothing leaves your computer.
 
 ---
 

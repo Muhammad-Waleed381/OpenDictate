@@ -1,3 +1,4 @@
+mod active_app;
 mod audio;
 mod autostart;
 mod commands;
@@ -11,7 +12,9 @@ mod hotkey;
 mod inject;
 #[cfg(target_os = "linux")]
 mod keymap;
+mod media;
 mod notify;
+mod recordings;
 mod session;
 mod state;
 mod tray;
@@ -92,6 +95,10 @@ pub fn run() {
             commands::delete_history,
             commands::update_history,
             commands::clear_history,
+            commands::get_history_audio,
+            commands::reprocess_history,
+            commands::last_active_app,
+            commands::detect_active_app,
             commands::get_dictionary,
             commands::add_dictionary_word,
             commands::remove_dictionary_word,
@@ -179,6 +186,9 @@ pub fn run() {
                 vad: Arc::new(Mutex::new(None)),
                 active_downloads: Arc::new(Mutex::new(std::collections::HashMap::new())),
                 continuous_tail: Arc::new(Mutex::new(None)),
+                last_active_app: Arc::new(Mutex::new(None)),
+                pending_audio: Arc::new(Mutex::new(None)),
+                recordings_dir: data_dir.join("recordings"),
             };
             app.manage(state);
 
