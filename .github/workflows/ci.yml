@@ -72,6 +72,13 @@ jobs:
 
       - run: cargo test --workspace --lib
 
+      # The release build: transcribe.cpp as shared libraries with a Vulkan
+      # module. The runner has no GPU, so this also checks the CPU fallback.
+      - name: Install the Vulkan SDK
+        uses: ./.github/actions/vulkan-sdk
+
+      - run: cargo test --workspace --lib --features opendictate/vulkan
+
   # The release builds Windows and macOS, so code that only compiles there is
   # built here first. A full build, not a check, to catch link errors too.
   platforms:
@@ -79,7 +86,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [windows-latest, macos-latest]
+        include:
+          # Windows is released with Vulkan for the GGUF models; macOS uses
+          # Metal and has no Vulkan build.
+          - platform: windows-latest
+            features: "--features opendictate/vulkan"
+          - platform: macos-latest
+            features: ""
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -111,7 +124,11 @@ jobs:
           npm ci
           npx vite build
 
-      - run: cargo build --workspace
+      - name: Install the Vulkan SDK
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/vulkan-sdk
+
+      - run: cargo build --workspace ${{ matrix.features }}
 
   packaging:
     name: packaging scripts

@@ -17,6 +17,9 @@ target
 src-tauri/target
 **/target
 
+# transcribe.cpp libraries staged by src-tauri/build.rs for the installer
+src-tauri/gguf-runtime
+
 # Local models and data
 models
 

@@ -1,7 +1,9 @@
 pub mod actions;
 pub mod polish;
+pub mod modes;
 pub use actions::{command_key, parse_voice_action, to_camel_case, to_snake_case, to_title_case, VoiceAction};
-pub use polish::{polish_text, PolishConfig, PolishMode, PolishProvider};
+pub use modes::{match_mode, parse_edit_instruction, preset_modes, ActiveApp, Mode, ModeStyle};
+pub use polish::{edit_text, polish_text, PolishConfig, PolishContext, PolishMode, PolishProvider};
 
 struct Token {
     start: usize,

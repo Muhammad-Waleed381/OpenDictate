@@ -40,6 +40,10 @@ pub struct SettingsPatch {
     pub dock_position: Option<String>,
     pub dock_visibility: Option<String>,
     pub check_updates: Option<bool>,
+    pub modes: Option<Vec<opendictate_core::text::Mode>>,
+    pub edit_by_voice: Option<bool>,
+    pub pause_media: Option<bool>,
+    pub keep_audio: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,14 +119,30 @@ pub struct Settings {
     /// When the dock is on screen: `always`, `while_dictating` or `never`.
     #[serde(default = "default_dock_visibility")]
     pub dock_visibility: String,
+    /// Per-application polish. Used when AI voice polish is on.
+    #[serde(default = "opendictate_core::text::preset_modes")]
+    pub modes: Vec<opendictate_core::text::Mode>,
+    /// "Make this more formal" rewrites the selected text.
+    #[serde(default)]
+    pub edit_by_voice: bool,
+    /// Pause music and videos while recording.
+    #[serde(default)]
+    pub pause_media: bool,
+    /// Keep the audio of each dictation, to play it or transcribe it again.
+    #[serde(default)]
+    pub keep_audio: bool,
 }
 
 /// True in the CUDA build of the app (`--features gpu-shared`), which links
 /// the GPU-enabled sherpa-onnx libraries. The standard build is CPU only.
 pub const GPU_BUILD: bool = cfg!(feature = "gpu-shared");
 
+/// True when the GGUF models can run on a Vulkan GPU (`--features vulkan`,
+/// Linux and Windows).
+pub const VULKAN_BUILD: bool = opendictate_core::stt::ggml::GPU_BUILD;
+
 fn default_gpu() -> String {
-    if GPU_BUILD { "auto" } else { "off" }.to_string()
+    if GPU_BUILD || VULKAN_BUILD { "auto" } else { "off" }.to_string()
 }
 
 fn default_check_updates() -> bool {
@@ -248,6 +268,10 @@ impl Default for Settings {
             check_updates: default_check_updates(),
             streaming_rtf_x100: 0,
             streaming_rtf_version: String::new(),
+            modes: opendictate_core::text::preset_modes(),
+            edit_by_voice: false,
+            pause_media: false,
+            keep_audio: false,
         }
     }
 }
@@ -259,6 +283,9 @@ pub struct HistoryEntry {
     pub created_at: String,
     pub duration_ms: u64,
     pub source: String,
+    /// The recording is kept on disk.
+    #[serde(default)]
+    pub has_audio: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -283,16 +310,18 @@ pub struct ModelsStatus {
     pub caption_ready: bool,
     pub kws_ready: bool,
     pub streaming_rtf_x100: u32,
-    /// Requested gpu mode ("off" | "auto" | "cuda" | "coreml").
+    /// Requested gpu mode ("off" | "auto" | "cuda" | "coreml" | "vulkan").
     pub gpu_mode: String,
     /// True when an STT engine is actually running on a non-CPU provider.
     pub gpu_active: bool,
     /// Execution provider of the loaded engine for the selected model:
-    /// "cpu", "cuda" or "coreml", after any fallback. `None` until that
+    /// "cpu", "cuda", "coreml", "vulkan" or "metal", after any fallback. `None` until that
     /// model has been loaded (a `models-status-changed` event follows).
     pub active_provider: Option<String>,
     /// True in the CUDA build; the standard build can only use the CPU.
     pub gpu_build: bool,
+    /// True when the GGUF models can run on a Vulkan GPU.
+    pub vulkan_build: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -363,7 +392,19 @@ pub struct AppState {
     /// did not end in whitespace, so its next segment needs a separating
     /// space. Cleared when a voice command runs in between.
     pub continuous_tail: Arc<Mutex<Option<crate::session::WorkToken>>>,
+    /// The application the last dictation went into, shown in Settings so
+    /// the user can name it in a mode.
+    pub last_active_app: Arc<Mutex<Option<opendictate_core::text::ActiveApp>>>,
+    /// The audio of the utterance being transcribed, kept with its history
+    /// entry when the user asked for that.
+    pub pending_audio: Arc<Mutex<Option<PendingAudio>>>,
+    /// Where kept recordings are stored.
+    pub recordings_dir: std::path::PathBuf,
 }
+
+
+/// An utterance's audio and the session it belongs to.
+pub type PendingAudio = (crate::session::WorkToken, Vec<f32>);
 
 pub struct CachedKwsEngine {
     pub wake_words: String,

@@ -1,7 +1,8 @@
 //! Execution-provider selection shared by the offline and streaming engines.
 //!
-//! A `Provider` only ever *requests* an ONNX Runtime EP; construction sites
-//! must fall back to [`Provider::Cpu`] when creation fails, because GPU
+//! A `Provider` only ever *requests* an ONNX Runtime EP (or, for
+//! [`Provider::Vulkan`], the Vulkan device of the GGUF engine); construction
+//! sites must fall back to [`Provider::Cpu`] when creation fails, because GPU
 //! providers require matching shared libraries and drivers that most
 //! installs do not have.
 
@@ -14,6 +15,10 @@ pub enum Provider {
     /// Apple CoreML/ANE EP. Experimental: int8 transducer support in ORT's
     /// CoreML EP has been historically uneven, so this is opt-in only.
     CoreMl,
+    /// A Vulkan GPU for the GGUF models run by transcribe.cpp (see
+    /// [`super::ggml`]). ONNX Runtime has no Vulkan provider, so the
+    /// sherpa-onnx models run on the CPU under this request.
+    Vulkan,
 }
 
 impl Provider {
@@ -23,17 +28,24 @@ impl Provider {
         match requested.trim().to_lowercase().as_str() {
             "cuda" => Provider::Cuda,
             "coreml" => Provider::CoreMl,
+            "vulkan" => Provider::Vulkan,
             _ => Provider::Cpu,
         }
     }
 
     /// What `gpu = "auto"` resolves to on this platform. Conservative by
     /// design: CoreML stays opt-in until it has been validated on real
-    /// Apple Silicon, so auto only ever attempts CUDA.
+    /// Apple Silicon, so auto only ever attempts CUDA, then Vulkan. The GGUF
+    /// engine treats a CUDA request as a GPU request too, so it still gets
+    /// the Vulkan device in the CUDA build.
     pub fn auto() -> Provider {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
-            Provider::Cuda
+            if !Provider::Cuda.hardware_available() && Provider::Vulkan.hardware_available() {
+                Provider::Vulkan
+            } else {
+                Provider::Cuda
+            }
         }
         #[cfg(target_os = "macos")]
         {
@@ -60,6 +72,11 @@ impl Provider {
     /// while executing on CPU. Gating here keeps our UI truthful and skips
     /// pointless GPU session attempts entirely.
     pub fn hardware_available(self) -> bool {
+        if self == Provider::Vulkan {
+            // Whether a device really works is only known once the GGUF
+            // engine tries it; it falls back to the CPU on its own.
+            return super::ggml::GPU_BUILD;
+        }
         if self.is_gpu() && !Self::gpu_providers_linked() {
             return false;
         }
@@ -82,6 +99,7 @@ impl Provider {
                 }
             }
             Provider::CoreMl => cfg!(target_os = "macos"),
+            Provider::Vulkan => unreachable!(),
         }
     }
 
@@ -90,11 +108,21 @@ impl Provider {
             Provider::Cpu => "cpu",
             Provider::Cuda => "cuda",
             Provider::CoreMl => "coreml",
+            Provider::Vulkan => "vulkan",
         }
     }
 
     pub fn is_gpu(self) -> bool {
         !matches!(self, Provider::Cpu)
+    }
+
+    /// The request as ONNX Runtime sees it: it has no Vulkan provider, so a
+    /// Vulkan request runs the sherpa-onnx models on the CPU.
+    pub fn for_onnx(self) -> Provider {
+        match self {
+            Provider::Vulkan => Provider::Cpu,
+            other => other,
+        }
     }
 }
 
@@ -134,7 +162,9 @@ pub fn resolve(mode: &str) -> Provider {
     // Downgrade before construction so the reported provider reflects
     // reality and we never spin up a doomed CUDA session.
     if requested.is_gpu() && !requested.hardware_available() {
-        let reason = if Provider::gpu_providers_linked() {
+        let reason = if requested == Provider::Vulkan {
+            "this build has no Vulkan support"
+        } else if Provider::gpu_providers_linked() {
             "hardware unavailable"
         } else {
             "this build links a CPU-only onnxruntime"
@@ -194,8 +224,24 @@ mod tests {
 
     #[test]
     fn as_str_roundtrips() {
-        for p in [Provider::Cpu, Provider::Cuda, Provider::CoreMl] {
+        for p in [Provider::Cpu, Provider::Cuda, Provider::CoreMl, Provider::Vulkan] {
             assert_eq!(Provider::from_request(p.as_str()), p);
         }
+    }
+
+    #[test]
+    fn vulkan_is_only_requested_where_it_is_built() {
+        let expected = if super::super::ggml::GPU_BUILD {
+            Provider::Vulkan
+        } else {
+            Provider::Cpu
+        };
+        assert_eq!(resolve("vulkan"), expected);
+        if !Provider::Cuda.hardware_available() && cfg!(not(target_os = "macos")) {
+            assert_eq!(resolve("auto"), expected);
+        }
+        // ONNX Runtime never sees a Vulkan request.
+        assert_eq!(Provider::Vulkan.for_onnx(), Provider::Cpu);
+        assert_eq!(Provider::Cuda.for_onnx(), Provider::Cuda);
     }
 }

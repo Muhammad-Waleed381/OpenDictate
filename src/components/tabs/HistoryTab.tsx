@@ -9,7 +9,17 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
-import { ClipboardPaste, Copy, Pencil, Trash2 } from "lucide-react";
+import { ClipboardPaste, Copy, Pencil, Play, RefreshCw, Square, Trash2 } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { calculateWpm, calculateAggregateSpeed, cn, DEFAULT_HOTKEY, formatHotkey, wordsWorthLearning } from "@/lib/utils";
 import {
   Table,
@@ -67,6 +77,9 @@ interface RowProps {
   onInsert: (text: string) => void;
   onCopy: (text: string) => void;
   onDelete: (id: number) => void;
+  playing: boolean;
+  onPlay: (id: number) => void;
+  onReprocess: (entry: api.HistoryEntry) => void;
 }
 
 /** Redraws only when its own entry or state changes, not when another row does. */
@@ -85,6 +98,9 @@ const HistoryRow = memo(function HistoryRow({
   onInsert,
   onCopy,
   onDelete,
+  playing,
+  onPlay,
+  onReprocess,
 }: RowProps) {
   const wpm = calculateWpm(entry.text, entry.duration_ms);
   return (
@@ -136,6 +152,26 @@ const HistoryRow = memo(function HistoryRow({
       </TableCell>
       <TableCell className="text-right">
         <div className="flex items-center justify-end gap-1">
+          {entry.has_audio && (
+            <>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                title={playing ? "Stop" : "Play the recording"}
+                onClick={() => onPlay(entry.id)}
+              >
+                {playing ? <Square /> : <Play />}
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                title="Transcribe again"
+                onClick={() => onReprocess(entry)}
+              >
+                <RefreshCw />
+              </Button>
+            </>
+          )}
           <Button size="icon-sm" variant="ghost" title="Edit" onClick={() => onBeginEdit(entry)}>
             <Pencil />
           </Button>
@@ -226,6 +262,95 @@ function LearnWords({
         </Button>
       </div>
     </section>
+  );
+}
+
+const CURRENT_MODEL = "__current__";
+
+/** Transcribes a kept recording again, with the current or another model. */
+function ReprocessDialog({
+  entry,
+  onClose,
+  onDone,
+}: {
+  entry: api.HistoryEntry | null;
+  onClose: () => void;
+  onDone: (id: number, text: string) => void;
+}) {
+  const catalog = useStore((s) => s.catalog);
+  const current = useStore((s) => s.settings?.stt_model);
+  const [model, setModel] = useState(CURRENT_MODEL);
+  const [working, setWorking] = useState(false);
+  useEffect(() => {
+    if (entry) setModel(CURRENT_MODEL);
+  }, [entry]);
+  // Another streaming model would have to replace the one in use.
+  const choices = catalog.filter(
+    (m) => m.kind === "stt" && m.installed && !m.streaming && m.id !== current,
+  );
+  const label =
+    model === CURRENT_MODEL
+      ? "The model in use"
+      : (choices.find((m) => m.id === model)?.name ?? model);
+
+  const run = async () => {
+    if (!entry) return;
+    setWorking(true);
+    try {
+      const text = await api.reprocessHistory(entry.id, model === CURRENT_MODEL ? null : model);
+      onDone(entry.id, text);
+      toast.success("Transcribed again");
+      onClose();
+    } catch (e) {
+      toast.error(String(e));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  return (
+    <Dialog open={entry !== null} onOpenChange={(open) => !open && !working && onClose()}>
+      <DialogContent className="max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Transcribe again</DialogTitle>
+          <DialogDescription>
+            Replaces this entry's text with a new transcript of its recording. Your dictionary and
+            AI voice polish are applied. Nothing is typed.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="reprocess-model" className="text-xs font-semibold">
+            Model
+          </Label>
+          <Select value={model} onValueChange={(v) => v && setModel(v)}>
+            <SelectTrigger id="reprocess-model" className="w-full">
+              <SelectValue>{label}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={CURRENT_MODEL}>The model in use</SelectItem>
+              {choices.map((m) => (
+                <SelectItem key={m.id} value={m.id}>
+                  {m.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {choices.length === 0 && (
+            <p className="text-[11px] text-muted-foreground">
+              Download other models in the Models tab to compare them here.
+            </p>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose} disabled={working}>
+            Cancel
+          </Button>
+          <Button onClick={run} disabled={working}>
+            {working ? "Transcribing…" : "Transcribe"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -415,6 +540,48 @@ export function HistoryTab() {
       toast.error(String(e));
     }
   }, []);
+
+  const [playingId, setPlayingId] = useState<number | null>(null);
+  const player = useRef<{ audio: HTMLAudioElement; url: string } | null>(null);
+  const stopPlaying = useCallback(() => {
+    if (player.current) {
+      player.current.audio.pause();
+      URL.revokeObjectURL(player.current.url);
+      player.current = null;
+    }
+    setPlayingId(null);
+  }, []);
+  useEffect(() => stopPlaying, [stopPlaying]);
+
+  const handlePlay = useCallback(
+    async (id: number) => {
+      const same = playingId === id;
+      stopPlaying();
+      if (same) return;
+      try {
+        const bytes = await api.getHistoryAudio(id);
+        const url = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+        const audio = new Audio(url);
+        player.current = { audio, url };
+        audio.onended = stopPlaying;
+        setPlayingId(id);
+        await audio.play();
+      } catch (e) {
+        stopPlaying();
+        toast.error(`Could not play the recording: ${String(e)}`);
+      }
+    },
+    [playingId, stopPlaying],
+  );
+
+  const [reprocessing, setReprocessing] = useState<api.HistoryEntry | null>(null);
+  const handleReprocessed = useCallback(
+    (id: number, text: string) => {
+      afterChange((entries) => entries.map((entry) => (entry.id === id ? { ...entry, text } : entry)));
+      void useStore.getState().refreshAll();
+    },
+    [afterChange],
+  );
 
   const handleInsert = useCallback(async (text: string) => {
     try {
@@ -629,6 +796,9 @@ export function HistoryTab() {
                     onInsert={handleInsert}
                     onCopy={handleCopy}
                     onDelete={handleDelete}
+                    playing={playingId === entry.id}
+                    onPlay={handlePlay}
+                    onReprocess={setReprocessing}
                   />
                 );
               })}
@@ -647,6 +817,11 @@ export function HistoryTab() {
           )}
         </>
       )}
+      <ReprocessDialog
+        entry={reprocessing}
+        onClose={() => setReprocessing(null)}
+        onDone={handleReprocessed}
+      />
     </div>
   );
 }

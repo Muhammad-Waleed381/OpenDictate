@@ -23,10 +23,12 @@ if [ -z "$expected" ]; then
   exit 1
 fi
 
+# Hashes stdin: given a path with a backslash (a Windows runner's
+# D:\a\_temp), sha256sum escapes its output and puts "\" before the hash.
 if command -v sha256sum >/dev/null 2>&1; then
-  actual=$(sha256sum "$file" | awk '{ print tolower($1) }')
+  actual=$(sha256sum < "$file" | awk '{ print tolower($1) }')
 else
-  actual=$(shasum -a 256 "$file" | awk '{ print tolower($1) }')
+  actual=$(shasum -a 256 < "$file" | awk '{ print tolower($1) }')
 fi
 
 if [ "$actual" != "$expected" ]; then

@@ -3756,7 +3756,9 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
+ "transcribe-cpp",
  "ureq 3.4.0",
+ "windows 0.61.3",
  "winreg",
  "xkbcommon",
 ]

@@ -1,0 +1,63 @@
+name: Vulkan SDK
+description: >
+  Installs the LunarG Vulkan SDK (headers, glslc and SPIRV-Headers) for a
+  `--features vulkan` build on Linux or Windows, and sets VULKAN_SDK. The SDK
+  is checked against .github/checksums.txt and cached between runs. Only the
+  build needs it: the app ships without it and loads the system's Vulkan
+  driver at runtime, when there is one.
+
+inputs:
+  version:
+    description: SDK version. Its downloads must be listed in .github/checksums.txt.
+    default: "1.4.341.1"
+
+runs:
+  using: composite
+  steps:
+    - name: Cache the Vulkan SDK
+      id: cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/vulkan-sdk
+        key: vulkan-sdk-${{ runner.os }}-${{ inputs.version }}
+
+    - name: Download the Vulkan SDK
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        case "$RUNNER_OS" in
+          Linux) name="vulkansdk-linux-x86_64-$VERSION.tar.xz"; platform=linux ;;
+          Windows) name="vulkansdk-windows-X64-$VERSION.exe"; platform=windows ;;
+          *) echo "No Vulkan build for $RUNNER_OS" >&2; exit 1 ;;
+        esac
+        curl -fL --retry 3 "https://sdk.lunarg.com/sdk/download/$VERSION/$platform/$name" -o "$RUNNER_TEMP/$name"
+        bash "$GITHUB_WORKSPACE/scripts/verify-sha256.sh" "$RUNNER_TEMP/$name" "$name"
+        dest="$RUNNER_TEMP/vulkan-sdk"
+        if [ "$RUNNER_OS" = Linux ]; then
+          mkdir -p "$dest"
+          tar -xJf "$RUNNER_TEMP/$name" -C "$dest" --strip-components=1
+        else
+          # Qt installer, unattended; the default components hold the
+          # headers, glslc and the SPIR-V headers.
+          "$RUNNER_TEMP/$name" --root "$(cygpath -w "$dest")" --accept-licenses \
+            --default-answer --confirm-command install
+        fi
+        rm "$RUNNER_TEMP/$name"
+
+    - name: Use the Vulkan SDK
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ "$RUNNER_OS" = Linux ]; then
+          bin="$RUNNER_TEMP/vulkan-sdk/x86_64/bin"
+          echo "VULKAN_SDK=$RUNNER_TEMP/vulkan-sdk/x86_64" >> "$GITHUB_ENV"
+        else
+          bin="$RUNNER_TEMP/vulkan-sdk/Bin"
+          echo "VULKAN_SDK=$(cygpath -w "$RUNNER_TEMP/vulkan-sdk")" >> "$GITHUB_ENV"
+        fi
+        # transcribe.cpp's Vulkan backend compiles its shaders with glslc.
+        "$bin/glslc" --version
+        echo "$bin" >> "$GITHUB_PATH"

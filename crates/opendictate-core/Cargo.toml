@@ -12,6 +12,12 @@ description = "Core engine for OpenDictate: capture, VAD, transcription, injecti
 default = ["cpu-static"]
 cpu-static = ["sherpa-onnx/static"]
 gpu-shared = ["sherpa-onnx/shared"]
+# Vulkan for the GGUF models (Linux and Windows). transcribe.cpp is then built
+# as shared libraries whose GPU backend is a module loaded at runtime, so the
+# app starts without a Vulkan driver and runs those models on the CPU. Needs
+# the Vulkan headers and glslc to build; see docs/GPU.md. Not for macOS,
+# which uses Metal.
+vulkan = ["transcribe-cpp/vulkan", "transcribe-cpp/dynamic-backends"]
 
 [dependencies]
 bzip2 = "0.5"

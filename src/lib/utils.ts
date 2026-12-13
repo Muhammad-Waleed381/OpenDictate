@@ -203,6 +203,7 @@ export function activeProviderLabel(status: ModelsStatus | null | undefined): st
   if (!provider) return null;
   if (provider === "cuda") return "CUDA";
   if (provider === "coreml") return "CoreML";
+  if (provider === "vulkan") return "Vulkan";
   if (provider === "cpu") return "CPU";
   return provider.toUpperCase();
 }

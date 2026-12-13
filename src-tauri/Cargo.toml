@@ -30,6 +30,9 @@ env_logger = "0.11"
 log = "0.4"
 rodio = "0.20"
 opendictate-core = { path = "../crates/opendictate-core", default-features = false }
+# Only read by build.rs, which ships its shared libraries in the `vulkan`
+# build. The same crate and features as opendictate-core uses.
+transcribe-cpp = { version = "0.6.0", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { version = "0.18", features = ["v3_24"] }
@@ -53,6 +56,16 @@ default-features = false
 
 [target.'cfg(target_os = "windows")'.dependencies]
 winreg = "0.55"
+# The focused application (for modes) and the system media controls (to
+# pause media while dictating). Already in the tree through Tauri.
+windows = { version = "0.61", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # Raw HID event stream for double-tap modifier gestures, which Carbon's
 # RegisterEventHotKey (behind tauri-plugin-global-shortcut) cannot express.
@@ -69,6 +82,9 @@ objc2-app-kit = "0.3"
 default = ["cpu-static"]
 cpu-static = ["opendictate-core/cpu-static"]
 gpu-shared = ["opendictate-core/gpu-shared"]
+# Vulkan for the GGUF models on Linux and Windows (see docs/GPU.md). Not for
+# macOS, which uses Metal.
+vulkan = ["opendictate-core/vulkan", "dep:transcribe-cpp"]
 # Added automatically by `tauri build`. Serves the bundled frontend from the
 # embedded assets instead of `devUrl`. It must NOT be enabled on the `tauri`
 # dependency directly — that pins it on for `tauri dev` too, so the dev server

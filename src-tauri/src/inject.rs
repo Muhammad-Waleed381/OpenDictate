@@ -245,6 +245,43 @@ fn ensure_external_focus(own_window_focused: bool) -> Result<(), String> {
     }
 }
 
+/// The text selected in the focused application, read by pressing the copy
+/// shortcut. `None` when nothing is selected. The clipboard is put back
+/// afterwards; like a paste, only text can be put back.
+pub fn copy_selection(app: &AppHandle) -> Result<Option<String>, String> {
+    require_external_focus(app)?;
+    let previous = user_clipboard(app);
+    forget_pending_restore();
+    // A marker shows whether the copy put anything on the clipboard: with
+    // nothing selected, most applications leave it unchanged.
+    let marker = format!(
+        "opendictate-selection-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default()
+    );
+    write_clipboards(app, &marker, true)?;
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let pressed = press_copy();
+    let mut selection = None;
+    if pressed.is_ok() {
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            if let Some(text) = read_clipboard(app).filter(|t| *t != marker) {
+                selection = Some(text);
+                break;
+            }
+        }
+    }
+    let restored = write_clipboards(app, previous.as_deref().unwrap_or(""), false);
+    pressed?;
+    if let Err(error) = restored {
+        log::warn!("could not put the clipboard back after reading the selection: {error}");
+    }
+    Ok(selection.filter(|text| !text.trim().is_empty()))
+}
+
 pub fn copy_to_system_clipboard(app: &AppHandle, text: &str) -> Result<(), String> {
     write_clipboards(app, text, false)
 }
@@ -875,6 +912,11 @@ fn press_paste(terminal: bool) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
+fn press_copy() -> Result<(), String> {
+    linux_key(&[("ctrl", uinput::KEY_LEFTCTRL)], ("c", uinput::KEY_C))
+}
+
+#[cfg(target_os = "linux")]
 pub fn undo_last_insert() -> Result<(), String> {
     linux_key(&[("ctrl", uinput::KEY_LEFTCTRL)], ("z", uinput::KEY_Z))
 }
@@ -1278,6 +1320,17 @@ mod mac_keys {
 
 #[cfg(not(target_os = "linux"))]
 fn press_paste(_terminal: bool) -> Result<(), String> {
+    press_command_letter('v')
+}
+
+#[cfg(not(target_os = "linux"))]
+fn press_copy() -> Result<(), String> {
+    press_command_letter('c')
+}
+
+/// Cmd+letter on macOS, Ctrl+letter on Windows.
+#[cfg(not(target_os = "linux"))]
+fn press_command_letter(letter: char) -> Result<(), String> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
     let mut enigo = Enigo::new(&Settings::default())
         .map_err(|e| format!("failed to init input backend: {e}"))?;
@@ -1295,10 +1348,15 @@ fn press_paste(_terminal: bool) -> Result<(), String> {
     #[cfg(not(target_os = "macos"))]
     let modifier = Key::Control;
 
+    // A virtual key, not Key::Unicode: a Unicode character event does not
+    // trigger shortcuts.
     #[cfg(target_os = "windows")]
-    let v_key = Key::V;
+    let v_key = match letter {
+        'c' => Key::C,
+        _ => Key::V,
+    };
     #[cfg(not(target_os = "windows"))]
-    let v_key = mac_keys::key('v');
+    let v_key = mac_keys::key(letter);
 
     enigo
         .key(modifier, Direction::Press)

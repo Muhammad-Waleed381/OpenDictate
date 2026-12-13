@@ -66,6 +66,9 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "gguf-runtime/": ""
+    },
     "macOS": {
       "infoPlist": "Info.plist"
     },

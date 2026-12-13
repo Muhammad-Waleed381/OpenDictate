@@ -2,8 +2,11 @@
 
 OpenDictate ships in two builds:
 
-- **Standard build** (every platform): speech models run on the CPU. It links
-  the static CPU build of sherpa-onnx and cannot use a GPU.
+- **Standard build** (every platform): the sherpa-onnx models run on the CPU.
+  It links the static CPU build of sherpa-onnx, which cannot use a GPU. The
+  GGUF models (Cohere Transcribe 2 and 2 Nano, run by transcribe.cpp) use the
+  GPU: Metal on macOS, Vulkan on Linux and Windows. See
+  [Vulkan](#vulkan-cohere-transcribe-2) below.
 - **CUDA build** (Linux `.deb`): links the CUDA 12 / cuDNN 9 build of
   sherpa-onnx, so models can run on an NVIDIA GPU. The release asset ends in
   `_amd64-cuda.deb`. There is no Windows CUDA build for now: sherpa-onnx
@@ -14,29 +17,81 @@ OpenDictate ships in two builds:
 
 The CUDA build bundles sherpa-onnx and ONNX Runtime with its CUDA provider.
 The machine still needs the NVIDIA driver, the CUDA 12 runtime and cuDNN 9
-installed; without them it falls back to the CPU.
+installed; without them it falls back to the CPU. It also has the Vulkan
+support of the standard build for the GGUF models.
 
 There is no macOS GPU build. CoreML measured no speed-up (see below), and
-Apple Silicon CPUs are already fast with these models.
+Apple Silicon CPUs are already fast with these models. Cohere Transcribe 2
+uses Metal there, as before.
 
 ## How it works
 
-- **Settings → GPU acceleration** (`settings.gpu`), shown in the CUDA build:
-  - `auto` *(default in the CUDA build)*: CUDA when an NVIDIA GPU is found
-  - `cuda`: explicit request
-  - `off` *(default in the standard build)*: CPU only
-- The standard build shows a link to the CUDA download instead of the setting
-  (on Linux; Windows and macOS show nothing).
+- **Settings → GPU acceleration** (`settings.gpu`), shown in the CUDA build
+  and in the Linux and Windows standard builds:
+  - `auto` *(default for new installs in those builds)*: CUDA when an NVIDIA
+    GPU is found; the GGUF models use a Vulkan GPU when there is one
+  - `cuda` (CUDA build): explicit request
+  - `vulkan`: the GGUF models on a Vulkan GPU, the other models on the CPU
+  - `off`: CPU only
+- A build without GPU support shows a link to the CUDA download instead of
+  the setting (on Linux; Windows and macOS show nothing). Existing installs
+  keep their saved setting, which was `off` in the standard build, so they
+  turn it on in Settings.
 - Engine construction **always falls back to CPU** when a GPU provider cannot
   be created (no drivers, missing libraries, unsupported model).
 - The Models page shows the provider the loaded engine actually runs on
-  (`Running on: CUDA` or `CPU`, from `active_provider` in the models status,
+  (`Running on: CUDA`, `Vulkan` or `CPU`, from `active_provider` in the models status,
   refreshed after each dictation), so `auto` falling back to the CPU is
   visible. The model list adds a `GPU: <provider>` chip while it runs off-CPU.
 - Changing the setting drops cached engines, so it applies from the next
   dictation, with no restart. The live-caption zipformer stays on CPU.
 - The in-app updater keeps each build on its own kind: the CUDA build only
   installs `-cuda` assets, and the standard build never does.
+
+## Vulkan (Cohere Transcribe 2)
+
+The Linux and Windows release builds are made with `--features vulkan`. It
+builds transcribe.cpp as shared libraries whose compute backends are modules
+loaded at runtime: one CPU module per processor generation, and a Vulkan
+module. The executable itself does not link the Vulkan loader, so the app
+starts on machines without a Vulkan driver (VMs, CI runners, Windows without
+`vulkan-1.dll`, Linux without `libvulkan.so.1`). There the Vulkan module
+fails to load and is skipped, and the models run on the CPU.
+
+With `gpu` on `auto` or `vulkan`, loading a GGUF model takes a discrete GPU
+first, then an integrated one, then the CPU. On the GPU it transcribes one
+second of silence before it reports ready: this compiles the GPU pipelines
+and catches a driver that cannot run the model, which falls back to the CPU.
+The first load after installing compiles the shaders, which took 40 seconds
+on the laptop below; the driver caches them, so later loads took two seconds. `off`
+loads the model on the CPU. To keep the Vulkan driver from loading at all,
+start the app with `TRANSCRIBE_BACKENDS=cpu`.
+
+Packaging (`src-tauri/build.rs`): the build copies the libraries and modules
+from transcribe.cpp's install folder to `src-tauri/gguf-runtime/`, which
+`bundle.resources` installs. On Windows they land next to the executable,
+where Windows finds them. On Linux they go to the resource directory,
+`/usr/lib/OpenDictate`, which the executable's RUNPATH names; the AppImage has
+the same tree. The app also tells the engine where its resources are, in case
+a packaging tool moved the library away from the modules. A build without the
+feature leaves the folder empty and installs nothing.
+
+Building it needs the Vulkan headers, `glslc` and SPIRV-Headers; the LunarG
+Vulkan SDK has all three. CI installs it with `.github/actions/vulkan-sdk`,
+checked against `.github/checksums.txt` and cached. Locally:
+
+```bash
+export VULKAN_SDK=/path/to/vulkansdk/x86_64   # Windows: C:\VulkanSDK\<version>
+export PATH="$VULKAN_SDK/bin:$PATH"
+cargo test --workspace --lib --features opendictate/vulkan
+npm run tauri -- build --features vulkan
+```
+
+The modules make the installers bigger: about 42 MB for the Vulkan module
+(its shaders are compiled in) and 20 MB for the CPU modules, before
+compression. Windows uses the static C runtime here too (see
+`.cargo/config.toml`), so each DLL carries its own copy; they only share
+memory through transcribe.cpp's and ggml's C interfaces.
 
 ## How the CUDA build is made
 
@@ -78,7 +133,21 @@ is passed to Cargo to turn off the default `cpu-static` feature.
 |---|---|---|---|
 | CPU | ✅ | — | ✅ (RTF benchmark) |
 | CUDA | ✅ | ✅ **live** — gpu-linked build on a GPU-less machine resolves to CPU and loads the real model (`cuda_request_falls_back_to_cpu_without_gpu`) | ⏳ pending hardware run |
+| Vulkan (GGUF) | ✅ | ✅ the CPU is used when no device or module loads; the CI runners have no GPU | ✅ Intel UHD 620 (see below) |
 | CoreML | ✅ plumbing only | ✅ hardware gate forces CPU off-macOS, and the link-mode gate forces CPU on `cpu-static` builds | ❌ **measured: no acceleration** (see below) |
+
+### Vulkan measurement, Intel UHD 620, Linux, `vulkan` build
+
+Cohere Transcribe 2 Nano (Q4_K_M), 38.4 s of speech, `smoke file` on an
+Intel Core i5-8350U laptop with Mesa 25.2. The machine was busy with other
+work during the runs, so the CPU times varied a lot between runs.
+
+| Requested | Reported | Load | Run | RTF |
+|---|---|---|---|---|
+| `off` | cpu | 0.3–0.6 s | 41–96 s | 1.06–2.49 |
+| `auto` | vulkan | 1.8–2.2 s (40 s the first time) | 18–21 s | 0.47–0.54 |
+
+Both gave the same transcript.
 
 ### CoreML measurement, Apple M4 (10-core), macOS 26.5, `cpu-static` build
 

@@ -10,10 +10,12 @@ export interface ModelsStatus {
   gpu_active: boolean;
   /** True in the CUDA build; the standard build can only use the CPU. */
   gpu_build?: boolean;
+  /** True when the GGUF models (Cohere Transcribe 2) can run on a Vulkan GPU. */
+  vulkan_build?: boolean;
   /**
    * The execution provider the loaded STT engine really runs on ("cpu",
-   * "cuda", "coreml"); null before an engine has loaded. Absent from older
-   * backends, so callers fall back to `gpu_mode`.
+   * "cuda", "coreml", "vulkan"); null before an engine has loaded. Absent
+   * from older backends, so callers fall back to `gpu_mode`.
    */
   active_provider?: string | null;
   streaming_rtf_x100: number;
@@ -83,6 +85,34 @@ export interface Settings {
   dock_position?: "bottom_right" | "bottom_center" | "bottom_left" | "top_right" | "top_left";
   dock_visibility?: DockVisibility;
   check_updates?: boolean;
+  /** Per-application polish, used when AI voice polish is on. */
+  modes?: Mode[];
+  /** "Make this more formal" rewrites the selected text. */
+  edit_by_voice?: boolean;
+  /** Pause music and videos while recording. */
+  pause_media?: boolean;
+  /** Keep the audio of each dictation in History. */
+  keep_audio?: boolean;
+}
+
+export type ModeStyle = "default" | "clean" | "bullets" | "raw" | "custom";
+
+export interface Mode {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** Application names or window-title words; case is ignored. */
+  apps: string[];
+  style: ModeStyle;
+  /** The instructions of a custom mode. */
+  prompt: string;
+  use_clipboard: boolean;
+  press_enter: boolean;
+}
+
+export interface ActiveApp {
+  name: string;
+  title: string;
 }
 
 export type SettingsPatch = Partial<
@@ -118,6 +148,10 @@ export type SettingsPatch = Partial<
     | "dock_position"
     | "dock_visibility"
     | "check_updates"
+    | "modes"
+    | "edit_by_voice"
+    | "pause_media"
+    | "keep_audio"
   >
 >;
 
@@ -127,6 +161,8 @@ export interface HistoryEntry {
   created_at: string;
   duration_ms: number;
   source: string;
+  /** The recording was kept, so it can be played or transcribed again. */
+  has_audio?: boolean;
 }
 
 export interface DictEntry {
@@ -333,6 +369,25 @@ export function updateHistory(id: number, text: string): Promise<void> {
 
 export function clearHistory(): Promise<void> {
   return invoke<void>("clear_history");
+}
+
+/** The kept recording of a history entry, as WAV bytes. */
+export function getHistoryAudio(id: number): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("get_history_audio", { id });
+}
+
+/** Transcribes a kept recording again; returns the entry's new text. */
+export function reprocessHistory(id: number, modelId?: string | null): Promise<string> {
+  return invoke<string>("reprocess_history", { id, modelId: modelId ?? null });
+}
+
+export function lastActiveApp(): Promise<ActiveApp | null> {
+  return invoke<ActiveApp | null>("last_active_app");
+}
+
+/** The focused application after `delayMs`, so the user can switch to it. */
+export function detectActiveApp(delayMs: number): Promise<ActiveApp | null> {
+  return invoke<ActiveApp | null>("detect_active_app", { delayMs });
 }
 
 export function getDictionary(): Promise<DictEntry[]> {

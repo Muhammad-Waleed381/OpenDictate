@@ -176,16 +176,69 @@ fn register_os_shortcut(app: &AppHandle, key: &str) -> Result<(), String> {
                 .and_then(|s| s.settings.lock().ok().map(|st| st.hold_to_talk))
                 .unwrap_or(false);
             if hold {
-                if event.state() == ShortcutState::Pressed {
-                    start_dictation(app);
-                } else if event.state() == ShortcutState::Released {
-                    stop_dictation(app);
+                let active = app
+                    .try_state::<AppState>()
+                    .map(|s| s.user_dictation_active.load(std::sync::atomic::Ordering::SeqCst))
+                    .unwrap_or(false);
+                let now = std::time::Instant::now();
+                let Ok(mut press) = HOLD_PRESS.lock() else {
+                    return;
+                };
+                match hold_action(event.state() == ShortcutState::Pressed, active, *press, now) {
+                    HoldAction::Start => {
+                        *press = Some(now);
+                        start_dictation(app);
+                    }
+                    HoldAction::Stop => {
+                        *press = None;
+                        stop_dictation(app);
+                    }
+                    HoldAction::KeepRecording => *press = None,
+                    HoldAction::Nothing => {}
                 }
             } else if event.state() == ShortcutState::Pressed {
                 toggle_dictation(app);
             }
         })
         .map_err(|e| format!("failed to register hotkey '{key}': {e}"))
+}
+
+/// A press shorter than this is a tap: the recording keeps running until the
+/// next press, as in toggle mode. A longer one is push-to-talk.
+const TAP_LIMIT: std::time::Duration = std::time::Duration::from_millis(350);
+
+/// When the press that started the recording in progress happened. `None`
+/// once its release has been handled.
+static HOLD_PRESS: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+#[derive(Debug, PartialEq, Eq)]
+enum HoldAction {
+    Start,
+    Stop,
+    /// A tap started the recording: it runs until the next press.
+    KeepRecording,
+    Nothing,
+}
+
+/// Hold-to-talk with a quick tap as a toggle. `started` is when the press
+/// that started the current recording happened, until its release.
+fn hold_action(
+    pressed: bool,
+    active: bool,
+    started: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> HoldAction {
+    match (pressed, started) {
+        // A press while a tapped recording runs ends it.
+        (true, None) if active => HoldAction::Stop,
+        (true, None) => HoldAction::Start,
+        // Key repeat while held.
+        (true, Some(_)) => HoldAction::Nothing,
+        (false, Some(at)) if now.duration_since(at) < TAP_LIMIT => HoldAction::KeepRecording,
+        (false, Some(_)) => HoldAction::Stop,
+        // The release of the press that stopped a recording.
+        (false, None) => HoldAction::Nothing,
+    }
 }
 
 /// A single receiver preserves callback order. A mutex acquired by freshly
@@ -680,6 +733,44 @@ pub fn is_another_instance(_path: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::{hold_action, HoldAction, TAP_LIMIT};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn holding_the_key_talks_until_release() {
+        let t0 = Instant::now();
+        assert_eq!(hold_action(true, false, None, t0), HoldAction::Start);
+        let later = t0 + TAP_LIMIT + Duration::from_millis(500);
+        assert_eq!(hold_action(false, true, Some(t0), later), HoldAction::Stop);
+    }
+
+    #[test]
+    fn a_quick_tap_keeps_recording_until_the_next_press() {
+        let t0 = Instant::now();
+        assert_eq!(hold_action(true, false, None, t0), HoldAction::Start);
+        let release = t0 + Duration::from_millis(120);
+        assert_eq!(
+            hold_action(false, true, Some(t0), release),
+            HoldAction::KeepRecording
+        );
+        // The next press ends it, and its release does nothing more.
+        let next = release + Duration::from_secs(4);
+        assert_eq!(hold_action(true, true, None, next), HoldAction::Stop);
+        assert_eq!(
+            hold_action(false, false, None, next + Duration::from_millis(80)),
+            HoldAction::Nothing
+        );
+    }
+
+    #[test]
+    fn key_repeat_while_held_is_ignored() {
+        let t0 = Instant::now();
+        assert_eq!(
+            hold_action(true, true, Some(t0), t0 + Duration::from_millis(500)),
+            HoldAction::Nothing
+        );
+    }
+
     use super::*;
 
     #[cfg(target_os = "linux")]

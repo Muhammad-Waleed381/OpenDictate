@@ -16,6 +16,8 @@ import { DockApp, MainApp } from "@/App";
 import { UpdatePrompt, UpdateSettings, useUpdateInstall } from "@/components/UpdatePrompt";
 import { HeatmapTab } from "@/components/tabs/HeatmapTab";
 import { ModelsTab } from "@/components/tabs/ModelsTab";
+import { ModesSettings, parseApps } from "@/components/ModesSettings";
+import type { Mode } from "@/lib/api";
 import { deferred, model, settings, status } from "./fixtures";
 import { activityThresholds, hotkeyRejection, meterValue, wordsWorthLearning } from "@/lib/utils";
 import { formatSpan, milestoneCopy, nextMilestone, secondsSaved } from "@/lib/delight";
@@ -374,6 +376,16 @@ describe("model lifecycle regressions", () => {
     fireEvent.click(gpu);
     expect(await screen.findByRole("option", { name: "CUDA (NVIDIA)" })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /CoreML/ })).not.toBeInTheDocument();
+  });
+
+  it("offers Vulkan but not CUDA in the Vulkan build", async () => {
+    useStore.setState({ models: { ...status, gpu_build: false, vulkan_build: true }, settings: { ...settings, gpu: "vulkan" } });
+    render(<SettingsTab />);
+    const gpu = screen.getByRole("combobox", { name: "GPU acceleration" });
+    expect(gpu).toHaveTextContent("Vulkan");
+    fireEvent.click(gpu);
+    expect(await screen.findByRole("option", { name: "Auto" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "CUDA (NVIDIA)" })).not.toBeInTheDocument();
   });
 
   it("lists every language Cohere Transcribe accepts", async () => {
@@ -1300,5 +1312,129 @@ describe("built-in AI polish", () => {
     render(<SettingsTab />);
     expect(screen.getByText(/Download Qwen3.5 2B in the/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Test" })).toBeDisabled();
+  });
+});
+
+describe("modes, editing by voice and kept recordings", () => {
+  const preset: Mode = {
+    id: "chat", name: "Chat", enabled: false, apps: ["slack", "discord"], style: "custom",
+    prompt: "Write a short chat message.", use_clipboard: false, press_enter: false,
+  };
+
+  it("reads app lists typed with commas", () => {
+    expect(parseApps(" slack, Discord ,, slack ,discord")).toEqual(["slack", "Discord"]);
+    expect(parseApps("")).toEqual([]);
+  });
+
+  it("turns a mode on and saves every mode", async () => {
+    useStore.setState({ settings: { ...settings, polish_provider: "built_in", modes: [preset] } });
+    render(<ModesSettings />);
+    fireEvent.click(screen.getByRole("switch", { name: "Use the Chat mode" }));
+    await waitFor(() =>
+      expect(ipc.invoke).toHaveBeenCalledWith("set_settings", {
+        settings: { modes: [{ ...preset, enabled: true }] },
+      }),
+    );
+    expect(useStore.getState().settings?.modes?.[0].enabled).toBe(true);
+  });
+
+  it("adds a mode with its own instructions and apps", async () => {
+    useStore.setState({ settings: { ...settings, polish_provider: "built_in", modes: [] } });
+    render(<ModesSettings />);
+    fireEvent.click(screen.getByRole("button", { name: "Add a mode" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    // A custom mode needs instructions.
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Support" } });
+    fireEvent.change(screen.getByLabelText("Apps"), { target: { value: "zendesk, freshdesk" } });
+    fireEvent.change(screen.getByLabelText("Instructions"), { target: { value: "Reply politely." } });
+    fireEvent.click(save);
+    await waitFor(() => {
+      const call = ipc.invoke.mock.calls.find(([cmd]) => cmd === "set_settings");
+      const modes = (call?.[1] as { settings: { modes: Mode[] } }).settings.modes;
+      expect(modes).toHaveLength(1);
+      expect(modes[0]).toMatchObject({
+        name: "Support", apps: ["zendesk", "freshdesk"], prompt: "Reply politely.",
+        style: "custom", enabled: true,
+      });
+    });
+  });
+
+  it("restores the saved modes when the backend refuses them", async () => {
+    useStore.setState({ settings: { ...settings, polish_provider: "built_in", modes: [preset] } });
+    ipc.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "set_settings"
+        ? Promise.reject("every mode needs a name")
+        : cmd === "get_settings"
+          ? Promise.resolve({ ...settings, modes: [preset] })
+          : defaultInvoke(cmd, args));
+    render(<ModesSettings />);
+    fireEvent.click(screen.getByRole("switch", { name: "Use the Chat mode" }));
+    await waitFor(() => expect(useStore.getState().settings?.modes?.[0].enabled).toBe(false));
+  });
+
+  it("offers editing by voice only with AI voice polish on", () => {
+    useStore.setState({ settings: { ...settings, polish_provider: "off", modes: [] } });
+    const { unmount } = render(<ModesSettings />);
+    expect(screen.getByRole("switch", { name: "Edit selected text by voice" })).toBeDisabled();
+    expect(screen.getByText(/Turn on AI voice polish above/)).toBeInTheDocument();
+    unmount();
+    useStore.setState({ settings: { ...settings, polish_provider: "groq", modes: [] } });
+    render(<ModesSettings />);
+    fireEvent.click(screen.getByRole("switch", { name: "Edit selected text by voice" }));
+    expect(ipc.invoke).toHaveBeenCalledWith("set_settings", { settings: { edit_by_voice: true } });
+  });
+
+  it("shows the app the last dictation went into", async () => {
+    ipc.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "last_active_app"
+        ? Promise.resolve({ name: "Slack", title: "general" })
+        : defaultInvoke(cmd, args));
+    useStore.setState({ settings: { ...settings, modes: [] } });
+    render(<ModesSettings />);
+    expect(await screen.findByText("Slack")).toBeInTheDocument();
+  });
+
+  it("transcribes a kept recording again with another model", async () => {
+    useStore.setState({
+      catalog: [
+        model("parakeet-tdt-ctc-110m-int8", { installed: true, name: "Parakeet 110M" }),
+        model("whisper-base", { installed: true, name: "Whisper Base" }),
+        model("streaming-one", { installed: true, streaming: true, name: "Live model" }),
+      ],
+      history: [
+        { id: 4, text: "old text", created_at: "1", duration_ms: 900, source: "hotkey", has_audio: true },
+        { id: 5, text: "no audio", created_at: "1", duration_ms: 900, source: "hotkey" },
+      ],
+    });
+    ipc.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "reprocess_history" ? Promise.resolve("new text") : defaultInvoke(cmd, args));
+    render(<HistoryTab />);
+    // Only the entry with a recording offers it.
+    expect(screen.getAllByTitle("Transcribe again")).toHaveLength(1);
+    expect(screen.getAllByTitle("Play the recording")).toHaveLength(1);
+    fireEvent.click(screen.getByTitle("Transcribe again"));
+    fireEvent.click(await screen.findByRole("combobox", { name: "Model" }));
+    expect(screen.queryByRole("option", { name: "Live model" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Parakeet 110M" })).toBeNull();
+    const whisper = await screen.findByRole("option", { name: "Whisper Base" });
+    fireEvent.pointerDown(whisper, { pointerType: "mouse" });
+    fireEvent.click(whisper);
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Model" })).toHaveTextContent("Whisper Base"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
+    await waitFor(() =>
+      expect(ipc.invoke).toHaveBeenCalledWith("reprocess_history", { id: 4, modelId: "whisper-base" }),
+    );
+  });
+
+  it("explains the new settings rows", () => {
+    render(<SettingsTab />);
+    expect(screen.getByRole("switch", { name: "Pause media while dictating" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Keep recordings" })).toBeInTheDocument();
+    expect(screen.getByText(/A quick tap starts a recording/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("switch", { name: "Keep recordings" }));
+    expect(ipc.invoke).toHaveBeenCalledWith("set_settings", { settings: { keep_audio: true } });
   });
 });

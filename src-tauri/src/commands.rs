@@ -133,6 +133,7 @@ pub fn models_status(state: State<AppState>) -> ModelsStatus {
         gpu_mode: current_gpu_mode(&state),
         gpu_active: state.gpu_active.load(std::sync::atomic::Ordering::SeqCst),
         gpu_build: crate::state::GPU_BUILD,
+        vulkan_build: crate::state::VULKAN_BUILD,
         active_provider: dictation::active_provider(&state),
     }
 }
@@ -413,8 +414,8 @@ fn patched_settings(
     }
     if let Some(gpu) = settings.gpu {
         let gpu = gpu.trim().to_lowercase();
-        if !matches!(gpu.as_str(), "" | "off" | "auto" | "cuda" | "coreml") {
-            return Err("gpu must be one of: off, auto, cuda, coreml".into());
+        if !matches!(gpu.as_str(), "" | "off" | "auto" | "cuda" | "coreml" | "vulkan") {
+            return Err("gpu must be one of: off, auto, cuda, coreml, vulkan".into());
         }
         if !gpu.is_empty() {
             current.gpu = gpu;
@@ -548,6 +549,18 @@ fn patched_settings(
             current.dock_position = position;
         }
     }
+    if let Some(modes) = settings.modes {
+        current.modes = validated_modes(modes)?;
+    }
+    if let Some(value) = settings.edit_by_voice {
+        current.edit_by_voice = value;
+    }
+    if let Some(value) = settings.pause_media {
+        current.pause_media = value;
+    }
+    if let Some(value) = settings.keep_audio {
+        current.keep_audio = value;
+    }
     if let Some(visibility) = settings.dock_visibility {
         if matches!(
             visibility.as_str(),
@@ -557,6 +570,46 @@ fn patched_settings(
         }
     }
     Ok(current)
+}
+
+const MAX_MODES: usize = 40;
+const MAX_MODE_PROMPT: usize = 4000;
+
+/// Trims the modes and refuses ones the polish could not use.
+fn validated_modes(
+    modes: Vec<opendictate_core::text::Mode>,
+) -> Result<Vec<opendictate_core::text::Mode>, String> {
+    if modes.len() > MAX_MODES {
+        return Err(format!("at most {MAX_MODES} modes"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    modes
+        .into_iter()
+        .map(|mut mode| {
+            mode.id = mode.id.trim().to_string();
+            mode.name = mode.name.trim().to_string();
+            if mode.id.is_empty() || !seen.insert(mode.id.clone()) {
+                return Err("every mode needs its own id".to_string());
+            }
+            if mode.name.is_empty() {
+                return Err("every mode needs a name".to_string());
+            }
+            mode.apps = mode
+                .apps
+                .iter()
+                .map(|a| a.trim().to_string())
+                .filter(|a| !a.is_empty())
+                .collect();
+            mode.prompt = mode.prompt.trim().to_string();
+            if mode.prompt.chars().count() > MAX_MODE_PROMPT {
+                return Err(format!(
+                    "the instructions of \"{}\" are longer than {MAX_MODE_PROMPT} characters",
+                    mode.name
+                ));
+            }
+            Ok(mode)
+        })
+        .collect()
 }
 
 /// A global hotkey swallows its key everywhere. Shift alone is not enough of
@@ -1064,10 +1117,78 @@ pub async fn complete_onboarding(app: AppHandle) -> Result<(), String> {
     .map_err(|e| format!("onboarding completion failed: {e}"))?
 }
 
+/// Marks the entries whose recording was kept.
+fn with_audio(
+    state: &AppState,
+    entries: Vec<crate::state::HistoryEntry>,
+) -> Vec<crate::state::HistoryEntry> {
+    let dir = &state.recordings_dir;
+    if !dir.is_dir() {
+        return entries;
+    }
+    entries
+        .into_iter()
+        .map(|mut entry| {
+            entry.has_audio = crate::recordings::exists(dir, entry.id);
+            entry
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub fn get_history(state: State<AppState>) -> Result<Vec<crate::state::HistoryEntry>, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::get_history(&conn).map_err(|e| e.to_string())
+    let entries = db::get_history(&conn).map_err(|e| e.to_string())?;
+    drop(conn);
+    Ok(with_audio(&state, entries))
+}
+
+/// The kept recording of a history entry, as a WAV file.
+#[tauri::command]
+pub fn get_history_audio(id: i64, state: State<AppState>) -> Result<tauri::ipc::Response, String> {
+    crate::recordings::read_bytes(&state.recordings_dir, id).map(tauri::ipc::Response::new)
+}
+
+/// Transcribes a kept recording again and replaces the entry's text.
+#[tauri::command]
+pub async fn reprocess_history(
+    id: i64,
+    model_id: Option<String>,
+    app: AppHandle,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let audio = crate::recordings::load(&state.recordings_dir, id)?;
+        let text = dictation::transcribe_again(&app, &state, &audio, model_id.as_deref())?;
+        {
+            let conn = state.db.lock().map_err(|e| e.to_string())?;
+            db::update_history(&conn, id, &text).map_err(|e| e.to_string())?;
+        }
+        let _ = app.emit("history-updated", serde_json::json!({}));
+        Ok(text)
+    })
+    .await
+    .map_err(|e| format!("transcription task failed: {e}"))?
+}
+
+/// The application the last dictation went into, for naming it in a mode.
+#[tauri::command]
+pub fn last_active_app(state: State<AppState>) -> Option<opendictate_core::text::ActiveApp> {
+    state.last_active_app.lock().ok().and_then(|app| app.clone())
+}
+
+/// The focused application after `delay_ms`, so the user can switch to it
+/// from Settings.
+#[tauri::command]
+pub async fn detect_active_app(delay_ms: u64) -> Option<opendictate_core::text::ActiveApp> {
+    tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms.min(10_000)));
+        crate::active_app::active_app()
+            .map(|(name, title)| opendictate_core::text::ActiveApp { name, title })
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// Older entries than the UI has loaded, for "Show older".
@@ -1077,7 +1198,9 @@ pub fn get_history_before(
     state: State<AppState>,
 ) -> Result<Vec<crate::state::HistoryEntry>, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::get_history_before(&conn, before_id, HISTORY_PAGE).map_err(|e| e.to_string())
+    let entries = db::get_history_before(&conn, before_id, HISTORY_PAGE).map_err(|e| e.to_string())?;
+    drop(conn);
+    Ok(with_audio(&state, entries))
 }
 
 #[tauri::command]
@@ -1086,7 +1209,9 @@ pub fn search_history(
     state: State<AppState>,
 ) -> Result<Vec<crate::state::HistoryEntry>, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::search_history(&conn, &query, HISTORY_PAGE).map_err(|e| e.to_string())
+    let entries = db::search_history(&conn, &query, HISTORY_PAGE).map_err(|e| e.to_string())?;
+    drop(conn);
+    Ok(with_audio(&state, entries))
 }
 
 /// Matches the newest-entries page that `get_history` returns.
@@ -1095,7 +1220,9 @@ const HISTORY_PAGE: i64 = 500;
 #[tauri::command]
 pub fn delete_history(id: i64, state: State<AppState>) -> Result<(), String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::delete_history(&conn, id).map_err(|e| e.to_string())
+    db::delete_history(&conn, id).map_err(|e| e.to_string())?;
+    crate::recordings::remove(&state.recordings_dir, id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1111,7 +1238,9 @@ pub fn update_history(id: i64, text: String, state: State<AppState>) -> Result<(
 #[tauri::command]
 pub fn clear_history(state: State<AppState>) -> Result<(), String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::clear_history(&conn).map_err(|e| e.to_string())
+    db::clear_history(&conn).map_err(|e| e.to_string())?;
+    crate::recordings::remove_all(&state.recordings_dir);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1468,6 +1597,7 @@ mod tests {
                 created_at: "1724000000".to_string(),
                 duration_ms: 1200,
                 source: "hotkey".to_string(),
+                has_audio: false,
             },
             HistoryEntry {
                 id: 2,
@@ -1475,6 +1605,7 @@ mod tests {
                 created_at: "1724000001".to_string(),
                 duration_ms: 800,
                 source: "continuous".to_string(),
+                has_audio: false,
             },
         ];
         let csv = csv_contents(&entries);
