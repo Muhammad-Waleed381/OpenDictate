@@ -13,8 +13,8 @@
 </p>
 
 <p align="center">
-  <a href="https://opendictate.vercel.app"><strong>Website</strong></a> &nbsp;•&nbsp;
-  <a href="https://opendictate.vercel.app/docs"><strong>User guide</strong></a> &nbsp;•&nbsp;
+  <a href="https://opendictate.dev"><strong>Website</strong></a> &nbsp;•&nbsp;
+  <a href="https://opendictate.dev/docs"><strong>User guide</strong></a> &nbsp;•&nbsp;
   <a href="https://github.com/Muhammad-Waleed381/OpenDictate/releases/latest"><strong>Download</strong></a> &nbsp;•&nbsp;
   <a href="CONTRIBUTING.md"><strong>Contributing</strong></a>
 </p>
@@ -213,7 +213,7 @@ The Models tab shows `Running on: CUDA` or `Running on: Vulkan` while a model ru
 | **Packages** | `.exe` (NSIS), `.msi` | Universal `.dmg` | `.AppImage`, `.deb`, `.rpm` |
 
 **Linux**
-- To send keystrokes, OpenDictate tries a virtual keyboard on `/dev/uinput` first, then `ydotool`, `wtype` and `xdotool`. At least one of them has to work on your system. See the [troubleshooting guide](https://opendictate.vercel.app/docs#troubleshooting) for `/dev/uinput` access.
+- To send keystrokes, OpenDictate tries a virtual keyboard on `/dev/uinput` first, then `ydotool`, `wtype` and `xdotool`. At least one of them has to work on your system. See the [troubleshooting guide](https://opendictate.dev/docs#troubleshooting) for `/dev/uinput` access.
 - It copies text with `wl-copy`, `xclip` or `xsel`, whichever is installed.
 - On GNOME the shortcut is registered as a GNOME custom keyboard shortcut, and it toggles dictation.
 - "switch to <app>" uses `wmctrl`, `xdotool`, `swaymsg` or `gtk-launch`.
