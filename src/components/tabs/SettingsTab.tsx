@@ -15,7 +15,38 @@ import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { UpdateSettings } from "@/components/UpdatePrompt";
 import { BuiltInPolishSettings } from "@/components/BuiltInPolish";
 import { ModesSettings } from "@/components/ModesSettings";
-import { SettingsSection, SettingRow, SettingDetails, DetailField } from "@/components/settings-layout";
+import {
+  SettingsSection,
+  SettingRow,
+  SettingDetails,
+  DetailField,
+  SettingNote,
+  Keycap,
+  SettingsNav,
+} from "@/components/settings-layout";
+import type { SettingsNavItem } from "@/components/settings-layout";
+import { Segmented } from "@/components/ui/segmented";
+import { ChoiceCards, DockPositionPicker } from "@/components/settings-controls";
+import type { ChoiceCard } from "@/components/settings-controls";
+import {
+  AppWindow,
+  AudioLines,
+  Ban,
+  Cloud,
+  Cpu,
+  Languages,
+  Mic,
+  Monitor,
+  MonitorCog,
+  Moon,
+  Play,
+  RotateCcw,
+  Server,
+  Sun,
+  TextCursorInput,
+  Volume2,
+  WandSparkles,
+} from "lucide-react";
 
 const KEY_NAMES: Record<string, string> = {
   " ": "space",
@@ -149,12 +180,26 @@ function HotkeyCapture() {
       control={
         <>
           <div
-            className={`flex h-8 min-w-36 items-center justify-center rounded-md border border-input bg-background px-3 font-mono text-xs font-medium ${
-              capturing ? "animate-od-blink" : ""
+            className={`flex h-10 min-w-40 cursor-pointer items-center justify-center gap-1 rounded-xl px-2 transition-[background-color,box-shadow] duration-150 ${
+              capturing
+                ? "animate-od-blink bg-brand/10 ring-2 ring-brand"
+                : "bg-background ring-1 ring-border hover:ring-foreground/25"
             }`}
             onClick={() => setCapturing(true)}
           >
-            {capturing ? (preview ?? "Press keys…") : current}
+            {capturing ? (
+              preview ? (
+                hotkeyKeys(preview).map((key, i) => <Keycap key={i}>{key}</Keycap>)
+              ) : (
+                <span className="px-1 text-xs font-semibold text-brand">Press keys…</span>
+              )
+            ) : (
+              <span className="flex items-center gap-1" aria-label={current}>
+                {hotkeyKeys(settings?.hotkey ?? DEFAULT_HOTKEY).map((key, i) => (
+                  <Keycap key={i}>{key}</Keycap>
+                ))}
+              </span>
+            )}
             {/* Only while capturing: left in place, it kept the focus after a
                 capture and rebound the hotkey on the next shortcut pressed. */}
             {capturing && (
@@ -183,7 +228,7 @@ function HotkeyCapture() {
     >
       {IS_MAC && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="mr-1 text-xs text-muted-foreground">Or double-tap a modifier:</span>
+          <span className="mr-1 text-[13px] text-muted-foreground">Or double-tap a modifier:</span>
           {DOUBLE_TAP_OPTIONS.map((option) => (
             <Button
               key={option.value}
@@ -197,12 +242,18 @@ function HotkeyCapture() {
         </div>
       )}
       {error && (
-        <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-[13px] text-destructive">
+        <div role="alert" className="rounded-xl bg-destructive/10 px-3.5 py-2.5 text-[13px] text-destructive">
           {error}
         </div>
       )}
     </SettingRow>
   );
+}
+
+/** The keys of a hotkey, each as printed on its keycap. */
+function hotkeyKeys(hotkey: string): string[] {
+  if (hotkey.includes("+")) return hotkey.split("+").filter(Boolean).map((part) => formatHotkey(part));
+  return formatHotkey(hotkey).split(" ").filter(Boolean);
 }
 
 // Every language the multilingual models accept: Whisper Turbo takes all of
@@ -236,19 +287,28 @@ function languageName(code: string): string {
   }
 }
 
-const DOCK_POSITIONS: Record<string, string> = {
-  bottom_right: "Bottom right",
-  bottom_center: "Bottom center",
-  bottom_left: "Bottom left",
-  top_right: "Top right",
-  top_left: "Top left",
-};
+// Spots on the screen picture, top row first, so arrow keys read left to right.
+const DOCK_SPOTS = [
+  { value: "top_left", label: "Top left", spot: "top-3 left-1" },
+  { value: "top_right", label: "Top right", spot: "top-3 right-1" },
+  { value: "bottom_left", label: "Bottom left", spot: "bottom-1 left-1" },
+  { value: "bottom_center", label: "Bottom center", spot: "bottom-1 left-1/2 -translate-x-1/2" },
+  { value: "bottom_right", label: "Bottom right", spot: "bottom-1 right-1" },
+] as const;
 
-const DOCK_VISIBILITY: Record<api.DockVisibility, string> = {
-  always: "Always",
-  while_dictating: "Only while dictating",
-  never: "Never",
-};
+const SECTIONS: SettingsNavItem[] = [
+  { id: "dictation", title: "Dictation", icon: Mic },
+  { id: "inserting", title: "Inserting", icon: TextCursorInput },
+  { id: "voice", title: "Voice", icon: AudioLines },
+  { id: "polish", title: "AI polish", icon: WandSparkles },
+  { id: "sound", title: "Sound", icon: Volume2 },
+  { id: "dock", title: "Appearance", icon: AppWindow },
+  { id: "system", title: "System", icon: MonitorCog },
+  { id: "reset", title: "Reset", icon: RotateCcw },
+];
+const sectionIcon = (id: string) => SECTIONS.find((s) => s.id === id)?.icon;
+
+type PolishProvider = keyof typeof POLISH_PROVIDERS;
 
 const micLabel = (mic: string | null, mics: api.MicDevice[]): string => {
   if (mic === null) return mics.find((m) => m.id === "default")?.label ?? "System default";
@@ -262,6 +322,13 @@ const POLISH_PROVIDERS = {
   local_server: "Local server",
   groq: "Groq",
 } as const;
+
+const POLISH_CARDS: ChoiceCard<PolishProvider>[] = [
+  { value: "off", title: "Off", meta: "Your words go in as you said them", icon: Ban },
+  { value: "built_in", title: "Built-in", meta: "A small model on this computer", icon: Cpu },
+  { value: "local_server", title: "Local server", meta: "Ollama, LM Studio or llama.cpp", icon: Server },
+  { value: "groq", title: "Groq", meta: "Cloud service, needs an API key", icon: Cloud },
+];
 
 function isLoopbackUrl(url: string): boolean {
   try {
@@ -698,643 +765,659 @@ export function SettingsTab() {
   const volumePct = Math.round((settings?.audio_feedback_volume ?? 0.5) * 100);
   const timeoutSec = settings?.handsfree_silence_timeout_sec ?? 30;
 
-  return (
-    <div className="flex w-full max-w-3xl flex-col gap-8 pt-2">
-      <SettingsSection id="dictation" title="Dictation" description="How you start dictating, and what it listens to.">
-        <HotkeyCapture />
-        <SettingRow
-          label="Hold-to-talk"
-          htmlFor="hold-to-talk"
-          description={
-            holdToTalkSupported
-              ? "Hold the hotkey while you speak and release to type. A quick tap starts a recording that runs until you press again."
-              : "Not available on GNOME: its shortcuts only report a key press, so the hotkey toggles dictation."
-          }
-          control={
-            <Switch
-              id="hold-to-talk"
-              checked={holdToTalkSupported && (settings?.hold_to_talk ?? false)}
-              onCheckedChange={handleHoldToTalkChange}
-              disabled={!holdToTalkSupported}
-            />
-          }
-        />
-        <SettingRow
-          label="Continuous dictation"
-          htmlFor="continuous"
-          description="Keep listening after each phrase. Press the hotkey again to stop."
-          control={
-            <Switch
-              id="continuous"
-              checked={settings?.continuous ?? false}
-              onCheckedChange={handleContinuousChange}
-            />
-          }
-        />
-        <SettingRow
-          label="Microphone"
-          htmlFor="mic"
-          control={
-            <Select value={mic ?? "default"} onValueChange={handleMicChange}>
-              <SelectTrigger size="sm" className="w-60" id="mic">
-                <SelectValue>{micLabel(mic, mics)}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {mics.length === 0 ? (
-                  <SelectItem value="__none__" disabled>
-                    No microphones found
+  const dictation = (
+    <SettingsSection
+      id="dictation"
+      title="Dictation"
+      icon={sectionIcon("dictation")}
+      description="How you start dictating, and what it listens to."
+    >
+      <HotkeyCapture />
+      <SettingRow
+        label="Hold-to-talk"
+        htmlFor="hold-to-talk"
+        description={
+          holdToTalkSupported
+            ? "Hold the hotkey while you speak and release to type. A quick tap starts a recording that runs until you press again."
+            : "Not available on GNOME: its shortcuts only report a key press, so the hotkey toggles dictation."
+        }
+        control={
+          <Switch
+            id="hold-to-talk"
+            checked={holdToTalkSupported && (settings?.hold_to_talk ?? false)}
+            onCheckedChange={handleHoldToTalkChange}
+            disabled={!holdToTalkSupported}
+          />
+        }
+      />
+      <SettingRow
+        label="Continuous dictation"
+        htmlFor="continuous"
+        description="Keep listening after each phrase. Press the hotkey again to stop."
+        control={
+          <Switch id="continuous" checked={settings?.continuous ?? false} onCheckedChange={handleContinuousChange} />
+        }
+      />
+      <SettingRow
+        label="Microphone"
+        htmlFor="mic"
+        description="The input OpenDictate records from."
+        control={
+          <Select value={mic ?? "default"} onValueChange={handleMicChange}>
+            <SelectTrigger className="w-64" id="mic">
+              <Mic className="text-brand" aria-hidden />
+              <SelectValue>{micLabel(mic, mics)}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {mics.length === 0 ? (
+                <SelectItem value="__none__" disabled>
+                  No microphones found
+                </SelectItem>
+              ) : (
+                mics.map((device) => (
+                  <SelectItem key={device.id} value={device.id}>
+                    {device.label}
                   </SelectItem>
-                ) : (
-                  mics.map((device) => (
-                    <SelectItem key={device.id} value={device.id}>
-                      {device.label}
-                    </SelectItem>
-                  ))
-                )}
-              </SelectContent>
-            </Select>
+                ))
+              )}
+            </SelectContent>
+          </Select>
+        }
+      />
+      <SettingRow
+        label="Language"
+        htmlFor="language"
+        description={languages.hint ?? "The language you speak."}
+        control={
+          <Select value={language} onValueChange={handleLanguageChange} disabled={!languages.enabled}>
+            <SelectTrigger className="w-64" id="language">
+              <Languages className="text-brand" aria-hidden />
+              <SelectValue>{language === "auto" ? "Auto (system default)" : languageName(language)}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">Auto (system default)</SelectItem>
+              {languageOptions.map((code) => (
+                <SelectItem key={code} value={code}>
+                  {languageName(code)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        }
+      />
+    </SettingsSection>
+  );
+
+  const inserting = (
+    <SettingsSection
+      id="inserting"
+      title="Inserting text"
+      icon={sectionIcon("inserting")}
+      description="What happens to your words once they are transcribed."
+      footer={
+        <SettingNote>
+          To cancel a dictation, press <Keycap className="h-5 min-w-5 rounded-md px-1.5 text-[11px]">Esc</Keycap>,
+          click × on the dock or use the tray menu. Where Esc does not reach the app, as in most Wayland
+          windows, bind a desktop shortcut to{" "}
+          <code className="rounded-md bg-card px-1.5 py-0.5 font-mono text-foreground">opendictate --cancel</code>.
+        </SettingNote>
+      }
+    >
+      <SettingRow
+        label="After transcribing"
+        description={insertMode === "clipboard" ? "Your words wait on the clipboard for you to paste." : "Your words are typed where your cursor is."}
+        control={
+          <Segmented
+            label="After transcribing"
+            value={insertMode}
+            onChange={handleInsertModeChange}
+            options={[
+              { value: "auto", label: "Paste into the app" },
+              { value: "clipboard", label: "Copy only" },
+            ]}
+          />
+        }
+      />
+      {insertMode !== "clipboard" && (
+        <SettingRow
+          label="Keep my clipboard"
+          htmlFor="restore-clipboard"
+          description="Puts what you had copied back after pasting, and asks clipboard history to skip dictations. Copied images and files are not restored."
+          control={
+            <Switch
+              id="restore-clipboard"
+              checked={settings?.restore_clipboard ?? true}
+              onCheckedChange={handleRestoreClipboardChange}
+            />
           }
         />
+      )}
+      <SettingRow
+        label="Input target"
+        description="Text fields use normal editing shortcuts. Shell uses terminal paste and readline line deletion for default Bash/Zsh editing; custom or vi key maps may differ."
+        control={
+          <Segmented
+            label="Input target"
+            value={settings?.input_target === "terminal" ? "terminal" : "text"}
+            onChange={handleInputTargetChange}
+            disabled={savingInputTarget}
+            options={[
+              { value: "text", label: "Text fields" },
+              { value: "terminal", label: "Shell (Bash, Zsh)" },
+            ]}
+          />
+        }
+      />
+    </SettingsSection>
+  );
+
+  const voice = (
+    <SettingsSection
+      id="voice"
+      title="Voice"
+      icon={sectionIcon("voice")}
+      description="Things you can say besides the words you dictate."
+    >
+      <SettingRow
+        label="Spoken punctuation"
+        htmlFor="spoken-punctuation"
+        description="Say “period”, “comma”, “question mark” or “exclamation point” to insert punctuation."
+        control={
+          <Switch
+            id="spoken-punctuation"
+            checked={settings?.spoken_punctuation ?? false}
+            onCheckedChange={handleSpokenPunctuationChange}
+          />
+        }
+      />
+      <SettingRow
+        label="Voice commands"
+        htmlFor="voice-actions"
+        description={
+          <>
+            Say “scratch that”, “new paragraph” or “all caps &lt;phrase&gt;” to edit, format and switch apps.{" "}
+            <button
+              type="button"
+              className="cursor-pointer font-semibold text-brand underline decoration-brand/35 underline-offset-[3px] hover:decoration-brand"
+              aria-expanded={showVoiceActionsHelp}
+              onClick={() => setShowVoiceActionsHelp(!showVoiceActionsHelp)}
+            >
+              {showVoiceActionsHelp ? "Hide the list" : "See all commands"}
+            </button>
+          </>
+        }
+        control={
+          <Switch
+            id="voice-actions"
+            checked={settings?.voice_actions_enabled ?? true}
+            onCheckedChange={handleVoiceActionsChange}
+          />
+        }
+      >
+        {showVoiceActionsHelp && <VoiceCommandList />}
+      </SettingRow>
+      <SettingRow
+        label="Handsfree"
+        htmlFor="handsfree-mode"
+        description="Say a wake phrase to start dictating without touching the keyboard. Listens with a small, low-power keyword model."
+        control={
+          <Switch id="handsfree-mode" checked={settings?.handsfree_mode ?? false} onCheckedChange={handleHandsfreeChange} />
+        }
+      >
+        {(settings?.handsfree_mode || handsfreeNeedsKws) && (
+          <SettingDetails>
+            {!models?.kws_ready && (
+              <div className="flex flex-col gap-2 rounded-xl bg-notice-soft p-3 text-xs text-notice">
+                <div className="flex items-center justify-between gap-2">
+                  <span>Handsfree needs the wake word model (15 MB).</span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={downloadingKws || !!kwsProgress}
+                    onClick={handleDownloadKws}
+                  >
+                    {downloadingKws || !!kwsProgress ? "Downloading..." : "Download Model (15MB)"}
+                  </Button>
+                </div>
+                {kwsProgress && kwsProgress.total > 0 && (
+                  <div className="flex flex-col gap-1 pt-1">
+                    <div className="flex items-center justify-between font-mono text-[11px]">
+                      <span>Downloading the wake word model…</span>
+                      <span>{Math.round((kwsProgress.received / kwsProgress.total) * 100)}%</span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-notice/20">
+                      <div
+                        className="h-full bg-notice transition-[width] duration-200"
+                        style={{ width: `${Math.round((kwsProgress.received / kwsProgress.total) * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <DetailField
+              label="Wake phrases"
+              htmlFor="wake-words"
+              hint={
+                <>
+                  Separate phrases with commas. Default:{" "}
+                  <code className="rounded-md bg-card px-1.5 py-0.5 font-mono">hey dictate, computer</code>
+                </>
+              }
+            >
+              <div className="flex items-center gap-2">
+                <Input
+                  id="wake-words"
+                  value={wakeWordsInput}
+                  onChange={(e) => setWakeWordsInput(e.target.value)}
+                  placeholder="e.g. hey dictate, computer, transcribe"
+                  className="bg-card text-xs"
+                />
+                <Button size="sm" onClick={handleSaveWakeWords}>
+                  Save
+                </Button>
+              </div>
+            </DetailField>
+
+            <DetailField
+              inline
+              label="Sleep after silence"
+              htmlFor="timeout-slider"
+              hint="Handsfree goes back to waiting for the wake phrase."
+            >
+              <Slider
+                id="timeout-slider"
+                min={5}
+                max={120}
+                step={5}
+                value={timeoutSec}
+                onChange={handleTimeoutChange}
+                className="w-40"
+              />
+              <span className="w-11 rounded-full bg-card py-0.5 text-center text-xs font-semibold tabular-nums">{timeoutSec}s</span>
+            </DetailField>
+          </SettingDetails>
+        )}
+      </SettingRow>
+    </SettingsSection>
+  );
+
+  const polish = (
+    <SettingsSection
+      id="polish"
+      title="AI polish"
+      icon={sectionIcon("polish")}
+      description="Cleans up each dictation before it is inserted. If polishing fails, your words go in unchanged."
+    >
+      <SettingRow label="AI voice polish" description="Removes filler words and false starts, and fixes punctuation.">
+        <ChoiceCards
+          label="Polish provider"
+          value={polishProvider}
+          onChange={handlePolishProviderChange}
+          options={POLISH_CARDS}
+        />
+        {polishProvider !== "off" && (
+          <SettingDetails>
+            {polishProvider === "groq" && (
+              <p className="text-xs text-notice">Groq is a cloud service: the text of each dictation is sent to it.</p>
+            )}
+
+            <DetailField inline label="Style">
+              <Segmented
+                label="Polish style"
+                value={settings?.polish_mode === "bullets" ? "bullets" : "clean"}
+                onChange={handlePolishModeChange}
+                className="bg-card"
+                options={[
+                  { value: "clean", label: "Clean and grammar" },
+                  { value: "bullets", label: "Executive bullets" },
+                ]}
+              />
+            </DetailField>
+
+            {polishProvider === "built_in" && <BuiltInPolishSettings />}
+
+            {polishProvider === "local_server" && (
+              <>
+                <DetailField label="Server address" htmlFor="local-url">
+                  <Input
+                    id="local-url"
+                    value={localUrlInput}
+                    onChange={(e) => setLocalUrlInput(e.target.value)}
+                    placeholder="http://localhost:11434/v1"
+                    className="bg-card font-mono text-xs"
+                  />
+                </DetailField>
+                <DetailField
+                  label="Model name"
+                  htmlFor="local-model"
+                  hint="Any OpenAI-compatible server: Ollama, LM Studio or llama.cpp."
+                >
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id="local-model"
+                      value={localModelInput}
+                      onChange={(e) => setLocalModelInput(e.target.value)}
+                      placeholder="e.g. llama3.2"
+                      className="bg-card font-mono text-xs"
+                    />
+                    <Button size="sm" onClick={handleSaveLocalPolish}>
+                      Save
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={handleTestLocalPolish}
+                      disabled={testingLocal || !localModelInput.trim()}
+                    >
+                      {testingLocal ? "Testing..." : "Test"}
+                    </Button>
+                  </div>
+                </DetailField>
+                {!isLoopbackUrl(localUrlInput) && (
+                  <p className="text-xs text-notice">
+                    This address is not on this computer. The text of each dictation will be sent to it.
+                  </p>
+                )}
+                {testLocalResult && <TestOutput text={testLocalResult} />}
+              </>
+            )}
+
+            {polishProvider === "groq" && (
+              <>
+                <DetailField
+                  label="Groq API key"
+                  htmlFor="groq-key"
+                  hint={
+                    <a
+                      href="https://console.groq.com/keys"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-semibold text-brand underline decoration-brand/35 underline-offset-[3px] hover:decoration-brand"
+                    >
+                      Get a free API key ↗
+                    </a>
+                  }
+                >
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id="groq-key"
+                      type="password"
+                      value={groqKeyInput}
+                      onChange={(e) => setGroqKeyInput(e.target.value)}
+                      placeholder="gsk_..."
+                      className="bg-card font-mono text-xs"
+                    />
+                    <Button size="sm" onClick={handleSaveGroqKey}>
+                      Save key
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={handleTestGroq} disabled={testingGroq}>
+                      {testingGroq ? "Testing..." : "Test"}
+                    </Button>
+                  </div>
+                </DetailField>
+                <DetailField inline label="Model" htmlFor="groq-model">
+                  <Select value={settings?.groq_model ?? "llama-3.1-8b-instant"} onValueChange={handleGroqModelChange}>
+                    <SelectTrigger size="sm" id="groq-model" className="w-60">
+                      <SelectValue>{settings?.groq_model ?? "llama-3.1-8b-instant"}</SelectValue>
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="llama-3.1-8b-instant">Llama 3.1 8B Instant (Fastest)</SelectItem>
+                      <SelectItem value="llama-3.3-70b-versatile">Llama 3.3 70B Versatile (Quality)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </DetailField>
+                {testGroqResult && <TestOutput text={testGroqResult} />}
+              </>
+            )}
+          </SettingDetails>
+        )}
+      </SettingRow>
+      <ModesSettings />
+    </SettingsSection>
+  );
+
+  const sound = (
+    <SettingsSection
+      id="sound"
+      title="Sound"
+      icon={sectionIcon("sound")}
+      description="What you hear while you dictate."
+    >
+      <SettingRow
+        label="Audio feedback"
+        htmlFor="audio-feedback"
+        description="Plays a sound when dictation starts, when text is inserted and when something goes wrong."
+        control={
+          <Switch id="audio-feedback" checked={settings?.audio_feedback ?? false} onCheckedChange={handleAudioFeedbackChange} />
+        }
+      >
+        {settings?.audio_feedback && (
+          <SettingDetails>
+            <DetailField inline label="Volume" htmlFor="audio-feedback-volume">
+              <Volume2 className="size-4 text-muted-foreground" aria-hidden />
+              <Slider
+                id="audio-feedback-volume"
+                className="w-40"
+                min={0}
+                max={100}
+                value={volumePct}
+                onChange={(v) => handleVolumeChange(v / 100)}
+              />
+              <span className="w-11 rounded-full bg-card py-0.5 text-center text-xs font-semibold tabular-nums">{volumePct}%</span>
+            </DetailField>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span className="text-[13px] font-semibold">Preview</span>
+              <div className="flex items-center gap-1.5">
+                {(
+                  [
+                    ["start", "Start"],
+                    ["insert", "Insert"],
+                    ["error", "Error"],
+                  ] as const
+                ).map(([event, name]) => (
+                  <Button key={event} size="sm" variant="outline" onClick={() => handlePlaySound(event)}>
+                    <Play className="fill-current text-brand" aria-hidden />
+                    {name}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          </SettingDetails>
+        )}
+      </SettingRow>
+      <SettingRow
+        label="Pause media while dictating"
+        htmlFor="pause-media"
+        description={
+          IS_MAC
+            ? "Pauses Music and Spotify while you record and resumes them afterwards. macOS asks once for permission."
+            : IS_LINUX
+              ? "Pauses music and videos while you record (any player in your media controls) and resumes them afterwards."
+              : "Pauses music and videos while you record (any app in the Windows media controls) and resumes them afterwards."
+        }
+        control={
+          <Switch
+            id="pause-media"
+            checked={settings?.pause_media ?? false}
+            onCheckedChange={(enabled) => persistToggle("pause_media", enabled)}
+          />
+        }
+      />
+    </SettingsSection>
+  );
+
+  const dock = (
+    <SettingsSection
+      id="dock"
+      title="Appearance and dock"
+      icon={sectionIcon("dock")}
+      description="How the window looks, and where the floating dock sits."
+    >
+      <SettingRow
+        label="Appearance"
+        control={
+          <Segmented
+            label="Appearance"
+            value={themePref}
+            onChange={(v) => setThemePref(v)}
+            options={[
+              { value: "light", label: "Light", icon: <Sun aria-hidden /> },
+              { value: "dark", label: "Dark", icon: <Moon aria-hidden /> },
+              { value: "system", label: "System", icon: <Monitor aria-hidden /> },
+            ]}
+          />
+        }
+      />
+      <SettingRow
+        label="Show the dock"
+        description={
+          dockVisibility === "never"
+            ? "The dock stays hidden. Use your hotkey or the tray icon to dictate."
+            : dockVisibility === "while_dictating"
+              ? "The dock appears when you start dictating and hides afterwards."
+              : "The floating dock stays on screen."
+        }
+        control={
+          <Segmented
+            label="Show the dock"
+            value={dockVisibility}
+            onChange={handleDockVisibilityChange}
+            options={[
+              { value: "always", label: "Always" },
+              { value: "while_dictating", label: "While dictating" },
+              { value: "never", label: "Never" },
+            ]}
+          />
+        }
+      />
+      <SettingRow
+        label="Dock position"
+        description={dockVisibility === "never" ? "Show the dock to choose where it sits." : "Click a spot on the screen."}
+        control={
+          <DockPositionPicker
+            value={(settings?.dock_position ?? "bottom_right") as api.DockPosition}
+            onChange={handleDockPositionChange}
+            positions={DOCK_SPOTS as unknown as { value: api.DockPosition; label: string; spot: string }[]}
+            disabled={dockVisibility === "never"}
+          />
+        }
+      />
+    </SettingsSection>
+  );
+
+  const system = (
+    <SettingsSection
+      id="system"
+      title="System"
+      icon={sectionIcon("system")}
+      description="Startup, hardware, recordings and updates."
+    >
+      <SettingRow
+        label="Start with system"
+        htmlFor="autostart"
+        description="Keep OpenDictate ready after you sign in."
+        control={<Switch id="autostart" checked={settings?.autostart ?? false} onCheckedChange={handleAutostartChange} />}
+      />
+      {gpuBuild || vulkanBuild ? (
         <SettingRow
-          label="Language"
-          htmlFor="language"
-          description={languages.hint ?? undefined}
+          label="GPU acceleration"
+          htmlFor="gpu"
+          description={
+            <>
+              {gpuBuild
+                ? "Runs speech models on your NVIDIA GPU. Needs the NVIDIA driver, CUDA 12 and cuDNN 9."
+                : "Runs Cohere Transcribe 2 on your GPU through Vulkan; other models use the CPU."}{" "}
+              Falls back to the CPU when the GPU can't be used. Applies from the next dictation.
+            </>
+          }
           control={
-            <Select value={language} onValueChange={handleLanguageChange} disabled={!languages.enabled}>
-              <SelectTrigger size="sm" className="w-60" id="language">
-                <SelectValue>
-                  {language === "auto" ? "Auto (system default)" : languageName(language)}
-                </SelectValue>
+            <Select value={settings?.gpu || "auto"} onValueChange={handleGpuChange}>
+              <SelectTrigger className="w-48" id="gpu">
+                <Cpu className="text-brand" aria-hidden />
+                <SelectValue>{gpuModes.find((m) => m.value === (settings?.gpu || "auto"))?.label ?? "Auto"}</SelectValue>
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="auto">Auto (system default)</SelectItem>
-                {languageOptions.map((code) => (
-                  <SelectItem key={code} value={code}>
-                    {languageName(code)}
+                {gpuModes.map((m) => (
+                  <SelectItem key={m.value} value={m.value}>
+                    {m.label}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           }
         />
-      </SettingsSection>
-
-      <SettingsSection
-        id="inserting"
-        title="Inserting text"
-        description="What happens to your words once they are transcribed."
-        footer={
-          <>
-            To cancel a dictation, press Esc, click × on the dock or use the tray menu. Where Esc does not
-            reach the app, as in most Wayland windows, bind a desktop shortcut to{" "}
-            <code className="rounded bg-muted px-1 font-mono">opendictate --cancel</code>.
-          </>
-        }
-      >
-        <SettingRow
-          label="After transcribing"
-          htmlFor="insert-mode"
-          control={
-            <Select value={insertMode} onValueChange={handleInsertModeChange}>
-              <SelectTrigger size="sm" id="insert-mode" className="w-48">
-                <SelectValue>{insertMode === "clipboard" ? "Copy only" : "Paste into the app"}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="auto">Paste into the app</SelectItem>
-                <SelectItem value="clipboard">Copy only</SelectItem>
-              </SelectContent>
-            </Select>
-          }
-        />
-        {insertMode !== "clipboard" && (
-          <SettingRow
-            label="Keep my clipboard"
-            htmlFor="restore-clipboard"
-            description="Puts what you had copied back after pasting, and asks clipboard history to skip dictations. Copied images and files are not restored."
-            control={
-              <Switch
-                id="restore-clipboard"
-                checked={settings?.restore_clipboard ?? true}
-                onCheckedChange={handleRestoreClipboardChange}
-              />
-            }
-          />
-        )}
-        <SettingRow
-          label="Input target"
-          htmlFor="input-target"
-          description="Text fields use normal editing shortcuts. Shell uses terminal paste and readline line deletion for default Bash/Zsh editing; custom or vi key maps may differ."
-          control={
-            <Select
-              value={settings?.input_target ?? "text"}
-              onValueChange={handleInputTargetChange}
-              disabled={savingInputTarget}
-            >
-              <SelectTrigger size="sm" id="input-target" className="w-48">
-                <SelectValue>{settings?.input_target === "terminal" ? "Shell (Bash, Zsh)" : "Text fields"}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="text">Text fields</SelectItem>
-                <SelectItem value="terminal">Shell (Bash, Zsh)</SelectItem>
-              </SelectContent>
-            </Select>
-          }
-        />
-      </SettingsSection>
-
-      <SettingsSection id="voice" title="Voice" description="Things you can say besides the words you dictate.">
-        <SettingRow
-          label="Spoken punctuation"
-          htmlFor="spoken-punctuation"
-          description="Say “period”, “comma”, “question mark” or “exclamation point” to insert punctuation."
-          control={
-            <Switch
-              id="spoken-punctuation"
-              checked={settings?.spoken_punctuation ?? false}
-              onCheckedChange={handleSpokenPunctuationChange}
-            />
-          }
-        />
-        <SettingRow
-          label="Voice commands"
-          htmlFor="voice-actions"
-          description={
-            <>
-              Say “scratch that”, “new paragraph” or “all caps &lt;phrase&gt;” to edit, format and switch apps.{" "}
-              <button
-                type="button"
-                className="font-medium text-foreground underline underline-offset-2 hover:text-primary"
-                aria-expanded={showVoiceActionsHelp}
-                onClick={() => setShowVoiceActionsHelp(!showVoiceActionsHelp)}
-              >
-                {showVoiceActionsHelp ? "Hide the list" : "See all commands"}
-              </button>
-            </>
-          }
-          control={
-            <Switch
-              id="voice-actions"
-              checked={settings?.voice_actions_enabled ?? true}
-              onCheckedChange={handleVoiceActionsChange}
-            />
-          }
-        >
-          {showVoiceActionsHelp && <VoiceCommandList />}
-        </SettingRow>
-        <SettingRow
-          label="Handsfree"
-          htmlFor="handsfree-mode"
-          description="Say a wake phrase to start dictating without touching the keyboard. Listens with a small, low-power keyword model."
-          control={
-            <Switch
-              id="handsfree-mode"
-              checked={settings?.handsfree_mode ?? false}
-              onCheckedChange={handleHandsfreeChange}
-            />
-          }
-        >
-          {(settings?.handsfree_mode || handsfreeNeedsKws) && (
-            <SettingDetails>
-              {!models?.kws_ready && (
-                <div className="flex flex-col gap-2 rounded-md bg-notice-soft p-3 text-xs text-notice">
-                  <div className="flex items-center justify-between gap-2">
-                    <span>Handsfree needs the wake word model (15 MB).</span>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={downloadingKws || !!kwsProgress}
-                      onClick={handleDownloadKws}
-                    >
-                      {downloadingKws || !!kwsProgress ? "Downloading..." : "Download Model (15MB)"}
-                    </Button>
-                  </div>
-                  {kwsProgress && kwsProgress.total > 0 && (
-                    <div className="flex flex-col gap-1 pt-1">
-                      <div className="flex items-center justify-between font-mono text-[11px]">
-                        <span>Downloading the wake word model…</span>
-                        <span>{Math.round((kwsProgress.received / kwsProgress.total) * 100)}%</span>
-                      </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-notice/20">
-                        <div
-                          className="h-full bg-notice transition-[width] duration-200"
-                          style={{ width: `${Math.round((kwsProgress.received / kwsProgress.total) * 100)}%` }}
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <DetailField
-                label="Wake phrases"
-                htmlFor="wake-words"
-                hint={
-                  <>
-                    Separate phrases with commas. Default:{" "}
-                    <code className="rounded bg-background px-1 font-mono">hey dictate, computer</code>
-                  </>
-                }
-              >
-                <div className="flex items-center gap-2">
-                  <Input
-                    id="wake-words"
-                    value={wakeWordsInput}
-                    onChange={(e) => setWakeWordsInput(e.target.value)}
-                    placeholder="e.g. hey dictate, computer, transcribe"
-                    className="bg-background text-xs"
-                  />
-                  <Button size="sm" onClick={handleSaveWakeWords}>
-                    Save
-                  </Button>
-                </div>
-              </DetailField>
-
-              <DetailField
-                inline
-                label="Sleep after silence"
-                htmlFor="timeout-slider"
-                hint="Handsfree goes back to waiting for the wake phrase."
-              >
-                <Slider
-                  id="timeout-slider"
-                  min={5}
-                  max={120}
-                  step={5}
-                  value={timeoutSec}
-                  onChange={handleTimeoutChange}
-                  className="w-36"
-                />
-                <span className="w-10 text-right text-xs font-medium tabular-nums">{timeoutSec}s</span>
-              </DetailField>
-            </SettingDetails>
-          )}
-        </SettingRow>
-      </SettingsSection>
-
-      <SettingsSection
-        id="polish"
-        title="AI polish"
-        description="Cleans up each dictation before it is inserted. If polishing fails, your words go in unchanged."
-      >
-        <SettingRow
-          label="AI voice polish"
-          htmlFor="polish-provider"
-          description="Removes filler words and false starts, and fixes punctuation."
-          control={
-            <Select value={polishProvider} onValueChange={handlePolishProviderChange}>
-              <SelectTrigger size="sm" id="polish-provider" className="w-52" aria-label="Polish provider">
-                <SelectValue>{POLISH_PROVIDERS[polishProvider]}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="off">Off</SelectItem>
-                <SelectItem value="built_in">Built-in (on this computer)</SelectItem>
-                <SelectItem value="local_server">Local server</SelectItem>
-                <SelectItem value="groq">Groq (cloud)</SelectItem>
-              </SelectContent>
-            </Select>
-          }
-        >
-          {polishProvider !== "off" && (
-            <SettingDetails>
-              {polishProvider === "groq" && (
-                <p className="text-xs text-notice">
-                  Groq is a cloud service: the text of each dictation is sent to it.
-                </p>
-              )}
-
-              <DetailField inline label="Style" htmlFor="polish-mode">
-                <Select value={settings?.polish_mode ?? "clean"} onValueChange={handlePolishModeChange}>
-                  <SelectTrigger size="sm" id="polish-mode" className="w-48 bg-background">
-                    <SelectValue>{settings?.polish_mode === "bullets" ? "Executive bullets" : "Clean and grammar"}</SelectValue>
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="clean">Clean and grammar</SelectItem>
-                    <SelectItem value="bullets">Executive bullets</SelectItem>
-                  </SelectContent>
-                </Select>
-              </DetailField>
-
-              {polishProvider === "built_in" && <BuiltInPolishSettings />}
-
-              {polishProvider === "local_server" && (
-                <>
-                  <DetailField label="Server address" htmlFor="local-url">
-                    <Input
-                      id="local-url"
-                      value={localUrlInput}
-                      onChange={(e) => setLocalUrlInput(e.target.value)}
-                      placeholder="http://localhost:11434/v1"
-                      className="bg-background font-mono text-xs"
-                    />
-                  </DetailField>
-                  <DetailField
-                    label="Model name"
-                    htmlFor="local-model"
-                    hint="Any OpenAI-compatible server: Ollama, LM Studio or llama.cpp."
-                  >
-                    <div className="flex items-center gap-2">
-                      <Input
-                        id="local-model"
-                        value={localModelInput}
-                        onChange={(e) => setLocalModelInput(e.target.value)}
-                        placeholder="e.g. llama3.2"
-                        className="bg-background font-mono text-xs"
-                      />
-                      <Button size="sm" onClick={handleSaveLocalPolish}>
-                        Save
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={handleTestLocalPolish}
-                        disabled={testingLocal || !localModelInput.trim()}
-                      >
-                        {testingLocal ? "Testing..." : "Test"}
-                      </Button>
-                    </div>
-                  </DetailField>
-                  {!isLoopbackUrl(localUrlInput) && (
-                    <p className="text-xs text-notice">
-                      This address is not on this computer. The text of each dictation will be sent to it.
-                    </p>
-                  )}
-                  {testLocalResult && <TestOutput text={testLocalResult} />}
-                </>
-              )}
-
-              {polishProvider === "groq" && (
-                <>
-                  <DetailField
-                    label="Groq API key"
-                    htmlFor="groq-key"
-                    hint={
-                      <a
-                        href="https://console.groq.com/keys"
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-primary underline underline-offset-2"
-                      >
-                        Get a free API key ↗
-                      </a>
-                    }
-                  >
-                    <div className="flex items-center gap-2">
-                      <Input
-                        id="groq-key"
-                        type="password"
-                        value={groqKeyInput}
-                        onChange={(e) => setGroqKeyInput(e.target.value)}
-                        placeholder="gsk_..."
-                        className="bg-background font-mono text-xs"
-                      />
-                      <Button size="sm" onClick={handleSaveGroqKey}>
-                        Save key
-                      </Button>
-                      <Button size="sm" variant="outline" onClick={handleTestGroq} disabled={testingGroq}>
-                        {testingGroq ? "Testing..." : "Test"}
-                      </Button>
-                    </div>
-                  </DetailField>
-                  <DetailField inline label="Model" htmlFor="groq-model">
-                    <Select
-                      value={settings?.groq_model ?? "llama-3.1-8b-instant"}
-                      onValueChange={handleGroqModelChange}
-                    >
-                      <SelectTrigger size="sm" id="groq-model" className="w-60 bg-background">
-                        <SelectValue>{settings?.groq_model ?? "llama-3.1-8b-instant"}</SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="llama-3.1-8b-instant">Llama 3.1 8B Instant (Fastest)</SelectItem>
-                        <SelectItem value="llama-3.3-70b-versatile">Llama 3.3 70B Versatile (Quality)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </DetailField>
-                  {testGroqResult && <TestOutput text={testGroqResult} />}
-                </>
-              )}
-            </SettingDetails>
-          )}
-        </SettingRow>
-        <ModesSettings />
-      </SettingsSection>
-
-      <SettingsSection id="sound" title="Sound">
-        <SettingRow
-          label="Audio feedback"
-          htmlFor="audio-feedback"
-          description="Plays a sound when dictation starts, when text is inserted and when something goes wrong."
-          control={
-            <Switch
-              id="audio-feedback"
-              checked={settings?.audio_feedback ?? false}
-              onCheckedChange={handleAudioFeedbackChange}
-            />
-          }
-        >
-          {settings?.audio_feedback && (
-            <SettingDetails>
-              <DetailField inline label="Volume" htmlFor="audio-feedback-volume">
-                <Slider
-                  id="audio-feedback-volume"
-                  className="w-36"
-                  min={0}
-                  max={100}
-                  value={volumePct}
-                  onChange={(v) => handleVolumeChange(v / 100)}
-                />
-                <span className="w-10 text-right text-xs font-medium tabular-nums">{volumePct}%</span>
-              </DetailField>
-              <div className="flex items-center justify-between gap-4">
-                <span className="text-xs font-medium">Preview</span>
-                <div className="flex items-center gap-1.5">
-                  <Button size="sm" variant="outline" className="bg-background" onClick={() => handlePlaySound("start")}>
-                    Start
-                  </Button>
-                  <Button size="sm" variant="outline" className="bg-background" onClick={() => handlePlaySound("insert")}>
-                    Insert
-                  </Button>
-                  <Button size="sm" variant="outline" className="bg-background" onClick={() => handlePlaySound("error")}>
-                    Error
-                  </Button>
-                </div>
-              </div>
-            </SettingDetails>
-          )}
-        </SettingRow>
-        <SettingRow
-          label="Pause media while dictating"
-          htmlFor="pause-media"
-          description={
-            IS_MAC
-              ? "Pauses Music and Spotify while you record and resumes them afterwards. macOS asks once for permission."
-              : IS_LINUX
-                ? "Pauses music and videos while you record (any player in your media controls) and resumes them afterwards."
-                : "Pauses music and videos while you record (any app in the Windows media controls) and resumes them afterwards."
-          }
-          control={
-            <Switch
-              id="pause-media"
-              checked={settings?.pause_media ?? false}
-              onCheckedChange={(enabled) => persistToggle("pause_media", enabled)}
-            />
-          }
-        />
-      </SettingsSection>
-
-      <SettingsSection id="dock" title="Appearance and dock">
-        <SettingRow
-          label="Appearance"
-          htmlFor="theme-select"
-          control={
-            <Select value={themePref} onValueChange={(v) => setThemePref(v as "system" | "light" | "dark")}>
-              <SelectTrigger size="sm" id="theme-select" className="w-48">
-                <SelectValue>{({ system: "System", light: "Light", dark: "Dark" } as Record<string, string>)[themePref] ?? "System"}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="system">System</SelectItem>
-                <SelectItem value="light">Light</SelectItem>
-                <SelectItem value="dark">Dark</SelectItem>
-              </SelectContent>
-            </Select>
-          }
-        />
-        <SettingRow
-          label="Show the dock"
-          htmlFor="dock-visibility"
-          description={
-            dockVisibility === "never"
-              ? "The dock stays hidden. Use your hotkey or the tray icon to dictate."
-              : dockVisibility === "while_dictating"
-                ? "The dock appears when you start dictating and hides afterwards."
-                : "The floating dock stays on screen."
-          }
-          control={
-            <Select value={dockVisibility} onValueChange={handleDockVisibilityChange}>
-              <SelectTrigger size="sm" id="dock-visibility" className="w-48">
-                <SelectValue>{DOCK_VISIBILITY[dockVisibility]}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="always">Always</SelectItem>
-                <SelectItem value="while_dictating">Only while dictating</SelectItem>
-                <SelectItem value="never">Never</SelectItem>
-              </SelectContent>
-            </Select>
-          }
-        />
-        <SettingRow
-          label="Dock position"
-          htmlFor="dock-position"
-          control={
-            <Select
-              value={settings?.dock_position ?? "bottom_right"}
-              onValueChange={handleDockPositionChange}
-              disabled={dockVisibility === "never"}
-            >
-              <SelectTrigger size="sm" id="dock-position" className="w-48">
-                <SelectValue>{DOCK_POSITIONS[settings?.dock_position ?? "bottom_right"] ?? "Bottom right"}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="bottom_right">Bottom right</SelectItem>
-                <SelectItem value="bottom_center">Bottom center</SelectItem>
-                <SelectItem value="bottom_left">Bottom left</SelectItem>
-                <SelectItem value="top_right">Top right</SelectItem>
-                <SelectItem value="top_left">Top left</SelectItem>
-              </SelectContent>
-            </Select>
-          }
-        />
-      </SettingsSection>
-
-      <SettingsSection id="system" title="System">
-        <SettingRow
-          label="Start with system"
-          htmlFor="autostart"
-          description="Keep OpenDictate ready after you sign in."
-          control={
-            <Switch id="autostart" checked={settings?.autostart ?? false} onCheckedChange={handleAutostartChange} />
-          }
-        />
-        {gpuBuild || vulkanBuild ? (
+      ) : (
+        // CUDA builds are Linux-only for now: sherpa-onnx 2.0.3 publishes no
+        // Windows CUDA archive.
+        IS_LINUX && (
           <SettingRow
             label="GPU acceleration"
-            htmlFor="gpu"
-            description={
-              <>
-                {gpuBuild
-                  ? "Runs speech models on your NVIDIA GPU. Needs the NVIDIA driver, CUDA 12 and cuDNN 9."
-                  : "Runs Cohere Transcribe 2 on your GPU through Vulkan; other models use the CPU."}{" "}
-                Falls back to the CPU when the GPU can't be used. Applies from the next dictation.
-              </>
-            }
+            description="This version runs on the CPU. To use an NVIDIA GPU, install the CUDA build: the files ending in -cuda on the releases page, from v0.4.2 onward."
             control={
-              <Select value={settings?.gpu || "auto"} onValueChange={handleGpuChange}>
-                <SelectTrigger size="sm" id="gpu" className="w-48">
-                  <SelectValue>
-                    {gpuModes.find((m) => m.value === (settings?.gpu || "auto"))?.label ?? "Auto"}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  {gpuModes.map((m) => (
-                    <SelectItem key={m.value} value={m.value}>
-                      {m.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  openUrl(RELEASES_PAGE).catch((e) => toast.error(`Could not open the releases page: ${String(e)}`))
+                }
+              >
+                Get the CUDA version
+              </Button>
             }
           />
-        ) : (
-          // CUDA builds are Linux-only for now: sherpa-onnx 2.0.3 publishes no
-          // Windows CUDA archive.
-          IS_LINUX && (
-            <SettingRow
-              label="GPU acceleration"
-              description="This version runs on the CPU. To use an NVIDIA GPU, install the CUDA build: the files ending in -cuda on the releases page, from v0.4.2 onward."
-              control={
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() =>
-                    openUrl(RELEASES_PAGE).catch((e) => toast.error(`Could not open the releases page: ${String(e)}`))
-                  }
-                >
-                  Get the CUDA version
-                </Button>
-              }
-            />
-          )
-        )}
-        <SettingRow
-          label="Keep recordings"
-          htmlFor="keep-audio"
-          description="Saves each dictation's audio on this computer, so you can replay it or transcribe it again with another model from History. About 2 MB per minute; deleting a History entry deletes its recording. Not kept for live models, continuous dictation or Handsfree."
-          control={
-            <Switch
-              id="keep-audio"
-              checked={settings?.keep_audio ?? false}
-              onCheckedChange={(enabled) => persistToggle("keep_audio", enabled)}
-            />
-          }
-        />
-        <UpdateSettings />
-      </SettingsSection>
+        )
+      )}
+      <SettingRow
+        label="Keep recordings"
+        htmlFor="keep-audio"
+        description="Saves each dictation's audio on this computer, so you can replay it or transcribe it again with another model from History. About 2 MB per minute; deleting a History entry deletes its recording. Not kept for live models, continuous dictation or Handsfree."
+        control={
+          <Switch
+            id="keep-audio"
+            checked={settings?.keep_audio ?? false}
+            onCheckedChange={(enabled) => persistToggle("keep_audio", enabled)}
+          />
+        }
+      />
+      <UpdateSettings />
+    </SettingsSection>
+  );
 
-      <SettingsSection id="reset" title="Reset">
-        <SettingRow
-          label="Reset all settings"
-          description="Restores the default hotkey, model, modes and preferences. History, dictionary, snippets and downloaded models are kept."
-          control={
-            <Button
-              size="sm"
-              variant="outline"
-              className="text-destructive hover:bg-destructive hover:text-destructive-foreground"
-              onClick={handleResetSettings}
-            >
-              Reset to defaults
-            </Button>
-          }
-        />
-      </SettingsSection>
+  const reset = (
+    <SettingsSection id="reset" title="Reset" icon={sectionIcon("reset")}>
+      <SettingRow
+        label="Reset all settings"
+        description="Restores the default hotkey, model, modes and preferences. History, dictionary, snippets and downloaded models are kept."
+        control={
+          <Button
+            size="sm"
+            variant="outline"
+            className="border-destructive/40 text-destructive hover:border-destructive hover:bg-destructive hover:text-destructive-foreground"
+            onClick={handleResetSettings}
+          >
+            <RotateCcw aria-hidden />
+            Reset to defaults
+          </Button>
+        }
+      />
+    </SettingsSection>
+  );
+
+  return (
+    <div className="flex w-full flex-col">
+      <SettingsNav items={SECTIONS} />
+      <div className="mt-3 flex flex-col gap-10">
+        {dictation}
+        {inserting}
+        {voice}
+        {polish}
+        {sound}
+        {dock}
+        {system}
+        {reset}
+      </div>
     </div>
   );
 }

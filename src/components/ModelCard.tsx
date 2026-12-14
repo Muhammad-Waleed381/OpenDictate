@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import type { ComponentType, ReactNode } from "react";
 import { useStore, type ModelProgress as ProgressEntry } from "@/lib/store";
 import * as api from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/segmented";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
-import { Check, Download, Loader2, Search, X } from "lucide-react";
-import { activeProviderLabel } from "@/lib/utils";
+import { AudioLines, Box, Captions, Check, Download, Loader2, RefreshCw, Search, Trash2, WandSparkles, X } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { DEFAULT_POLISH_MODEL } from "@/components/BuiltInPolish";
 
 function formatBytes(bytes: number): string {
@@ -53,7 +54,7 @@ const RECOMMENDED: Record<string, string> = {
 };
 
 /** What a speech model understands, in a few words; null when unknown. */
-function languageSummary(model: api.ModelInfo): string | null {
+export function languageSummary(model: api.ModelInfo): string | null {
   if (model.kind !== "stt" || !model.languages) return null;
   const codes = model.languages;
   if (codes.length === 0) return model.language_auto ? "Many languages" : null;
@@ -324,69 +325,169 @@ export function ModelCard() {
   const firstAvailable = sortedModels.findIndex((m) => !m.installed);
   const hasInstalled = sortedModels.some((m) => m.installed);
 
-  // Show the provider the engine really runs on; older backends only report
-  // the saved mode, so fall back to that while the GPU is active.
-  const provider = activeProviderLabel(modelsStatus);
-  const gpuChip =
-    (provider ? provider !== "CPU" : modelsStatus?.gpu_active) ? `GPU: ${provider ?? modelsStatus?.gpu_mode}` : null;
+  const viewCounts = {
+    streaming: sttModels.filter((m) => m.streaming).length,
+    "non-streaming": sttModels.filter((m) => !m.streaming).length,
+  };
+  const installedCount = sortedModels.filter((m) => m.installed).length;
+
+  // Download all lives in the "Available to download" heading. If a search
+  // hides that heading mid-run, the progress and Cancel all drop below the list.
+  const bulk = downloadAllStatus ? (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="text-xs font-medium tabular-nums text-muted-foreground">
+        Downloading {downloadAllStatus.current} of {downloadAllStatus.total} ({downloadAllStatus.name})…
+      </span>
+      <Button size="sm" variant="outline" className={CANCEL_CLASS} onClick={handleCancelAll}>
+        Cancel all
+      </Button>
+    </div>
+  ) : missingCount > 0 ? (
+    <Button size="sm" variant="ghost" onClick={handleDownloadAll} disabled={anyDownloading}>
+      <Download aria-hidden />
+      Download all missing ({missingCount})
+    </Button>
+  ) : null;
+
+  const listRows: ReactNode[] = [];
+  sortedModels.forEach((model, i) => {
+    if (i === 0 && hasInstalled) {
+      listRows.push(
+        <ListHeading key="h-installed" count={installedCount}>
+          On this computer
+        </ListHeading>
+      );
+    }
+    if (i === firstAvailable) {
+      listRows.push(
+        <ListHeading key="h-available" count={sortedModels.length - installedCount} action={bulk}>
+          Available to download
+        </ListHeading>
+      );
+    }
+    const progress = modelProgress.find((p) => p.file === model.id);
+    const isActive =
+      model.engine_key != null && settings?.engine === model.engine_key && settings?.stt_model === model.id;
+    const busy = isModelDownloading(model.id);
+    const cancelling = isModelCancelling(model.id);
+    const recommended = RECOMMENDED[model.id];
+    const languages = languageSummary(model);
+    const slowParakeet =
+      model.id === "parakeet-unified-en-0.6b-int8-streaming-560ms" &&
+      !modelsStatus?.gpu_active &&
+      (modelsStatus?.streaming_rtf_x100 ?? 0) > 150;
+
+    listRows.push(
+      <ModelRow
+        key={model.id}
+        glyph={<ModelGlyph company={model.company} />}
+        name={model.name}
+        tag={recommended && <RecommendedTag text={recommended} />}
+        meta={[model.company, languages]}
+        size={modelSize(model)}
+        installed={model.installed}
+        active={isActive}
+        dim={!model.available}
+        actions={
+          model.installed ? (
+            <>
+              {model.outdated && !busy && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  title="A newer build of this model is available"
+                  onClick={() => handleDownload(model.id)}
+                  disabled={recording || anyDownloading}
+                >
+                  <RefreshCw aria-hidden />
+                  Update
+                </Button>
+              )}
+              <DeleteButton onClick={() => handleDelete(model.id)} disabled={recording || busy} />
+              {model.engine_key != null && isActive ? (
+                <InUse />
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="min-w-16"
+                  onClick={() => handleUse(model.id, model.engine_key!)}
+                  disabled={recording || busy || model.engine_key == null}
+                >
+                  Use
+                </Button>
+              )}
+            </>
+          ) : model.available ? (
+            busy ? (
+              <CancelButton cancelling={cancelling} onClick={() => handleCancelDownload(model.id)} />
+            ) : (
+              <Button size="sm" variant="outline" onClick={() => handleDownload(model.id)} disabled={anyDownloading}>
+                <Download aria-hidden />
+                Download
+              </Button>
+            )
+          ) : (
+            <StatusPill>Coming soon</StatusPill>
+          )
+        }
+      >
+        {slowParakeet && (
+          <p className="text-xs leading-relaxed text-notice">
+            The Parakeet CPU benchmark was slower than real time. Live captions may be delayed; other models and GPU
+            performance have not been measured.
+          </p>
+        )}
+        <DownloadProgress progress={progress} busy={busy} cancelling={cancelling} />
+      </ModelRow>
+    );
+  });
 
   return (
-    <div className="flex flex-col gap-8">
-      <section aria-labelledby="stt-title" className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div className="flex flex-col gap-0.5">
-            <h2 id="stt-title" className="font-wide text-base font-bold text-foreground">
-              Speech-to-text
-            </h2>
-            <p className="text-xs text-muted-foreground">{SECTION_HINTS[view]}</p>
-          </div>
-          <div className="flex items-center gap-2">
-            {gpuChip && (
-              <span className="rounded-full bg-positive-soft px-1.5 py-0.5 text-xs font-medium text-positive">
-                {gpuChip}
-              </span>
-            )}
-            <div className="flex gap-0.5 rounded-full bg-secondary p-1">
-              {(["non-streaming", "streaming"] as const).map((tab) => (
+    <div className="flex flex-col gap-10">
+      <ModelSection id="stt" title="Speech-to-text" icon={AudioLines} description={SECTION_HINTS[view]}>
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <Segmented
+              tone="brand"
+              label="Model type"
+              value={view}
+              onChange={setView}
+              className="[&_button]:h-9 [&_button]:px-4 [&_button]:text-[13px]"
+              options={(["non-streaming", "streaming"] as const).map((tab) => ({
+                value: tab,
+                name: SECTION_LABELS[tab],
+                label: (
+                  <>
+                    {SECTION_LABELS[tab]}
+                    <span className="ml-1.5 tabular-nums opacity-60">{viewCounts[tab]}</span>
+                  </>
+                ),
+              }))}
+            />
+            <div className="relative flex min-w-52 flex-1 items-center sm:max-w-80">
+              <Search className="pointer-events-none absolute left-3.5 size-4 text-muted-foreground" aria-hidden />
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter models"
+                aria-label="Filter models"
+                className="h-9 rounded-full pr-10 pl-10 text-[13px] shadow-[0_1px_2px_rgb(26_18_64/0.06)] hover:border-foreground/25 focus-visible:border-brand focus-visible:ring-3 focus-visible:ring-brand/15"
+              />
+              {searchQuery && (
                 <button
-                  key={tab}
                   type="button"
-                  aria-pressed={view === tab}
-                  onClick={() => setView(tab)}
-                  className={`cursor-pointer rounded-full px-3.5 py-1 text-[13px] font-medium transition-colors duration-150 ${
-                    view === tab ? "bg-card text-foreground shadow-panel" : "text-muted-foreground hover:text-foreground"
-                  }`}
+                  onClick={() => setSearchQuery("")}
+                  className="absolute right-2 flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                  aria-label="Clear search"
                 >
-                  {SECTION_LABELS[tab]}
+                  <X className="size-3.5" aria-hidden />
                 </button>
-              ))}
+              )}
             </div>
           </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex min-w-56 flex-1 items-center">
-            <Search className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground" aria-hidden />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter models by name, id, or engine..."
-              aria-label="Filter models"
-              className="h-8 pr-8 pl-8 text-xs"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery("")}
-                className="absolute right-2 flex size-5 cursor-pointer items-center justify-center text-muted-foreground hover:text-foreground"
-                aria-label="Clear search"
-              >
-                <X className="size-3.5" aria-hidden />
-              </button>
-            )}
-          </div>
           {availableCompanies.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1" role="toolbar" aria-label="Filter by company">
+            <div className="flex flex-wrap items-center gap-1.5" role="toolbar" aria-label="Filter by company">
               <button
                 type="button"
                 aria-pressed={selectedCompany === null}
@@ -416,134 +517,14 @@ export function ModelCard() {
 
         {(tabModels.length > 0 || (searchQuery.trim() && catalog.length > 0)) &&
           (sortedModels.length > 0 ? (
-            <div className="flex flex-col overflow-hidden panel">
-              {sortedModels.map((model, i) => {
-                const progress = modelProgress.find((p) => p.file === model.id);
-                const isActive =
-                  model.engine_key != null &&
-                  settings?.engine === model.engine_key &&
-                  settings?.stt_model === model.id;
-                const busy = isModelDownloading(model.id);
-                const cancelling = isModelCancelling(model.id);
-                const size = modelSize(model);
-                const languages = languageSummary(model);
-                const recommended = RECOMMENDED[model.id];
-                return (
-                  <div key={model.id}>
-                    {i === 0 && hasInstalled && <ListHeading>On this computer</ListHeading>}
-                    {i === firstAvailable && <ListHeading>Available to download</ListHeading>}
-                    <div
-                      className={`flex flex-col gap-2.5 border-t border-border px-4 py-3 ${
-                        isActive ? "bg-brand/5" : model.available ? "" : "bg-muted/40"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-4">
-                        <div className="flex min-w-0 flex-col gap-1">
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
-                            <span className="text-sm font-medium text-foreground">{model.name}</span>
-                            {recommended && (
-                              <span className="rounded-full bg-positive-soft px-1.5 py-0.5 text-[11px] font-medium text-positive">
-                                {recommended}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-                            {model.company && (
-                              <span className="inline-flex items-center gap-1">
-                                <CompanyLogo company={model.company} className="size-3 shrink-0" />
-                                <span>{model.company}</span>
-                              </span>
-                            )}
-                            {languages && <Dot>{languages}</Dot>}
-                            <Dot className="tabular-nums">
-                              {size !== null
-                                ? `${formatBytes(size)}${model.installed ? " on disk" : " download"}`
-                                : "size unknown"}
-                            </Dot>
-                          </div>
-                        </div>
-
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {model.installed ? (
-                            <>
-                              {model.outdated && !busy && (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  title="A newer build of this model is available"
-                                  onClick={() => handleDownload(model.id)}
-                                  disabled={recording || anyDownloading}
-                                >
-                                  Update
-                                </Button>
-                              )}
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="text-muted-foreground"
-                                onClick={() => handleDelete(model.id)}
-                                disabled={recording || busy}
-                              >
-                                Delete
-                              </Button>
-                              {model.engine_key != null && isActive ? (
-                                <InUse />
-                              ) : (
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  onClick={() => handleUse(model.id, model.engine_key!)}
-                                  disabled={recording || busy || model.engine_key == null}
-                                >
-                                  Use
-                                </Button>
-                              )}
-                            </>
-                          ) : model.available ? (
-                            busy ? (
-                              <Button
-                                size="sm"
-                                variant="destructive"
-                                disabled={cancelling}
-                                onClick={() => handleCancelDownload(model.id)}
-                              >
-                                {cancelling ? "Cancelling…" : "Cancel"}
-                              </Button>
-                            ) : (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => handleDownload(model.id)}
-                                disabled={anyDownloading}
-                              >
-                                <Download aria-hidden />
-                                Download
-                              </Button>
-                            )
-                          ) : (
-                            <span className="text-xs font-medium text-muted-foreground">Coming soon</span>
-                          )}
-                        </div>
-                      </div>
-                      {model.id === "parakeet-unified-en-0.6b-int8-streaming-560ms" && !modelsStatus?.gpu_active &&
-                        (modelsStatus?.streaming_rtf_x100 ?? 0) > 150 && (
-                        <p className="text-xs text-notice">
-                          The Parakeet CPU benchmark was slower than real time. Live captions may be delayed;
-                          other models and GPU performance have not been measured.
-                        </p>
-                      )}
-                      <DownloadProgress progress={progress} busy={busy} cancelling={cancelling} />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+            <div className="@container panel flex flex-col divide-y divide-border overflow-hidden">{listRows}</div>
           ) : (
-            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border p-6 text-center">
-              <p className="text-xs text-muted-foreground">
+            <div className="flex flex-col items-center gap-3 rounded-[18px] border border-dashed border-border px-6 py-10 text-center">
+              <Search className="size-5 text-muted-foreground" aria-hidden />
+              <p className="text-sm text-muted-foreground">
                 No models match “<span className="font-semibold text-foreground">{searchQuery}</span>”
               </p>
-              <div className="mt-3 flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-center gap-2">
                 <Button variant="outline" size="sm" onClick={() => setSearchQuery("")}>
                   Clear search
                 </Button>
@@ -556,220 +537,326 @@ export function ModelCard() {
             </div>
           ))}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-          <p className="min-w-0 text-xs text-muted-foreground">
-            Models run offline. Installed ones show their real size on disk and can be deleted anytime.
-          </p>
-          {(missingCount > 0 || downloadAllStatus) &&
-            (downloadAllStatus ? (
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-muted-foreground">
-                  Downloading {downloadAllStatus.current} of {downloadAllStatus.total} ({downloadAllStatus.name})…
-                </span>
-                <Button size="sm" variant="destructive" onClick={handleCancelAll}>
-                  Cancel all
-                </Button>
-              </div>
-            ) : (
-              <Button
-                size="sm"
-                variant="ghost"
-                className="text-muted-foreground"
-                onClick={handleDownloadAll}
-                disabled={anyDownloading}
-              >
-                Download all missing ({missingCount})
-              </Button>
-            ))}
-        </div>
+        {firstAvailable === -1 && bulk && <div className="flex justify-end px-1">{bulk}</div>}
 
         {error && (
-          <div role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-[13px] text-destructive">
+          <div role="alert" className="rounded-xl bg-destructive/10 px-4 py-3 text-[13px] text-destructive">
             {error}
           </div>
         )}
-      </section>
+      </ModelSection>
 
       {captionModel && (
-        <section aria-labelledby="captions-title" className="flex flex-col gap-3">
-          <div className="flex flex-col gap-0.5">
-            <h2 id="captions-title" className="font-wide text-base font-bold text-foreground">
-              Live captions
-            </h2>
-            <p className="text-xs text-muted-foreground">
-              Powers live captions during dictation and works with every model. Fetched in the background;
-              safe to delete, as it downloads again when needed.
-            </p>
+        <ModelSection
+          id="captions"
+          title="Live captions"
+          icon={Captions}
+          description="Powers live captions during dictation and works with every model. Fetched in the background; safe to delete, as it downloads again when needed."
+        >
+          <div className="@container panel flex flex-col overflow-hidden">
+            <ModelRow
+              glyph={<ModelGlyph company={captionModel.company} />}
+              name={captionModel.name}
+              meta={["Built-in"]}
+              size={modelSize(captionModel)}
+              installed={captionModel.installed}
+              actions={
+                captionModel.installed ? (
+                  <StatusPill tone="positive">
+                    <Check className="size-3.5" strokeWidth={2.5} aria-hidden />
+                    Ready
+                  </StatusPill>
+                ) : captionBusy ? (
+                  <CancelButton
+                    cancelling={captionCancelling}
+                    title="Cancel download"
+                    onClick={() => handleCancelDownload(captionModel.id)}
+                  />
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleDownload(captionModel.id)}
+                    disabled={anyDownloading}
+                  >
+                    <Download aria-hidden />
+                    Download
+                  </Button>
+                )
+              }
+            >
+              <DownloadProgress progress={captionProgress} busy={captionBusy} cancelling={captionCancelling} />
+            </ModelRow>
           </div>
-          <div className="flex flex-col gap-2.5 panel px-4 py-3">
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex min-w-0 flex-col gap-1">
-                <span className="text-sm font-medium text-foreground">{captionModel.name}</span>
-                <span className="text-xs text-muted-foreground">
-                  <span>Built-in</span>
-                  {modelSize(captionModel) !== null && (
-                    <Dot className="tabular-nums">
-                      {formatBytes(modelSize(captionModel)!)}
-                      {captionModel.installed ? " on disk" : " download"}
-                    </Dot>
-                  )}
-                </span>
-              </div>
-              {captionModel.installed ? (
-                <span className="rounded-full bg-positive-soft px-1.5 py-0.5 text-xs font-medium text-positive">
-                  Ready
-                </span>
-              ) : captionBusy ? (
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  title="Cancel download"
-                  disabled={captionCancelling}
-                  onClick={() => handleCancelDownload(captionModel.id)}
-                >
-                  {captionCancelling ? "Cancelling…" : "Cancel"}
-                </Button>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => handleDownload(captionModel.id)}
-                  disabled={anyDownloading}
-                >
-                  <Download aria-hidden />
-                  Download
-                </Button>
-              )}
-            </div>
-            <DownloadProgress progress={captionProgress} busy={captionBusy} cancelling={captionCancelling} />
-          </div>
-        </section>
+        </ModelSection>
       )}
 
       {polishModels.length > 0 && (
-        <section aria-labelledby="polish-models-title" className="flex flex-col gap-3">
-          <div className="flex flex-col gap-0.5">
-            <h2 id="polish-models-title" className="font-wide text-base font-bold text-foreground">
-              AI polish models
-            </h2>
-            <p className="text-xs text-muted-foreground">
-              Small language models for AI voice polish, run on this computer by llama.cpp (downloaded
-              with the first model). Pick one under Settings, AI voice polish, Built-in.
-            </p>
-          </div>
-          <div className="panel flex flex-col divide-y divide-border overflow-hidden">
+        <ModelSection
+          id="polish-models"
+          title="AI polish models"
+          icon={WandSparkles}
+          description="Small language models that tidy up what you said. They run on this computer through llama.cpp, which downloads with the first model."
+        >
+          <div className="@container panel flex flex-col divide-y divide-border overflow-hidden">
             {polishModels.map((model) => {
               const progress = modelProgress.find((p) => p.file === model.id);
               const busy = isModelDownloading(model.id);
               const cancelling = isModelCancelling(model.id);
-              const size = modelSize(model);
               const inUse = settings?.polish_provider === "built_in" && polishModelId === model.id;
               return (
-                <div
+                <ModelRow
                   key={model.id}
-                  className={`flex flex-col gap-2.5 px-4 py-3 ${
-                    inUse ? "bg-brand/5" : model.available ? "" : "bg-muted/40"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-4">
-                    <div className="flex min-w-0 flex-col gap-1">
-                      <span className="text-sm font-medium text-foreground">{model.name}</span>
-                      <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                        {model.company && <span>{model.company}</span>}
-                        <Dot className="tabular-nums">
-                          {size !== null
-                            ? `${formatBytes(size)}${model.installed ? " on disk" : " download"}`
-                            : "size unknown"}
-                        </Dot>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {model.installed ? (
-                        <>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="text-muted-foreground"
-                            onClick={() => handleDelete(model.id)}
-                            disabled={busy}
-                          >
-                            Delete
+                  glyph={<ModelGlyph company={model.company} />}
+                  name={model.name}
+                  meta={[model.company]}
+                  size={modelSize(model)}
+                  installed={model.installed}
+                  active={inUse}
+                  dim={!model.available}
+                  actions={
+                    model.installed ? (
+                      <>
+                        <DeleteButton onClick={() => handleDelete(model.id)} disabled={busy} />
+                        {inUse ? (
+                          <InUse />
+                        ) : (
+                          <Button size="sm" variant="outline" onClick={() => handleUseForPolish(model.id)} disabled={busy}>
+                            Use for polish
                           </Button>
-                          {inUse ? (
-                            <InUse />
-                          ) : (
-                            <Button size="sm" variant="outline" onClick={() => handleUseForPolish(model.id)} disabled={busy}>
-                              Use for polish
-                            </Button>
-                          )}
-                        </>
-                      ) : !model.available ? (
-                        <span className="text-xs font-medium text-muted-foreground">
-                          Not available on this computer
-                        </span>
-                      ) : busy ? (
-                        <Button
-                          size="sm"
-                          variant="destructive"
-                          disabled={cancelling}
-                          onClick={() => handleCancelDownload(model.id)}
-                        >
-                          {cancelling ? "Cancelling…" : "Cancel"}
-                        </Button>
-                      ) : (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => handleDownload(model.id)}
-                          disabled={anyDownloading}
-                        >
-                          <Download aria-hidden />
-                          Download
-                        </Button>
-                      )}
-                    </div>
-                  </div>
+                        )}
+                      </>
+                    ) : !model.available ? (
+                      <StatusPill>Not available on this computer</StatusPill>
+                    ) : busy ? (
+                      <CancelButton cancelling={cancelling} onClick={() => handleCancelDownload(model.id)} />
+                    ) : (
+                      <Button size="sm" variant="outline" onClick={() => handleDownload(model.id)} disabled={anyDownloading}>
+                        <Download aria-hidden />
+                        Download
+                      </Button>
+                    )
+                  }
+                >
                   <DownloadProgress progress={progress} busy={busy} cancelling={cancelling} />
-                </div>
+                </ModelRow>
               );
             })}
           </div>
-        </section>
+        </ModelSection>
       )}
     </div>
   );
 }
 
-function companyPillClass(selected: boolean): string {
-  return `inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors duration-150 ${
-    selected
-      ? "border-transparent bg-secondary text-foreground"
-      : "border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground"
-  }`;
+type Icon = ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
+
+/** A titled group on the Models page, styled like a Settings section. */
+function ModelSection({
+  id,
+  title,
+  icon: IconComponent,
+  description,
+  children,
+}: {
+  id: string;
+  title: string;
+  icon: Icon;
+  description?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <section aria-labelledby={`${id}-title`} className="flex flex-col gap-3.5">
+      <div className="flex flex-col gap-1 px-1">
+        <h2 id={`${id}-title`} className="flex items-center gap-2.5 font-wide text-lg font-bold text-foreground">
+          <IconComponent className="size-[18px] shrink-0 text-brand" aria-hidden />
+          {title}
+        </h2>
+        {description && <p className="max-w-[80ch] text-[13px] text-muted-foreground">{description}</p>}
+      </div>
+      {children}
+    </section>
+  );
 }
 
-function ListHeading({ children }: { children: ReactNode }) {
+/** The maker's logo, or a plain box for makers without one. */
+export function ModelGlyph({ company, className = "size-5" }: { company?: string | null; className?: string }) {
+  const norm = (company ?? "").toLowerCase();
+  const known = ["nvidia", "openai", "whisper", "meta", "cohere"].some((k) => norm.includes(k));
+  return known ? <CompanyLogo company={company!} className={className} /> : <Box className={className} aria-hidden />;
+}
+
+/**
+ * One model: logo, name and details, then its size in a right-aligned column
+ * (folded into the details when the list is narrow), then its actions.
+ * Progress and notes go in `children`, under the name.
+ */
+function ModelRow({
+  glyph,
+  name,
+  tag,
+  meta,
+  size,
+  installed,
+  active = false,
+  dim = false,
+  actions,
+  children,
+}: {
+  glyph: ReactNode;
+  name: string;
+  tag?: ReactNode;
+  meta: (string | null | undefined)[];
+  size: number | null;
+  installed: boolean;
+  active?: boolean;
+  dim?: boolean;
+  actions: ReactNode;
+  children?: ReactNode;
+}) {
+  const sizeText = size !== null ? formatBytes(size) : "Size unknown";
+  const sizeNote = size === null ? null : installed ? "on disk" : "download";
   return (
-    <div className="border-t border-border bg-muted/40 px-4 py-1.5 text-[11px] font-medium text-muted-foreground first:border-t-0">
-      {children}
+    <div
+      className={cn(
+        "grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 px-5 py-3.5 transition-colors duration-150 ease-fluid @2xl:grid-cols-[auto_minmax(0,1fr)_6.5rem_auto]",
+        active ? "bg-brand/[0.06]" : dim ? "bg-muted/40" : "hover:bg-brand/[0.025]"
+      )}
+    >
+      <span className={cn("flex size-5 items-center justify-center", active ? "text-brand" : "text-muted-foreground")}>
+        {glyph}
+      </span>
+      <div className="flex min-w-0 flex-col gap-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-[15px] font-semibold text-foreground">{name}</span>
+          {tag}
+        </div>
+        <p className="min-w-0 text-[13px] text-muted-foreground">
+          <MetaList items={meta} tail={<span className="tabular-nums">{sizeText}{sizeNote && ` ${sizeNote}`}</span>} />
+        </p>
+      </div>
+      <div className="hidden flex-col items-end text-right @2xl:flex">
+        <span className="text-[13px] font-semibold tabular-nums text-foreground">{sizeText}</span>
+        {sizeNote && <span className="text-[11px] text-muted-foreground">{sizeNote}</span>}
+      </div>
+      <div className="flex shrink-0 items-center justify-end gap-1.5 justify-self-end @2xl:min-w-[8.75rem]">{actions}</div>
+      {children && <div className="col-[2/-1] empty:hidden">{children}</div>}
     </div>
   );
 }
 
-/** A metadata item, set off from the one before it by a middle dot. */
-function Dot({ children, className = "" }: { children: ReactNode; className?: string }) {
+const CANCEL_CLASS = "hover:border-destructive/45 hover:text-destructive hover:shadow-none";
+
+function CancelButton({ cancelling, onClick, title }: { cancelling: boolean; onClick: () => void; title?: string }) {
   return (
-    <span className={`before:mr-2 before:content-['·'] first:before:hidden ${className}`}>{children}</span>
+    <Button size="sm" variant="outline" className={CANCEL_CLASS} title={title} disabled={cancelling} onClick={onClick}>
+      {cancelling ? <Loader2 className="animate-spin" aria-hidden /> : <X aria-hidden />}
+      {cancelling ? "Cancelling…" : "Cancel"}
+    </Button>
+  );
+}
+
+function DeleteButton({ onClick, disabled }: { onClick: () => void; disabled: boolean }) {
+  return (
+    <Button
+      size="icon-sm"
+      variant="ghost"
+      aria-label="Delete"
+      title="Delete model"
+      className="size-8 border-transparent text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+      onClick={onClick}
+      disabled={disabled}
+    >
+      <Trash2 aria-hidden />
+    </Button>
+  );
+}
+
+function RecommendedTag({ text }: { text: string }) {
+  const [lead, ...rest] = text.split(" · ");
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-positive-soft px-2 py-0.5 text-[11px] font-semibold text-positive">
+      {lead}
+      {rest.length > 0 && <span className="font-medium opacity-80">· {rest.join(" · ")}</span>}
+    </span>
+  );
+}
+
+function StatusPill({ children, tone = "muted" }: { children: ReactNode; tone?: "muted" | "positive" }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold whitespace-nowrap",
+        tone === "positive" ? "bg-positive-soft text-positive" : "bg-muted text-muted-foreground"
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+function companyPillClass(selected: boolean): string {
+  return `inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-[transform,box-shadow,background-color,border-color,color] duration-200 ease-fluid active:scale-[0.96] motion-reduce:transform-none ${
+    selected
+      ? "border-transparent bg-foreground text-background shadow-[0_6px_14px_-8px_rgb(26_18_64/0.7)]"
+      : "border-border bg-card text-muted-foreground shadow-[0_1px_2px_rgb(26_18_64/0.06)] hover:-translate-y-px hover:border-brand/45 hover:text-brand"
+  }`;
+}
+
+function ListHeading({ children, count, action }: { children: ReactNode; count: number; action?: ReactNode }) {
+  return (
+    <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-muted/50 px-5 py-2.5">
+      <h3 className="flex items-center gap-2 font-wide text-[15px] font-bold text-foreground">
+        {children}
+        <span className="rounded-full bg-card px-2 py-px font-sans text-[11px] font-semibold tabular-nums text-muted-foreground ring-1 ring-border">
+          {count}
+        </span>
+      </h3>
+      {action}
+    </div>
+  );
+}
+
+/**
+ * Details separated by middle dots. Each detail stays on one line and carries
+ * the dot after it, so a wrapped line never starts with a dot. `tail` shows
+ * only while the row is narrow (the size, which has its own column when wide).
+ */
+export function MetaList({ items, tail }: { items: (string | null | undefined)[]; tail?: ReactNode }) {
+  const shown = items.filter((item): item is string => Boolean(item));
+  return (
+    <>
+      {shown.map((item, i) => {
+        const last = i === shown.length - 1;
+        return (
+          <Fragment key={item}>
+            <span className="whitespace-nowrap">
+              {item}
+              {(!last || tail) && (
+                <span aria-hidden className={cn("mr-0.5 ml-1.5", last && "@2xl:hidden")}>
+                  ·
+                </span>
+              )}
+            </span>{" "}
+          </Fragment>
+        );
+      })}
+      {tail && <span className="whitespace-nowrap @2xl:hidden">{tail}</span>}
+    </>
   );
 }
 
 function InUse() {
   return (
-    <span className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs font-medium text-brand">
-      <Check className="size-3.5" aria-hidden />
+    <span className="inline-flex h-8 items-center gap-1.5 rounded-full bg-brand px-3.5 text-xs font-semibold text-brand-foreground shadow-[0_4px_12px_-6px_var(--brand)]">
+      <Check className="size-3.5" strokeWidth={2.5} aria-hidden />
       In use
     </span>
   );
+}
+
+function formatEta(eta: number): string {
+  return eta < 60 ? `${eta}s left` : `${Math.floor(eta / 60)}m ${eta % 60}s left`;
 }
 
 function DownloadProgress({
@@ -783,40 +870,40 @@ function DownloadProgress({
 }) {
   if (progress) {
     const eta = progress.etaSeconds;
+    const percent = progressPercent(progress.received, progress.total);
+    const details = [
+      `${formatBytes(progress.received)}${progress.total > 0 ? ` of ${formatBytes(progress.total)}` : " so far"}`,
+      progress.speedBytesPerSec && progress.speedBytesPerSec > 0 ? `${formatBytes(progress.speedBytesPerSec)}/s` : null,
+      eta != null && eta > 0 ? formatEta(eta) : null,
+    ].filter(Boolean);
     return (
-      <div className="flex flex-col gap-1">
-        <div className="flex items-center justify-between text-[11px] font-medium tabular-nums text-muted-foreground">
-          <span>
-            {cancelling
-              ? "Cancelling…"
-              : progress.total > 0 && progress.received >= progress.total
-                ? "Installing…"
-                : "Downloading…"}
-            {progress.speedBytesPerSec && progress.speedBytesPerSec > 0
-              ? ` (${formatBytes(progress.speedBytesPerSec)}/s)`
-              : ""}
+      <div className="flex flex-col gap-2 rounded-xl bg-background px-3.5 py-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 text-xs tabular-nums">
+          <span className="flex items-baseline gap-2">
+            <span className="font-semibold text-foreground">
+              {cancelling
+                ? "Cancelling…"
+                : progress.total > 0 && progress.received >= progress.total
+                  ? "Installing…"
+                  : "Downloading…"}
+            </span>
+            {progress.total > 0 && <span className="font-wide text-sm font-bold text-brand">{percent}%</span>}
           </span>
-          <span>
-            {formatBytes(progress.received)}
-            {progress.total > 0 ? ` / ${formatBytes(progress.total)}` : " so far"}
-            {eta != null && eta > 0
-              ? ` · ETA ${eta < 60 ? `${eta}s` : `${Math.floor(eta / 60)}m ${eta % 60}s`}`
-              : ""}
-          </span>
+          <span className="text-muted-foreground">{details.join(" · ")}</span>
         </div>
-        <Progress value={progressPercent(progress.received, progress.total)} className="w-full" />
+        <Progress value={percent} className="w-full [&_[data-slot=progress-track]]:h-1.5" />
       </div>
     );
   }
   if (!busy) return null;
   return (
-    <div className="flex flex-col gap-1">
-      <span className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-        <Loader2 className="size-3 animate-spin" />
-        {cancelling ? "Cancelling…" : "Connecting…"}
+    <div className="flex flex-col gap-2 rounded-xl bg-background px-3.5 py-3">
+      <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+        <Loader2 className="size-3.5 animate-spin text-brand" aria-hidden />
+        <span>{cancelling ? "Cancelling…" : "Connecting…"}</span>
       </span>
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-        <div className="h-full w-full animate-od-shimmer bg-primary/20" />
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+        <div className="h-full w-full animate-od-shimmer bg-brand/25" />
       </div>
     </div>
   );

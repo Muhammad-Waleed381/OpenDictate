@@ -196,7 +196,7 @@ describe("model lifecycle regressions", () => {
     useStore.setState({ catalog: [model("unmeasured", { installed: true, streaming: true })],
       models: { ...status, streaming_rtf_x100: 250 } });
     render(<ModelCard />);
-    fireEvent.click(screen.getByRole("button", { name: "While you speak" }));
+    fireEvent.click(screen.getByRole("radio", { name: "While you speak" }));
     expect(screen.getByRole("button", { name: "Use" })).toBeEnabled();
   });
 
@@ -206,7 +206,7 @@ describe("model lifecycle regressions", () => {
       models: { ...status, streaming_rtf_x100: 250 },
     });
     render(<ModelCard />);
-    fireEvent.click(screen.getByRole("button", { name: "While you speak" }));
+    fireEvent.click(screen.getByRole("radio", { name: "While you speak" }));
     expect(screen.getByText(/Parakeet CPU benchmark/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use" })).toBeEnabled();
     act(() => useStore.setState({ models: { ...status, streaming_rtf_x100: 250, gpu_active: true } }));
@@ -642,12 +642,9 @@ describe("interaction regressions", () => {
 
   it("B029 saves the explicit shell target profile", async () => {
     render(<SettingsTab />);
-    const target = screen.getByRole("combobox", { name: "Input target" });
-    expect(target).toHaveTextContent("Text fields");
-    fireEvent.click(target);
-    const shell = await screen.findByRole("option", { name: "Shell (Bash, Zsh)" });
-    fireEvent.pointerDown(shell, { pointerType: "mouse" });
-    fireEvent.click(shell);
+    const target = screen.getByRole("radiogroup", { name: "Input target" });
+    expect(within(target).getByRole("radio", { name: "Text fields" })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(within(target).getByRole("radio", { name: "Shell (Bash, Zsh)" }));
     await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("set_settings", { settings: { input_target: "terminal" } }));
     expect(useStore.getState().settings).toMatchObject({ input_target: "terminal" });
     expect(screen.getByText(/custom or vi key maps may differ/)).toBeInTheDocument();
@@ -657,11 +654,8 @@ describe("interaction regressions", () => {
     ipc.invoke.mockImplementation((command: string) =>
       command === "set_settings" ? Promise.reject(new Error("backend refused")) : defaultInvoke(command));
     render(<SettingsTab />);
-    const trigger = screen.getByRole("combobox", { name: "Polish provider" });
-    fireEvent.click(trigger);
-    const groq = await screen.findByRole("option", { name: /Groq/i });
-    fireEvent.pointerDown(groq, { pointerType: "mouse" });
-    fireEvent.click(groq);
+    const providers = screen.getByRole("radiogroup", { name: "Polish provider" });
+    fireEvent.click(within(providers).getByRole("radio", { name: /Groq/i }));
     await waitFor(() => expect(useStore.getState().settings?.polish_provider).toBe("off"));
   });
 
@@ -899,9 +893,9 @@ describe("interaction regressions", () => {
 
   it("B025 offers only polish providers that work", async () => {
     render(<SettingsTab />);
-    fireEvent.click(screen.getByRole("combobox", { name: "Polish provider" }));
-    expect(await screen.findByRole("option", { name: "Local server" })).not.toHaveAttribute("aria-disabled", "true");
-    expect(screen.queryByRole("option", { name: /Local SLM/ })).toBeNull();
+    const providers = screen.getByRole("radiogroup", { name: "Polish provider" });
+    expect(within(providers).getByRole("radio", { name: "Local server" })).toBeEnabled();
+    expect(within(providers).queryByRole("radio", { name: /Local SLM/ })).toBeNull();
   });
 });
 
@@ -1226,19 +1220,19 @@ describe("review 2026-12 regressions", () => {
     it("shows the provider the engine runs on instead of the saved mode", () => {
       useStore.setState({ models: { ...status, gpu_mode: "auto", active_provider: "cpu" } });
       const { unmount } = render(<ModelsTab />);
-      expect(screen.getByText("Running on: CPU")).toBeInTheDocument();
-      // "auto" fell back to the CPU: no GPU chip.
-      expect(screen.queryByText(/^GPU:/)).not.toBeInTheDocument();
+      expect(screen.getByText("Runs on").nextElementSibling).toHaveTextContent("CPU");
+      // "auto" fell back to the CPU: the saved mode is not shown.
+      expect(screen.queryByText("GPU mode")).not.toBeInTheDocument();
       unmount();
       useStore.setState({ models: { ...status, gpu_mode: "auto", gpu_active: true, active_provider: "cuda" } });
-      render(<ModelCard />);
-      expect(screen.getByText("GPU: CUDA")).toBeInTheDocument();
+      render(<ModelsTab />);
+      expect(screen.getByText("Runs on").nextElementSibling).toHaveTextContent("CUDA");
     });
 
     it("falls back to the saved mode when the backend does not report a provider", () => {
       useStore.setState({ models: { ...status, gpu_mode: "auto", gpu_active: false } });
       render(<ModelsTab />);
-      expect(screen.getByText("GPU: AUTO")).toBeInTheDocument();
+      expect(screen.getByText("GPU mode").nextElementSibling).toHaveTextContent("Auto");
     });
 
     it("refreshes the model status after a transcription", async () => {

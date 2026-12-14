@@ -29,8 +29,9 @@ Light is the default theme, whatever the desktop prefers; Dark and System are ch
 
 ## Type
 
-- Display: Mona Sans variable (GitHub, OFL, vendored in `src/assets/fonts/mona-sans`), used through the `font-wide` utility at 118% width and extra-bold. Page titles 26px, stage title 28px, section and card titles 15–16px. Display type is for titles and big figures only.
-- Body: Geist (vendored in `src/assets/fonts/geist`), 14px body, 12–13px meta, tabular numbers for figures. Geist Mono for code and triggers.
+- Display: Bricolage Grotesque variable (OFL, vendored in `src/assets/fonts/bricolage-grotesque`), through the `font-wide` utility, bold to extra-bold. A poster grotesque with ink traps; its optical-size axis follows the type size, so big titles show the quirks and small headings stay clean. Page titles 26px, stage title 28px, section and card titles 15–18px. Display type is for titles and big figures only.
+- Body: Instrument Sans variable (OFL, vendored in `src/assets/fonts/instrument-sans`), 14px body, 12–13px meta, tabular numbers for figures. Geist Mono for code and triggers.
+- Not Geist, Inter or other default app sans faces for body text: they read as a template.
 - Sentence case everywhere, including the dock ("Listening", "On air", "Transcribing").
 
 ## Shape and depth
@@ -44,9 +45,32 @@ Light is the default theme, whatever the desktop prefers; Dark and System are ch
 
 The on-air studio. At rest the Home stage is an ink panel (violet in dark mode) with broadcast rings in the corner, the hotkey as keycaps, a rolling voice level, live captions and a glowing Record button. While recording, the stage and the sidebar both light up with the on-air colour and the sidebar's status lamp reads "On air".
 
-The floating dock is the same sign in miniature: a violet mic at rest, a violet caption pill while listening, a lit pink "On air" pill while recording, and an ink pill while transcribing.
+The floating dock is the same sign in miniature: the app icon at rest, a violet mic and caption pill while listening, a lit pink "On air" pill while recording, and an ink pill while transcribing.
 
 Onboarding opens with a violet header band carrying the same rings and a pill step track.
+
+## Settings
+
+A long page made quick to scan. A sticky bar of section pills sits at the top and lights the section in view; clicking one scrolls there. The sections run in one column at every window size.
+
+- The section bar is a white tray; the current section is a violet pill that slides to the next one with a slight spring. The Models view switch uses the same violet slide.
+- Buttons lift a pixel on hover and press in when clicked. Outline buttons turn violet on hover; the ink primary takes a violet glow. Selected filter chips are solid ink.
+- Each setting is a row: a semibold name, a one-line explanation, the control on the right. Settings a row reveals sit in a tray of the floor's colour inside that row.
+- Two to four short choices are a segmented control (a sliding raised thumb), not a dropdown. Long lists (microphones, languages, GPU modes) stay dropdowns, with a violet leading icon.
+- A choice that needs a sentence per option (the polish provider) is a row of cards; the chosen one is outlined in violet with a check.
+- The dock position is picked on a small picture of the screen.
+- The hotkey shows as keycaps. Switches carry a check on their thumb when on.
+
+## Models
+
+The same language as Settings: section titles with a violet icon, one column, panels of rows.
+
+- A hero card at the top names the model you dictate with, in the display face, with the installed count and what it runs on as figures beside it.
+- The view switch carries each side's count; the filter box sits on the same line, the maker chips below.
+- A model row reads like a table row: the maker's logo, the name and its details, the size in a right-aligned column, then the actions. When the list is narrow, the size folds into the details. Details are separated by middle dots that never start a line.
+- The model in use has a violet wash and a solid violet "In use" pill. Delete is a quiet trash icon that turns red on hover; Cancel is an outline button, not a red block.
+- Group headings ("On this computer", "Available to download") carry a count, and the download-all action sits in its group's heading.
+- A download shows in a tray of the floor's colour inside its row, with the percentage in violet display type.
 
 ## Delight
 
