@@ -107,8 +107,11 @@ function RecordingButton() {
       onClick={toggle}
       disabled={busy}
       size="sm"
-      className={recording ? "" : "border-transparent bg-record text-record-foreground hover:bg-record-hover"}
-      variant={recording ? "outline" : "default"}
+      className={
+        recording
+          ? "border-transparent bg-record-live-foreground text-record-live hover:bg-record-live-foreground/90"
+          : "border-transparent bg-record text-record-foreground shadow-[0_2px_10px_-2px_rgb(243_84_208/0.6)] hover:bg-record-hover dark:shadow-none"
+      }
     >
       {recording ? <Square className="size-3 fill-current" aria-hidden /> : <Mic aria-hidden />}
       {recording ? "Stop" : "Record"}
@@ -120,13 +123,18 @@ function Header({ title, showRecord }: { title: string; showRecord: boolean }) {
   const recording = useStore((s) => s.recording);
 
   return (
-    <header className="flex h-14 shrink-0 items-center gap-3 px-6 text-foreground">
-      <h1 className="text-lg font-semibold">{title}</h1>
-      <span className="ml-auto flex items-center gap-1.5 text-[13px] text-muted-foreground">
-        <span
-          className={cn("size-2 rounded-full", recording ? "animate-od-blink bg-record-live" : "bg-input")}
-          aria-hidden
-        />
+    <header className="flex h-18 shrink-0 items-center gap-3 px-7 pt-1 text-foreground">
+      <h1 className="font-wide truncate text-[26px] leading-none font-extrabold">{title}</h1>
+      <span
+        className={cn(
+          "ml-auto flex h-7 items-center gap-2 rounded-full px-3 text-xs font-semibold transition-colors duration-300",
+          recording ? "bg-record-live text-record-live-foreground" : "bg-card text-muted-foreground shadow-panel",
+        )}
+      >
+        <span className="relative flex size-2" aria-hidden>
+          {recording && <span className="absolute inset-0 animate-od-ping rounded-full bg-current" />}
+          <span className={cn("relative size-2 rounded-full", recording ? "bg-current" : "bg-input")} />
+        </span>
         {recording ? "Recording" : "Idle"}
       </span>
       {(showRecord || recording) && <RecordingButton />}
@@ -210,7 +218,7 @@ export function MainApp() {
             title={NAV_ITEMS.find((t) => t.id === tab)?.label ?? "OpenDictate"}
             showRecord={tab !== "home"}
           />
-          <main className="flex-1 overflow-y-auto px-6 pb-6">
+          <main className="flex-1 overflow-y-auto px-7 pt-1 pb-8">
             <div key={tab} className="animate-od-slide-up">
               {tab === "home" && <HomeTab />}
               {tab === "activity" && <HeatmapTab />}

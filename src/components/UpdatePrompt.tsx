@@ -3,7 +3,7 @@ import { create } from "zustand";
 import * as api from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
+import { SettingRow } from "@/components/settings-layout";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
@@ -191,11 +191,11 @@ export function UpdateSettings() {
   const available = check.kind === "done" && check.info.update_available;
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex flex-col gap-1">
-          <Label>Updates</Label>
-          <p className="text-xs text-muted-foreground" role="status">
+    <>
+      <SettingRow
+        label="Updates"
+        description={
+          <span role="status">
             {check.kind === "idle" && `You have version ${__APP_VERSION__}.`}
             {check.kind === "checking" && "Checking…"}
             {check.kind === "failed" && "Could not check. Check your connection and try again."}
@@ -203,45 +203,47 @@ export function UpdateSettings() {
               (check.info.update_available
                 ? `Version ${check.info.latest_version} is available. You have ${check.info.current_version}.`
                 : `You have the latest version, ${check.info.current_version}.`)}
-          </p>
-        </div>
-        {available ? (
-          install.state.kind === "working" ? null : check.kind === "done" &&
-            check.info.can_install &&
-            install.state.kind !== "failed" ? (
-            <Button size="sm" onClick={install.start}>
-              Download and install
-            </Button>
+          </span>
+        }
+        control={
+          available ? (
+            install.state.kind === "working" ? null : check.kind === "done" &&
+              check.info.can_install &&
+              install.state.kind !== "failed" ? (
+              <Button size="sm" onClick={install.start}>
+                Download and install
+              </Button>
+            ) : (
+              <Button size="sm" onClick={openUpdatePage}>
+                Download
+              </Button>
+            )
           ) : (
-            <Button size="sm" onClick={openUpdatePage}>
-              Download
+            <Button size="sm" variant="outline" disabled={check.kind === "checking"} onClick={runCheck}>
+              Check for updates
             </Button>
           )
-        ) : (
-          <Button size="sm" variant="outline" disabled={check.kind === "checking"} onClick={runCheck}>
-            Check for updates
-          </Button>
-        )}
-      </div>
-      {install.state.kind === "working" && <InstallProgress state={install.state} />}
-      {install.state.kind === "failed" && (
-        <p className="text-xs text-destructive" role="alert">
-          {install.state.message} You can still download it from the release page.
-        </p>
-      )}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex flex-col gap-1">
-          <Label htmlFor="check-updates">Check when the app opens</Label>
-          <p className="text-xs text-muted-foreground">
-            Asks GitHub for the newest version number. Nothing else is sent.
+        }
+      >
+        {install.state.kind === "working" && <InstallProgress state={install.state} />}
+        {install.state.kind === "failed" && (
+          <p className="text-xs text-destructive" role="alert">
+            {install.state.message} You can still download it from the release page.
           </p>
-        </div>
-        <Switch
-          id="check-updates"
-          checked={settings?.check_updates ?? true}
-          onCheckedChange={setAutomatic}
-        />
-      </div>
-    </div>
+        )}
+      </SettingRow>
+      <SettingRow
+        label="Check for updates when the app opens"
+        htmlFor="check-updates"
+        description="Asks GitHub for the newest version number. Nothing else is sent."
+        control={
+          <Switch
+            id="check-updates"
+            checked={settings?.check_updates ?? true}
+            onCheckedChange={setAutomatic}
+          />
+        }
+      />
+    </>
   );
 }

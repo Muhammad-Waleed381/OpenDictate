@@ -153,12 +153,12 @@ describe("model lifecycle regressions", () => {
       models: { ...status, stt_ready: true },
     });
     render(<Onboarding />);
-    fireEvent.click(screen.getByRole("button", { name: "Next →" }));
-    expect(screen.getByRole("button", { name: "Next →" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
     emit("models-ready", { file: "caption-model" });
     await act(async () => {});
     expect(screen.queryByRole("button", { name: "Done" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Next →" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
   });
 
   it("B039 keeps Next disabled while the selected STT model is not installed", async () => {
@@ -167,11 +167,11 @@ describe("model lifecycle regressions", () => {
       models: { ...status, stt_ready: true },
     });
     render(<Onboarding />);
-    fireEvent.click(screen.getByRole("button", { name: "Next →" }));
-    expect(screen.getByRole("button", { name: "Next →" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
     emit("models-ready", { file: "caption-model" });
     await act(async () => {});
-    expect(screen.getByRole("button", { name: "Next →" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
   });
 
   it("B039 enables Next after explicitly selecting an installed STT model", async () => {
@@ -183,12 +183,12 @@ describe("model lifecycle regressions", () => {
       return defaultInvoke(command);
     });
     render(<Onboarding />);
-    fireEvent.click(screen.getByRole("button", { name: "Next →" }));
-    expect(screen.getByRole("button", { name: "Next →" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByRole("button", { name: "Next" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Use" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Next →" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Next" })).toBeEnabled());
     expect(useStore.getState().settings?.stt_model).toBe("installed");
-    fireEvent.click(screen.getByRole("button", { name: "Next →" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument();
   });
 
@@ -196,7 +196,7 @@ describe("model lifecycle regressions", () => {
     useStore.setState({ catalog: [model("unmeasured", { installed: true, streaming: true })],
       models: { ...status, streaming_rtf_x100: 250 } });
     render(<ModelCard />);
-    fireEvent.click(screen.getByRole("button", { name: "Live captions" }));
+    fireEvent.click(screen.getByRole("button", { name: "While you speak" }));
     expect(screen.getByRole("button", { name: "Use" })).toBeEnabled();
   });
 
@@ -206,7 +206,7 @@ describe("model lifecycle regressions", () => {
       models: { ...status, streaming_rtf_x100: 250 },
     });
     render(<ModelCard />);
-    fireEvent.click(screen.getByRole("button", { name: "Live captions" }));
+    fireEvent.click(screen.getByRole("button", { name: "While you speak" }));
     expect(screen.getByText(/Parakeet CPU benchmark/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use" })).toBeEnabled();
     act(() => useStore.setState({ models: { ...status, streaming_rtf_x100: 250, gpu_active: true } }));
@@ -899,8 +899,7 @@ describe("interaction regressions", () => {
 
   it("B025 offers only polish providers that work", async () => {
     render(<SettingsTab />);
-    const polish = screen.getByText("AI voice polish").closest("div.rounded-lg")!;
-    fireEvent.click(within(polish as HTMLElement).getByRole("combobox"));
+    fireEvent.click(screen.getByRole("combobox", { name: "Polish provider" }));
     expect(await screen.findByRole("option", { name: "Local server" })).not.toHaveAttribute("aria-disabled", "true");
     expect(screen.queryByRole("option", { name: /Local SLM/ })).toBeNull();
   });

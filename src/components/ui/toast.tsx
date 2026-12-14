@@ -37,9 +37,9 @@ export const toast = {
 };
 
 const KIND_STYLES: Record<ToastKind, string> = {
-  success: "bg-card text-card-foreground",
+  success: "bg-primary text-primary-foreground [&>svg]:text-[#A594FF] dark:[&>svg]:text-[#562FF7]",
   error: "bg-destructive text-destructive-foreground",
-  info: "bg-card text-card-foreground",
+  info: "bg-primary text-primary-foreground",
 };
 
 const KIND_MARK = { success: Check, error: X, info: Info } satisfies Record<ToastKind, unknown>;
@@ -50,7 +50,7 @@ function ToastRow({ item }: { item: ToastItem }) {
     <button
       onClick={() => useToastStore.getState().dismiss(item.id)}
       className={cn(
-        "pointer-events-auto flex w-full max-w-sm cursor-pointer items-start gap-2 rounded-md border border-border px-3 py-2 text-left text-xs font-semibold animate-od-slide-up",
+        "pointer-events-auto flex w-full max-w-sm cursor-pointer items-start gap-2.5 rounded-xl px-4 py-3 text-left text-[13px] font-medium shadow-float animate-od-slide-up",
         KIND_STYLES[item.kind],
       )}
       role="status"

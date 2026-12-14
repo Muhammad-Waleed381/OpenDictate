@@ -1,7 +1,7 @@
 import { useStore } from "@/lib/store";
 import { ModelCard } from "@/components/ModelCard";
-import { Badge } from "@/components/ui/badge";
-import { HardDrive, CheckCircle2, Info } from "lucide-react";
+import type { ReactNode } from "react";
+import { HardDrive, CheckCircle2, Cpu } from "lucide-react";
 import { activeProviderLabel } from "@/lib/utils";
 
 function formatBytes(bytes: number): string {
@@ -29,46 +29,37 @@ export function ModelsTab() {
   const provider = activeProviderLabel(modelsStatus);
 
   return (
-    <div className="flex flex-col gap-6">
-      {/* Top Banner / Summary */}
-      <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            
-            <div>
-              <h2 className="text-sm font-semibold ">Speech models</h2>
-              <p className="text-xs text-muted-foreground">
-                Everything is transcribed on this device. Choose for live captions or for accuracy.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline" className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-semibold ">
-              <CheckCircle2 className="size-3.5 text-primary" />
-              Active: {activeModel?.name ?? settings?.stt_model ?? "None"}
-            </Badge>
-            <Badge variant="outline" className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-semibold ">
-              <HardDrive className="size-3.5 text-muted-foreground" />
-              {installedModels.length} installed ({formatBytes(totalInstalledBytes)})
-            </Badge>
-            <Badge variant="outline" className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-semibold ">
-              {provider ? `Running on: ${provider}` : `GPU: ${activeGpuMode.toUpperCase()}`}
-            </Badge>
-          </div>
+    <div className="flex w-full max-w-4xl flex-col gap-8 pt-2">
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap divide-x divide-border panel text-xs">
+          <SummaryItem icon={<CheckCircle2 className="size-3.5 text-brand" />} label="In use">
+            {activeModel?.name ?? settings?.stt_model ?? "None"}
+          </SummaryItem>
+          <SummaryItem icon={<HardDrive className="size-3.5" />} label="Installed">
+            {installedModels.length} {installedModels.length === 1 ? "model" : "models"},{" "}
+            {formatBytes(totalInstalledBytes)}
+          </SummaryItem>
+          <SummaryItem icon={<Cpu className="size-3.5" />}>
+            {provider ? `Running on: ${provider}` : `GPU: ${activeGpuMode.toUpperCase()}`}
+          </SummaryItem>
         </div>
+        <p className="px-1 text-xs text-muted-foreground">
+          Everything is transcribed on this device. The first transcription after opening the app is
+          slower while the model loads; after that it is fast.
+        </p>
       </div>
 
-      {/* Model Loading / Cold Start Disclaimer */}
-      <div className="flex items-center gap-2.5 rounded-lg bg-muted px-3.5 py-2.5 text-xs text-muted-foreground">
-        <Info className="size-4 shrink-0 text-muted-foreground" />
-        <span>
-          The first transcription after opening the app is slower while the model loads. After that it is fast.
-        </span>
-      </div>
-
-      {/* Model Catalog & Actions */}
       <ModelCard />
+    </div>
+  );
+}
+
+function SummaryItem({ icon, label, children }: { icon: ReactNode; label?: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-2 px-4 py-2.5 text-muted-foreground">
+      <span className="shrink-0">{icon}</span>
+      {label && <span className="shrink-0">{label}</span>}
+      <span className="min-w-0 truncate font-medium text-foreground">{children}</span>
     </div>
   );
 }

@@ -3,7 +3,6 @@ import { useStore } from "@/lib/store";
 import * as api from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import {
   Select,
@@ -42,7 +41,7 @@ function StatusChip({ ok, children }: { ok: boolean; children: React.ReactNode }
   return (
     <span
       className={cn(
-        "inline-flex h-5 items-center gap-1 rounded-sm px-1.5 text-xs font-medium",
+        "inline-flex h-6 items-center gap-1 rounded-full px-2.5 text-xs font-medium",
         ok ? "bg-positive-soft text-positive" : "bg-notice-soft text-notice",
       )}
     >
@@ -54,7 +53,7 @@ function StatusChip({ ok, children }: { ok: boolean; children: React.ReactNode }
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
   return (
-    <h2 className="text-sm font-semibold text-foreground">
+    <h2 className="font-wide text-[15px] font-bold text-foreground">
       {children}
     </h2>
   );
@@ -158,7 +157,7 @@ function ReadyStrip() {
         <Card>
           <CardContent className="flex flex-col gap-3 p-4">
           <div className="flex items-center justify-between">
-            <Label>Microphone</Label>
+            <span className="font-wide text-sm font-bold">Microphone</span>
             <StatusChip ok={micReady}>{micReady ? "Ready" : "Needs setup"}</StatusChip>
           </div>
           <Select value={mic ?? "default"} onValueChange={handleMicChange} disabled={recording || recordingBusy}>
@@ -205,7 +204,7 @@ function ReadyStrip() {
         <Card>
           <CardContent className="flex flex-col gap-3 p-4">
           <div className="flex items-center justify-between">
-            <Label>Model</Label>
+            <span className="font-wide text-sm font-bold">Model</span>
             <StatusChip ok={modelReady}>{modelReady ? "Ready" : "Needs download"}</StatusChip>
           </div>
           <div className="flex items-center gap-2">
@@ -293,16 +292,39 @@ function Keycaps({ hotkey, tone }: { hotkey: string; tone: "live" | "stage" | "p
         <kbd
           key={key}
           className={cn(
-            "flex h-6 min-w-6 items-center justify-center rounded-sm px-1.5 font-sans text-xs font-medium",
-            tone === "live" && "bg-black/10",
-            tone === "stage" && "bg-white/15",
-            tone === "plain" && "border border-border bg-muted text-foreground",
+            "flex h-7 min-w-7 items-center justify-center rounded-md px-2 font-sans text-xs font-semibold",
+            tone === "live" && "bg-black/12 ring-1 ring-black/15 ring-inset",
+            tone === "stage" && "bg-white/12 ring-1 ring-white/20 ring-inset",
+            tone === "plain" && "h-6 min-w-6 border border-border bg-card px-1.5 font-medium text-foreground",
           )}
         >
           {key.trim()}
         </kbd>
       ))}
     </span>
+  );
+}
+
+/**
+ * Radio rings spreading from the stage's top-right corner, the station's mark.
+ * Static at rest; while on air they take the ink of the lit stage.
+ */
+function BroadcastRings({ live }: { live: boolean }) {
+  return (
+    <svg
+      className={cn(
+        "pointer-events-none absolute -top-40 -right-40 -z-10 size-[440px] transition-opacity duration-500",
+        live ? "opacity-20" : "opacity-[0.14]",
+      )}
+      viewBox="0 0 440 440"
+      fill="none"
+      stroke="currentColor"
+      aria-hidden
+    >
+      {[60, 110, 160, 210].map((r, i) => (
+        <circle key={r} cx="220" cy="220" r={r} strokeWidth={i === 0 ? 28 : 2} />
+      ))}
+    </svg>
   );
 }
 
@@ -343,24 +365,27 @@ function DictationStage() {
     <section
       aria-label="Dictation"
       className={cn(
-        "flex flex-col gap-4 rounded-xl p-5 transition-colors duration-300",
+        "relative isolate flex flex-col gap-5 overflow-hidden rounded-2xl p-6 shadow-float transition-colors duration-500 ease-(--ease-fluid)",
         live ? "bg-record-live text-record-live-foreground" : "bg-stage text-stage-foreground",
       )}
     >
+      <BroadcastRings live={live} />
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-3">
           {showLanded ? (
-            <Check key={landed.text} className="animate-od-pop size-4" strokeWidth={2.5} aria-hidden />
+            <Check key={landed.text} className="animate-od-pop size-6" strokeWidth={3} aria-hidden />
           ) : (
-            <span
-              className={cn(
-                "size-2.5 rounded-full",
-                live ? "animate-od-blink bg-record-live-foreground" : "bg-[#EFECF0]",
-              )}
-              aria-hidden
-            />
+            <span className="relative flex size-3" aria-hidden>
+              {live && <span className="absolute inset-0 animate-od-ping rounded-full bg-record-live-foreground" />}
+              <span
+                className={cn(
+                  "relative size-3 rounded-full",
+                  live ? "bg-record-live-foreground" : needsModel ? "bg-[#F0C274]" : "bg-[#C6F24E]",
+                )}
+              />
+            </span>
           )}
-          <h2 className="text-base font-semibold">
+          <h2 className="font-wide text-[28px] leading-tight font-extrabold">
             {live
               ? "On air"
               : showLanded
@@ -373,13 +398,13 @@ function DictationStage() {
         <Keycaps hotkey={hotkey} tone={live ? "live" : "stage"} />
       </div>
 
-      <div className="flex h-14 items-center gap-[3px]" aria-hidden>
+      <div className="flex h-20 items-center gap-[3px]" aria-hidden>
         {bars.map((value, index) => (
           <span
             key={index}
             className={cn(
               "min-h-1 flex-1 rounded-full",
-              live ? "bg-record-live-foreground" : "bg-white/35",
+              live ? "bg-record-live-foreground" : recording ? "bg-stage-wave" : "bg-stage-wave/45",
               !recording && "motion-safe:transition-[height] motion-safe:duration-700 motion-safe:ease-(--ease-fluid)",
             )}
             style={{ height: `${Math.max(6, value * 100)}%` }}
@@ -387,7 +412,7 @@ function DictationStage() {
         ))}
       </div>
 
-      <p className={cn("min-h-5 truncate text-sm", live || showLanded ? "" : "text-stage-muted")} aria-live="polite">
+      <p className={cn("min-h-6 truncate text-[15px]", live || showLanded ? "font-medium" : "text-stage-muted")} aria-live="polite">
         {showLanded
           ? `“${tailForDisplay(landed.text, 110)}”`
           : partial
@@ -405,10 +430,10 @@ function DictationStage() {
           onClick={toggle}
           disabled={busy}
           className={cn(
-            "inline-flex h-11 cursor-pointer items-center gap-2 rounded-full px-5 text-sm font-semibold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current disabled:cursor-not-allowed disabled:opacity-60",
+            "inline-flex h-12 cursor-pointer items-center gap-2.5 rounded-full px-6 text-[15px] font-bold transition-[background-color,transform,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current active:translate-y-px disabled:cursor-not-allowed disabled:opacity-60",
             recording
-              ? "bg-record-live-foreground text-white hover:bg-record-live-foreground/90"
-              : "bg-record text-record-foreground hover:bg-record-hover",
+              ? "bg-record-live-foreground text-record-live hover:bg-record-live-foreground/90"
+              : "bg-record text-record-foreground shadow-[0_6px_24px_-6px_rgb(243_84_208/0.75)] hover:bg-record-hover dark:shadow-[0_6px_24px_-8px_rgb(198_242_78/0.6)]",
           )}
         >
           {recording ? (
@@ -455,7 +480,7 @@ function MilestoneNote() {
     <section
       role="status"
       aria-label="Milestone"
-      className="animate-od-pop flex items-center gap-3 rounded-lg bg-positive-soft px-4 py-3 text-positive"
+      className="animate-od-pop flex items-center gap-3 rounded-xl bg-positive-soft px-4 py-3 text-positive"
     >
       <Sparkles className="size-4 shrink-0" strokeWidth={1.75} aria-hidden />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -486,7 +511,7 @@ function LastResultPanel() {
     <div className="flex flex-col gap-2">
       <SectionTitle>Last result</SectionTitle>
       {!lastResult ? (
-        <div className="rounded-lg border border-dashed border-input px-4 py-3 text-sm leading-7 text-muted-foreground">
+        <div className="rounded-xl border border-dashed border-input px-4 py-3 text-sm leading-7 text-muted-foreground">
           Nothing inserted yet. Press <Keycaps hotkey={hotkey} tone="plain" /> in any app and speak.
         </div>
       ) : (
@@ -547,7 +572,7 @@ function LastResultPanel() {
 
 export function HomeTab() {
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-7">
       <DictationStage />
       <MilestoneNote />
       <LastResultPanel />

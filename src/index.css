@@ -20,10 +20,34 @@
     font-display: swap;
 }
 
+/* Mona Sans by GitHub (OFL 1.1, see assets/fonts/mona-sans/OFL.txt), from
+   @fontsource-variable/mona-sans 5.3.1. Its width axis gives the wide, heavy
+   headings of the On air look; Geist stays the reading face. */
+@font-face {
+    font-family: "Mona Sans";
+    src: url("./assets/fonts/mona-sans/mona-sans-latin-ext-standard-normal.woff2") format("woff2-variations");
+    font-weight: 200 900;
+    font-stretch: 75% 125%;
+    font-style: normal;
+    font-display: swap;
+    unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+
+@font-face {
+    font-family: "Mona Sans";
+    src: url("./assets/fonts/mona-sans/mona-sans-latin-standard-normal.woff2") format("woff2-variations");
+    font-weight: 200 900;
+    font-stretch: 75% 125%;
+    font-style: normal;
+    font-display: swap;
+    unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-    --font-heading: var(--font-sans);
+    --font-heading: var(--font-display);
+    --font-display: 'Mona Sans', 'Geist', system-ui, sans-serif;
     --font-sans: 'Geist', system-ui, sans-serif;
     --font-mono: 'Geist Mono', ui-monospace, monospace;
     --color-sidebar-ring: var(--sidebar-ring);
@@ -60,11 +84,18 @@
     --color-background: var(--background);
     --color-brand: var(--brand);
     --color-brand-foreground: var(--brand-foreground);
-    --radius-sm: 6px;
-    --radius-md: 8px;
-    --radius-lg: 12px;
-    --radius-xl: 16px;
-    --radius-2xl: 20px;
+    --radius-sm: 7px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --radius-xl: 18px;
+    --radius-2xl: 24px;
+    --color-sidebar-muted: var(--sidebar-muted);
+    --color-sidebar-live: var(--sidebar-live);
+    --color-sidebar-live-foreground: var(--sidebar-live-foreground);
+    --color-sidebar-live-muted: var(--sidebar-live-muted);
+    --color-stage-wave: var(--stage-wave);
+    --shadow-panel: var(--panel-shadow);
+    --shadow-float: var(--float-shadow);
     --color-record: var(--record);
     --color-record-foreground: var(--record-foreground);
     --color-record-hover: var(--record-hover);
@@ -81,7 +112,11 @@
 }
 
 :root {
-    --background: #FFFFFF;
+    /* On air. The window is a radio studio: a Galactic Violet wall (the
+       sidebar), a Marshmallow floor (the page) and white desks that float on
+       it (panels). When a recording starts, the wall floods Bubblegum pink
+       like an on-air sign lighting up. */
+    --background: #EFECF0;
     --foreground: #1A1240;
     --card: #FFFFFF;
     --card-foreground: #1A1240;
@@ -89,46 +124,55 @@
     --popover-foreground: #1A1240;
     --primary: #1A1240;
     --primary-foreground: #FFFFFF;
-    --secondary: #EFECF0;
+    --secondary: #E3DFEA;
     --secondary-foreground: #1A1240;
-    --muted: #EFECF0;
+    --muted: #F3F1F6;
     --muted-foreground: #5A5370;
-    --accent: #EFECF0;
+    --accent: #ECE8F2;
     --accent-foreground: #1A1240;
     --brand: #562FF7;
     --brand-foreground: #FFFFFF;
     --destructive: #C4243A;
     --destructive-foreground: #FFFFFF;
-    --border: #DCD8E3;
-    --input: #C3BDD0;
+    --border: #E6E2EC;
+    --input: #CBC5D8;
     --ring: #562FF7;
     --chart-1: #562FF7;
     --chart-2: #7E60F9;
     --chart-3: #A390FB;
     --chart-4: #C7BBFD;
     --chart-5: #E4DEFE;
-    --radius: 12px;
-    /* A whisper of Marshmallow sets the sidebar apart from the white page; the
-       active item sits on it as a white chip. */
-    --sidebar: #F8F7FA;
-    --sidebar-foreground: #1A1240;
-    --sidebar-primary: #1A1240;
-    --sidebar-primary-foreground: #FFFFFF;
-    --sidebar-accent: #FFFFFF;
-    --sidebar-accent-foreground: #1A1240;
-    --sidebar-border: #E9E6EE;
-    --sidebar-ring: #562FF7;
+    --radius: 14px;
+    /* Panels float on the floor with a soft violet-tinted shadow and no rule. */
+    --panel-border: transparent;
+    --panel-shadow: 0 1px 2px rgb(26 18 64 / 0.05), 0 8px 24px -12px rgb(26 18 64 / 0.18);
+    --float-shadow: 0 2px 4px rgb(26 18 64 / 0.06), 0 18px 40px -16px rgb(26 18 64 / 0.35);
+    /* The studio wall. */
+    --sidebar: #562FF7;
+    --sidebar-foreground: #FFFFFF;
+    --sidebar-muted: #E2DBFF;
+    --sidebar-primary: #FFFFFF;
+    --sidebar-primary-foreground: #1A1240;
+    --sidebar-accent: rgb(255 255 255 / 0.12);
+    --sidebar-accent-foreground: #FFFFFF;
+    --sidebar-border: rgb(255 255 255 / 0.16);
+    --sidebar-ring: #FFFFFF;
+    /* The wall while on air. Dark ink on pink: white fails contrast there. */
+    --sidebar-live: #F354D0;
+    --sidebar-live-foreground: #2B0524;
+    --sidebar-live-muted: #4A0F3F;
     /* Bubblegum is the on-air lamp: only the Record action and a live recording. */
     --record: #F354D0;
     --record-hover: #F76FD9;
     --record-foreground: #2B0524;
-    /* A live recording: the stage, the header lamp. Same pink in light mode. */
     --record-live: #F354D0;
     --record-live-foreground: #2B0524;
-    /* The recording stage is Galactic Violet in both themes. */
-    --stage: #562FF7;
+    /* The Home stage is the studio window at night: ink, so it stands apart
+       from the violet wall beside it, with a violet voice trace. */
+    --stage: #1A1240;
     --stage-foreground: #FFFFFF;
-    --stage-muted: #E8E3FF;
+    --stage-muted: #CFC7F2;
+    --stage-wave: #A594FF;
     --positive: #4520D6;
     --positive-soft: #E9E3FF;
     --notice: #8A5300;
@@ -137,44 +181,52 @@
 
 .dark {
     color-scheme: dark;
-    --background: #111111;
+    --background: #0F0C1A;
     --foreground: #EFECF0;
-    --card: #1B1B1B;
+    --card: #1A1628;
     --card-foreground: #EFECF0;
-    --popover: #222222;
+    --popover: #221D33;
     --popover-foreground: #EFECF0;
     --primary: #EFECF0;
-    --primary-foreground: #111111;
-    --secondary: #2A2A2A;
+    --primary-foreground: #0F0C1A;
+    --secondary: #282238;
     --secondary-foreground: #EFECF0;
-    --muted: #222222;
-    --muted-foreground: #B3B0BA;
-    --accent: #2E2E2E;
+    --muted: #211C30;
+    --muted-foreground: #B5AFC6;
+    --accent: #2A243D;
     --accent-foreground: #EFECF0;
     --brand: #A594FF;
-    --brand-foreground: #111111;
+    --brand-foreground: #0F0C1A;
     --destructive: #FF8A9A;
     --destructive-foreground: #2B0510;
-    --border: #303030;
-    --input: #4D4D4D;
+    --border: #2C2640;
+    --input: #4A4361;
     --ring: #A594FF;
     --chart-1: #A594FF;
     --chart-2: #8571F5;
     --chart-3: #6A52D8;
     --chart-4: #4C3AA3;
     --chart-5: #332768;
-    --radius: 12px;
-    --sidebar: #0C0C0C;
-    --sidebar-foreground: #EFECF0;
+    --radius: 14px;
+    /* Shadows vanish on a dark floor, so panels take a hairline instead. */
+    --panel-border: #2C2640;
+    --panel-shadow: none;
+    --float-shadow: 0 18px 40px -16px rgb(0 0 0 / 0.7);
+    /* At night the wall is a deeper violet, so it does not glare. */
+    --sidebar: #2A1873;
+    --sidebar-foreground: #FFFFFF;
+    --sidebar-muted: #CFC6FF;
     --sidebar-primary: #EFECF0;
-    --sidebar-primary-foreground: #111111;
-    --sidebar-accent: #1F1F1F;
-    --sidebar-accent-foreground: #EFECF0;
-    --sidebar-border: #222222;
-    --sidebar-ring: #A594FF;
-    /* On a near-black ground, pink sits too close to the violet stage (2.2:1).
-       Dark mode asks to record in acid lime (5.2:1 against the stage) and shows
-       a live recording in the palette's own Marshmallow White. */
+    --sidebar-primary-foreground: #1A1240;
+    --sidebar-accent: rgb(255 255 255 / 0.1);
+    --sidebar-accent-foreground: #FFFFFF;
+    --sidebar-border: rgb(255 255 255 / 0.12);
+    --sidebar-ring: #FFFFFF;
+    /* On a dark ground pink sits too close to violet (2.2:1), so a live
+       recording lights the wall in the palette's own Marshmallow White. */
+    --sidebar-live: #EFECF0;
+    --sidebar-live-foreground: #1A1240;
+    --sidebar-live-muted: #4A4366;
     --record: #C6F24E;
     --record-hover: #D4F76E;
     --record-foreground: #172000;
@@ -183,6 +235,7 @@
     --stage: #562FF7;
     --stage-foreground: #FFFFFF;
     --stage-muted: #E8E3FF;
+    --stage-wave: #FFFFFF;
     --positive: #C4B8FF;
     --positive-soft: #2C2160;
     --notice: #F0C274;
@@ -221,6 +274,22 @@
       transition-duration: 0.01ms !important;
     }
   }
+}
+
+/* A floating desk on the studio floor. */
+@utility panel {
+  background-color: var(--card);
+  color: var(--card-foreground);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--panel-shadow);
+}
+
+/* The On air display voice: Mona Sans, wide and heavy. */
+@utility font-wide {
+  font-family: var(--font-display);
+  font-stretch: 118%;
+  letter-spacing: -0.015em;
 }
 
 @keyframes od-blink {
