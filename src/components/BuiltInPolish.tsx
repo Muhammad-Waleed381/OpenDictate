@@ -44,14 +44,14 @@ export function BuiltInPolishSettings() {
   };
 
   return (
-    <div className="flex flex-col gap-2.5 rounded border border-border/60 bg-muted/20 p-3">
+    <div className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
-        <Label htmlFor="builtin-polish-model" className="text-xs font-semibold">
+        <Label htmlFor="builtin-polish-model" className="text-xs font-medium">
           Model
         </Label>
         <div className="flex items-center gap-2">
           <Select value={selectedId} onValueChange={handleModelChange}>
-            <SelectTrigger id="builtin-polish-model" className="w-44">
+            <SelectTrigger size="sm" id="builtin-polish-model" className="w-48 bg-background">
               <SelectValue>{selected?.name ?? selectedId}</SelectValue>
             </SelectTrigger>
             <SelectContent>
@@ -91,7 +91,7 @@ export function BuiltInPolishSettings() {
       )}
       {result && (
         <div className="rounded-md bg-positive-soft p-2 text-xs text-positive">
-          <strong>Test Output:</strong> {result}
+          <strong>Test output:</strong> {result}
         </div>
       )}
     </div>

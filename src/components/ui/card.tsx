@@ -12,7 +12,7 @@ function Card({
       data-slot="card"
       data-size={size}
       className={cn(
-        "flex flex-col rounded-lg border border-border bg-card text-card-foreground",
+        "panel flex flex-col",
         className
       )}
       {...props}

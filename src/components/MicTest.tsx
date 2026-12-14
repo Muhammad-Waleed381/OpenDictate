@@ -140,7 +140,7 @@ export function MicTest() {
       </div>
 
       <div className="flex items-center justify-between">
-        <span className="text-sm font-semibold">
+        <span className="font-wide text-[15px] font-bold">
           {testing ? "Speak into the mic…" : "Test your microphone"}
         </span>
         <Button
@@ -152,14 +152,14 @@ export function MicTest() {
           {testing ? "Stop" : "Start"}
         </Button>
       </div>
-      <div className="flex h-8 items-end gap-[3px] border border-border bg-card p-1.5">
+      <div className="flex h-10 items-end gap-[3px] rounded-xl bg-muted p-2">
         {Array.from({ length: 24 }, (_, i) => {
           const sample = i / 23;
           const lit = level > sample;
           return (
             <span
               key={i}
-              className={`flex-1 transition-colors duration-75 ${lit ? "bg-brand" : "bg-secondary"}`}
+              className={`flex-1 rounded-full transition-colors duration-75 ${lit ? "bg-brand" : "bg-secondary"}`}
               style={{ height: "100%" }}
             />
           );
@@ -168,12 +168,12 @@ export function MicTest() {
       <div className="flex items-center justify-between text-xs font-semibold">
         <span className="tabular-nums">Peak {(peak * 100).toFixed(0)}%</span>
         {verdict === "working" && (
-          <span className="flex items-center gap-1.5 rounded-sm bg-positive-soft px-2 py-0.5 text-positive">
+          <span className="flex items-center gap-1.5 rounded-full bg-positive-soft px-2 py-0.5 text-positive">
             Mic working
           </span>
         )}
         {verdict === "quiet" && (
-          <span className="flex animate-od-blink items-center gap-1.5 border border-border bg-card px-2 py-0.5">
+          <span className="flex animate-od-blink items-center gap-1.5 rounded-full bg-notice-soft px-2 py-0.5 text-notice">
             Too quiet
           </span>
         )}
@@ -185,7 +185,7 @@ export function MicTest() {
         </div>
       )}
       {noAudioHint && (
-        <p className="border border-dashed border-border px-2 py-1.5 text-xs text-muted-foreground">
+        <p className="rounded-xl border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
           No audio received. On macOS allow the microphone under System Settings →
           Privacy &amp; Security → Microphone, then press Stop and Start again. Also
           check the selected input device in Settings → Microphone.

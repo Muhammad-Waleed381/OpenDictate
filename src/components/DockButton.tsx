@@ -65,13 +65,13 @@ export function DockButton() {
   const active = isRecording || isListening;
   const canStop = (isRecording || recording) && !isProcessing;
 
-  const live = active || isProcessing;
-  const tint = isInserted ? "ring-[#A594FF]"
-    : isError ? "ring-[#F354D0]"
-    : isProcessing ? "ring-[#EFECF0]"
-    : isRecording ? "ring-[#F354D0]"
-    : isListening ? "ring-[#A594FF]"
-    : "ring-black/20";
+  // The dock is a tiny on-air sign: violet at rest, lit pink while recording.
+  const face = isInserted ? "bg-[#1A1240] ring-[#A594FF]"
+    : isError ? "bg-[#1A1240] ring-[#F354D0]"
+    : isProcessing ? "bg-[#1A1240] ring-[#EFECF0]/70"
+    : isRecording ? "bg-[#F354D0] ring-[#2B0524]/30"
+    : isListening ? "bg-[#562FF7] ring-[#A594FF]"
+    : "bg-[#562FF7] ring-white/40";
 
   let content: ReactNode;
   if (isInserted) {
@@ -99,7 +99,7 @@ export function DockButton() {
         {[0, 1, 2, 3].map((i) => (
           <span
             key={i}
-            className="w-[2px] animate-od-eq origin-bottom bg-[#F354D0]"
+            className="w-[2px] animate-od-eq origin-bottom rounded-full bg-[#2B0524]"
             style={{
               height: 12,
               animationDelay: `${i * 0.18}s`,
@@ -110,15 +110,15 @@ export function DockButton() {
       </span>
     );
   } else if (isListening) {
-    content = <Mic className="size-[17px] text-[#A594FF]" strokeWidth={2.5} />;
+    content = <Mic className="size-[15px] animate-od-blink text-white" strokeWidth={2.5} />;
   } else {
-    content = <Mic className="size-[17px] text-[#1A1240]" strokeWidth={2.5} />;
+    content = <Mic className="size-[15px] text-white" strokeWidth={2.5} />;
   }
 
   const rawLabel =
-    partial === "listening…" || partial === "Listening…" ? "LISTENING"
-    : partial === "recording…" || partial === "Recording…" ? "RECORDING"
-    : partial === "transcribing…" || partial === "Processing…" ? "PROCESSING"
+    partial === "listening…" || partial === "Listening…" ? "Listening"
+    : partial === "recording…" || partial === "Recording…" ? "On air"
+    : partial === "transcribing…" || partial === "Processing…" ? "Transcribing"
     : partial;
   const pillLabel = tailForDisplay(rawLabel, 46);
 
@@ -134,7 +134,7 @@ export function DockButton() {
         <span
           key={`${state}-${recording}`}
           className={`pointer-events-none absolute inset-0 animate-od-ping rounded-full ${
-            isProcessing ? "bg-[#EFECF0]/40" : "bg-[#F354D0]/50"
+            isProcessing ? "bg-[#EFECF0]/40" : "bg-[#F354D0]/60"
           }`}
         />
       )}
@@ -147,7 +147,7 @@ export function DockButton() {
         // on the workspace the user just left.
         onMouseDown={(event) => event.preventDefault()}
         disabled={busy || isProcessing}
-        className={`relative z-10 flex size-6 cursor-pointer items-center justify-center rounded-full shadow-lg ring-1 ${live ? "bg-[#1A1240]/95" : "bg-white/90"} ${tint}`}
+        className={`relative z-10 flex size-6 cursor-pointer items-center justify-center rounded-full shadow-[0_2px_8px_rgb(26_18_64/0.45)] ring-1 transition-colors duration-300 ${face}`}
         aria-label={canStop ? "Stop recording" : "Start recording"}
         title={`${canStop ? "Stop recording" : "Start recording"} (${hotkey})`}
       >
@@ -170,20 +170,20 @@ export function DockButton() {
 
   const pillElement = pillLabel ? (
     <span
-      className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-1.5 text-[11px] leading-none font-semibold text-white shadow-lg ring-1 ${
+      className={`flex min-w-0 items-center gap-2 rounded-full px-3 py-1.5 text-[11px] leading-none font-semibold shadow-[0_2px_10px_rgb(26_18_64/0.45)] ring-1 transition-colors duration-300 ${
         isRecording
-          ? "bg-[#1A1240]/95 ring-[#F354D0]/80"
+          ? "bg-[#F354D0] text-[#2B0524] ring-[#2B0524]/20"
           : isListening
-            ? "bg-[#1A1240]/95 ring-[#A594FF]/80"
+            ? "bg-[#562FF7] text-white ring-white/25"
             : isProcessing
-              ? "bg-[#1A1240]/95 ring-[#EFECF0]/80"
-              : "bg-[#1A1240]/90 ring-white/10"
+              ? "bg-[#1A1240] text-white ring-[#EFECF0]/40"
+              : "bg-[#1A1240] text-white ring-white/10"
       }`}
     >
       {(isRecording || isListening || isProcessing) && (
         <span
           className={`size-2 shrink-0 animate-pulse rounded-full ${
-            isRecording ? "bg-[#F354D0]" : isListening ? "bg-[#A594FF]" : "bg-[#EFECF0]"
+            isRecording ? "bg-[#2B0524]" : isListening ? "bg-white" : "bg-[#EFECF0]"
           }`}
         />
       )}
@@ -193,8 +193,8 @@ export function DockButton() {
           {[0, 1, 2].map((i) => (
             <span
               key={i}
-              className={`w-[2px] animate-od-eq origin-bottom ${
-                isRecording ? "bg-[#F354D0]" : "bg-[#EFECF0]"
+              className={`w-[2px] animate-od-eq origin-bottom rounded-full ${
+                isRecording ? "bg-[#2B0524]" : "bg-[#EFECF0]"
               }`}
               style={{
                 height: 10,
@@ -210,7 +210,9 @@ export function DockButton() {
           type="button"
           onClick={cancel}
           onMouseDown={(event) => event.preventDefault()}
-          className="-my-1.5 -mr-2 flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/70 hover:bg-white/15 hover:text-white"
+          className={`-my-1.5 -mr-2 flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full ${
+            isRecording ? "text-[#2B0524]/75 hover:bg-black/10 hover:text-[#2B0524]" : "text-white/70 hover:bg-white/15 hover:text-white"
+          }`}
           aria-label="Cancel dictation"
           title="Cancel dictation"
         >

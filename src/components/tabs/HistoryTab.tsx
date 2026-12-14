@@ -9,7 +9,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
-import { ClipboardPaste, Copy, Pencil, Play, RefreshCw, Square, Trash2 } from "lucide-react";
+import { ClipboardPaste, Copy, Download, Pencil, Play, RefreshCw, Search, Square, Trash2 } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -104,7 +104,7 @@ const HistoryRow = memo(function HistoryRow({
 }: RowProps) {
   const wpm = calculateWpm(entry.text, entry.duration_ms);
   return (
-    <TableRow className={selected ? "bg-muted/40" : ""}>
+    <TableRow className={`group ${selected ? "bg-muted/40" : ""}`}>
       <TableCell>
         <input
           type="checkbox"
@@ -151,7 +151,7 @@ const HistoryRow = memo(function HistoryRow({
         )}
       </TableCell>
       <TableCell className="text-right">
-        <div className="flex items-center justify-end gap-1">
+        <div className="flex items-center justify-end gap-0.5 [&_button:not(:hover)]:text-muted-foreground group-hover:[&_button:not(:hover)]:text-foreground group-focus-within:[&_button:not(:hover)]:text-foreground">
           {entry.has_audio && (
             <>
               <Button
@@ -227,7 +227,7 @@ function LearnWords({
   return (
     <section
       aria-label="Add corrected words to the Dictionary"
-      className="animate-od-slide-up flex flex-col gap-3 rounded-lg border border-border bg-card px-4 py-3"
+      className="animate-od-slide-up flex flex-col gap-3 panel px-4 py-3"
     >
       <div className="flex flex-col gap-0.5">
         <h2 className="text-sm font-medium">Add your corrections to the Dictionary?</h2>
@@ -665,42 +665,48 @@ export function HistoryTab() {
   return (
     <div className="flex flex-col gap-4">
       {speedStats && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3">
-          <div className="flex items-center gap-2.5">
-            
-            <div className="flex flex-col">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-medium text-foreground">
-                  Average speed <span className="font-semibold text-brand tabular-nums">{speedStats.avgWpm} WPM</span>
-                </span>
-                <span className="rounded-sm bg-positive-soft px-1.5 py-0.5 text-xs font-medium text-positive">
-                  {speedStats.multiplier}× typing speed
-                </span>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                You dictated {speedStats.totalWords.toLocaleString()} words across {history.length >= 500 ? "your newest 500" : history.length} session{history.length === 1 ? "" : "s"} at ~{speedStats.multiplier}× average typing speed.
-              </p>
-            </div>
+        <div className="panel flex flex-wrap items-center gap-x-6 gap-y-2 px-5 py-4">
+          <div className="flex items-baseline gap-2">
+            <span className="font-wide text-[34px] leading-none font-extrabold text-brand tabular-nums">
+              {speedStats.avgWpm}
+            </span>
+            <span className="text-sm font-medium text-foreground">WPM average</span>
+          </div>
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="w-fit rounded-full bg-positive-soft px-2.5 py-0.5 text-xs font-semibold text-positive">
+              {speedStats.multiplier}× typing speed
+            </span>
+            <p className="text-xs text-muted-foreground">
+              {speedStats.totalWords.toLocaleString()} words across {history.length >= 500 ? "your newest 500" : history.length} session{history.length === 1 ? "" : "s"}, compared with typing at 40 WPM.
+            </p>
           </div>
         </div>
       )}
 
-      <div className="flex items-center gap-2">
-        <Input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search all history…"
-          aria-label="Search all history"
-        />
-        <Button variant="outline" onClick={() => handleExport("json")}>
-          Export JSON
-        </Button>
-        <Button variant="outline" onClick={() => handleExport("csv")}>
-          Export CSV
-        </Button>
-        <Button variant="outline" onClick={handleClearAll}>
-          Clear all
-        </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative flex min-w-56 flex-1 items-center">
+          <Search className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground" aria-hidden />
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search all history…"
+            aria-label="Search all history"
+            className="h-8 pl-8 text-xs"
+          />
+        </div>
+        <div className="flex items-center gap-0.5">
+          <Button size="sm" variant="ghost" onClick={() => handleExport("json")}>
+            <Download aria-hidden />
+            Export JSON
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => handleExport("csv")}>
+            <Download aria-hidden />
+            Export CSV
+          </Button>
+          <Button size="sm" variant="ghost" className="text-muted-foreground hover:text-destructive" onClick={handleClearAll}>
+            Clear all
+          </Button>
+        </div>
       </div>
 
       {exported && (
@@ -720,8 +726,8 @@ export function HistoryTab() {
       {learn && <LearnWords key={learn.join("\n")} words={learn} onDone={() => setLearn(null)} />}
 
       {selectedIds.size > 0 && (
-        <div className="flex items-center justify-between border border-border bg-card p-2">
-          <span className="text-xs font-semibold ">
+        <div className="flex items-center justify-between panel px-3 py-2">
+          <span className="text-xs font-semibold">
             {selectedIds.size} selected
           </span>
           <div className="flex items-center gap-2">

@@ -12,10 +12,27 @@ import fs from "fs";
 
 const CHROMIUM_PATH = process.env.CHROMIUM_PATH ?? "/snap/bin/chromium";
 const BASE_URL = process.env.BASE_URL ?? "http://127.0.0.1:4173";
-const OUT = "docs/screenshots";
+// SHOT_DIR writes elsewhere (for design reviews); SHOT_HEIGHT makes the tab
+// pages taller, so a whole page fits (they scroll inside the window).
+const OUT = process.env.SHOT_DIR ?? "docs/screenshots";
+const TAB_HEIGHT = Number(process.env.SHOT_HEIGHT ?? 760);
 
 const MB = 1_000_000;
 // Mirrors crates/opendictate-core/src/stt/models.rs.
+// What each speech model understands, as the backend reports it.
+const MULTI = (n, auto = true) => ({ languages: Array.from({ length: n }, (_, i) => `l${i}`), language_auto: auto });
+const LANGUAGES = {
+  "parakeet-tdt-0.6b-v3": MULTI(25),
+  "whisper-turbo-en": MULTI(16),
+  "omnilingual-asr-1600-languages-300m-ctc-int8": { languages: [], language_auto: true },
+  "cohere-transcribe-14-lang-int8": MULTI(14, false),
+};
+for (const id of ["parakeet-tdt-ctc-110m-int8", "parakeet-unified-en-0.6b-int8-streaming-560ms",
+  "nemo-streaming-fastconformer-ctc-en-80ms", "whisper-tiny-en", "whisper-base-en",
+  "parakeet-unified-en-0.6b", "whisper-small-en", "whisper-medium-en"]) {
+  LANGUAGES[id] = { languages: ["en"], language_auto: false };
+}
+
 const CATALOG = [
   ["parakeet-tdt-ctc-110m-int8", "Parakeet TDT 110M (int8)", "stt", "parakeet", "NVIDIA", 104_337_827, true, false],
   ["streaming-zipformer-en-20m-2023-02-17", "Zipformer EN 20M (captions)", "caption", null, "Next-gen Kaldi", 29_000_000, true, false],
@@ -32,9 +49,12 @@ const CATALOG = [
   ["whisper-medium-en", "Whisper Medium (en)", "stt", "whisper", "OpenAI", 1_905_872_689, false, false],
   ["omnilingual-asr-1600-languages-300m-ctc-int8", "Omnilingual ASR 300M (1600+ Languages)", "stt", "omnilingual", "Meta", 292_571_207, false, false],
   ["cohere-transcribe-14-lang-int8", "Cohere Transcribe 2B (int8)", "stt", "cohere", "Cohere", 1_699_791_751, false, false],
+  ["qwen3.5-0.8b", "Qwen3.5 0.8B", "llm", null, "Qwen", 532_517_120, false, false],
+  ["qwen3.5-2b", "Qwen3.5 2B", "llm", null, "Qwen", 1_280_835_840, false, false],
 ].map(([id, name, kind, engine_key, company, size_bytes, installed, streaming]) => ({
   id, name, kind, engine_key, company, size_bytes,
   disk_bytes: installed ? size_bytes : 0, installed, available: true, streaming,
+  ...LANGUAGES[id],
 }));
 
 const SETTINGS = {
@@ -192,7 +212,7 @@ async function main() {
   }
 
   for (const tab of ["history", "activity", "dictionary", "snippets", "models", "settings"]) {
-    const page = await open({ hash: tab });
+    const page = await open({ hash: tab, height: TAB_HEIGHT });
     await shot(page, `${tab}.png`);
     await page.close();
   }

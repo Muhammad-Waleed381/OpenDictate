@@ -365,7 +365,7 @@ export function HeatmapTab() {
           <div className="ml-auto flex items-center gap-3">
             <button
               onClick={handleReset}
-              className="cursor-pointer rounded-sm border border-input px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:border-destructive hover:text-destructive"
+              className="cursor-pointer rounded-full border border-input px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:border-destructive hover:text-destructive"
             >
               Reset stats
             </button>
@@ -489,7 +489,7 @@ export function HeatmapTab() {
         {hoveredCell && (
           <div
             aria-hidden
-            className="pointer-events-none fixed z-50 -translate-x-1/2 -translate-y-full transform rounded border border-border bg-popover px-2.5 py-1.5 text-xs text-popover-foreground animate-in fade-in-0 zoom-in-95 duration-100"
+            className="pointer-events-none fixed z-50 -translate-x-1/2 -translate-y-full transform rounded-lg bg-primary px-2.5 py-1.5 font-medium text-primary-foreground shadow-float text-xs animate-in fade-in-0 zoom-in-95 duration-100"
             style={{
               left: `${hoveredCell.rect.left + hoveredCell.rect.width / 2}px`,
               top: `${hoveredCell.rect.top - 8}px`,

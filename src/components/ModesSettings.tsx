@@ -11,6 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { IS_LINUX } from "@/lib/utils";
+import { SettingRow } from "@/components/settings-layout";
 
 export const STYLE_LABELS: Record<api.ModeStyle, string> = {
   default: "Same as above",
@@ -95,7 +96,7 @@ function DetectApp() {
 
   const shown = detected ?? lastApp;
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/60 bg-muted/20 p-2.5 text-xs">
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs">
       <span className="text-muted-foreground">
         {detected ? "Detected: " : "Last dictation went into: "}
         {appName(shown) ? (
@@ -285,91 +286,95 @@ export function ModesSettings() {
   };
 
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
-      <div className="flex flex-col gap-1">
-        <span className="text-sm font-semibold text-foreground">Modes</span>
-        <p className="text-xs text-muted-foreground">
-          Polish each app's dictations in its own way: an email in Thunderbird, a short message in
-          Slack, no changes in a terminal. Dictations into other apps use the polish above.
-        </p>
+    <>
+      <SettingRow
+        label="Modes"
+        description="Polish each app's dictations in its own way: an email in Thunderbird, a short message in Slack, no changes in a terminal. Other apps use the polish above."
+      >
         {!polishOn && (
           <p className="text-xs text-notice">
             Turn on AI voice polish above to use these styles. "Press Enter after inserting" works
             without it.
           </p>
         )}
-      </div>
 
-      <DetectApp />
+        <DetectApp />
 
-      <ul className="flex flex-col gap-2">
-        {modes.map((mode) => (
-          <li key={mode.id} className="flex flex-col gap-2 rounded border border-border/60 p-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 flex-col gap-0.5">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold text-foreground">{mode.name}</span>
-                  <Badge variant="outline">{STYLE_LABELS[mode.style]}</Badge>
-                  {mode.press_enter && <Badge variant="outline">Sends</Badge>}
+        {(modes.length > 0 || adding) && (
+          <ul className="flex flex-col divide-y divide-border rounded-md border border-border">
+            {modes.map((mode) => (
+              <li key={mode.id} className="flex flex-col gap-2 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-medium text-foreground">{mode.name}</span>
+                      <Badge variant="outline">{STYLE_LABELS[mode.style]}</Badge>
+                      {mode.press_enter && <Badge variant="outline">Sends</Badge>}
+                    </div>
+                    <span className="truncate text-xs text-muted-foreground">
+                      {mode.apps.length ? mode.apps.join(", ") : "No apps yet"}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setEditing(editing === mode.id ? null : mode.id)}
+                    >
+                      Edit
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => remove(mode)}>
+                      Delete
+                    </Button>
+                    <Switch
+                      className="ml-2"
+                      aria-label={`Use the ${mode.name} mode`}
+                      checked={mode.enabled}
+                      onCheckedChange={(v) => toggle(mode, v)}
+                    />
+                  </div>
                 </div>
-                <span className="truncate text-[11px] text-muted-foreground">
-                  {mode.apps.length ? mode.apps.join(", ") : "No apps yet"}
-                </span>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setEditing(editing === mode.id ? null : mode.id)}
-                >
-                  Edit
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => remove(mode)}>
-                  Delete
-                </Button>
-                <Switch
-                  aria-label={`Use the ${mode.name} mode`}
-                  checked={mode.enabled}
-                  onCheckedChange={(v) => toggle(mode, v)}
-                />
-              </div>
-            </div>
-            {editing === mode.id && (
-              <ModeEditor mode={mode} onSave={save} onCancel={() => setEditing(null)} />
+                {editing === mode.id && (
+                  <ModeEditor mode={mode} onSave={save} onCancel={() => setEditing(null)} />
+                )}
+              </li>
+            ))}
+            {adding && (
+              <li className="flex flex-col gap-2 px-3 py-2.5">
+                <span className="text-sm font-medium text-foreground">New mode</span>
+                <ModeEditor mode={adding} onSave={save} onCancel={() => setAdding(null)} />
+              </li>
             )}
-          </li>
-        ))}
-        {adding && (
-          <li className="flex flex-col gap-2 rounded border border-border/60 p-2.5">
-            <span className="text-xs font-semibold text-foreground">New mode</span>
-            <ModeEditor mode={adding} onSave={save} onCancel={() => setAdding(null)} />
-          </li>
+          </ul>
         )}
-      </ul>
-      {!adding && (
-        <div>
-          <Button size="sm" variant="outline" onClick={() => setAdding(newMode())}>
-            Add a mode
-          </Button>
-        </div>
-      )}
+        {!adding && (
+          <div>
+            <Button size="sm" variant="outline" onClick={() => setAdding(newMode())}>
+              Add a mode
+            </Button>
+          </div>
+        )}
+      </SettingRow>
 
-      <div className="flex items-center justify-between gap-2 border-t border-border/40 pt-3">
-        <div className="flex flex-col gap-1">
-          <Label htmlFor="edit-by-voice">Edit selected text by voice</Label>
-          <p className="text-xs text-muted-foreground">
+      <SettingRow
+        label="Edit selected text by voice"
+        htmlFor="edit-by-voice"
+        description={
+          <>
             Select text, then say "make this more formal", "translate this to Spanish" or "turn this
             into bullet points". The result replaces the selection. Needs AI voice polish; not used
             in terminals.
-          </p>
-        </div>
-        <Switch
-          id="edit-by-voice"
-          checked={settings?.edit_by_voice ?? false}
-          onCheckedChange={handleEditByVoice}
-          disabled={!polishOn}
-        />
-      </div>
-    </div>
+          </>
+        }
+        control={
+          <Switch
+            id="edit-by-voice"
+            checked={settings?.edit_by_voice ?? false}
+            onCheckedChange={handleEditByVoice}
+            disabled={!polishOn}
+          />
+        }
+      />
+    </>
   );
 }
