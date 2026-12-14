@@ -4,6 +4,8 @@
   <p align="center">Press a hotkey, speak naturally, and your words are instantly typed into whatever app has focus — with zero cloud, zero telemetry, and zero subscription fees.</p>
 </p>
 
+<p align="center"><sub>Not the <code>opendictate</code> package on the Snap Store, which is a separate app by another developer. This OpenDictate lives at <a href="https://opendictate.dev">opendictate.dev</a> and installs from the <a href="https://github.com/Muhammad-Waleed381/OpenDictate/releases/latest">releases page</a>.</sub></p>
+
 <p align="center">
   <a href="https://github.com/Muhammad-Waleed381/OpenDictate/releases/latest"><img src="https://img.shields.io/github/v/release/Muhammad-Waleed381/OpenDictate?color=blue&label=release" alt="Release"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-brightgreen" alt="Platforms">
