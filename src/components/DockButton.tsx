@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Mic, X } from "lucide-react";
+import { Mark } from "@/components/Mark";
 import { useStore } from "@/lib/store";
 import { DEFAULT_HOTKEY, formatHotkey, tailForDisplay } from "@/lib/utils";
 
@@ -65,13 +66,15 @@ export function DockButton() {
   const active = isRecording || isListening;
   const canStop = (isRecording || recording) && !isProcessing;
 
-  // The dock is a tiny on-air sign: violet at rest, lit pink while recording.
-  const face = isInserted ? "bg-[#1A1240] ring-[#A594FF]"
-    : isError ? "bg-[#1A1240] ring-[#F354D0]"
-    : isProcessing ? "bg-[#1A1240] ring-[#EFECF0]/70"
-    : isRecording ? "bg-[#F354D0] ring-[#2B0524]/30"
-    : isListening ? "bg-[#562FF7] ring-[#A594FF]"
-    : "bg-[#562FF7] ring-white/40";
+  // At rest the dock is the app icon itself; once it is working it becomes a
+  // tiny on-air sign: violet while listening, lit pink while recording.
+  const atRest = !isInserted && !isError && !isProcessing && !isRecording && !isListening;
+  const face = atRest ? "rounded-[7px] bg-transparent ring-0"
+    : isInserted ? "rounded-full bg-[#1A1240] ring-[#A594FF]"
+    : isError ? "rounded-full bg-[#1A1240] ring-[#F354D0]"
+    : isProcessing ? "rounded-full bg-[#1A1240] ring-[#EFECF0]/70"
+    : isRecording ? "rounded-full bg-[#F354D0] ring-[#2B0524]/30"
+    : "rounded-full bg-[#562FF7] ring-[#A594FF]";
 
   let content: ReactNode;
   if (isInserted) {
@@ -112,7 +115,7 @@ export function DockButton() {
   } else if (isListening) {
     content = <Mic className="size-[15px] animate-od-blink text-white" strokeWidth={2.5} />;
   } else {
-    content = <Mic className="size-[15px] text-white" strokeWidth={2.5} />;
+    content = <Mark className="size-6 rounded-[7px]" />;
   }
 
   const rawLabel =
@@ -147,7 +150,7 @@ export function DockButton() {
         // on the workspace the user just left.
         onMouseDown={(event) => event.preventDefault()}
         disabled={busy || isProcessing}
-        className={`relative z-10 flex size-6 cursor-pointer items-center justify-center rounded-full shadow-[0_2px_8px_rgb(26_18_64/0.45)] ring-1 transition-colors duration-300 ${face}`}
+        className={`relative z-10 flex size-6 cursor-pointer items-center justify-center overflow-hidden shadow-[0_2px_8px_rgb(26_18_64/0.45)] ring-1 transition-[background-color,border-radius,transform] duration-300 hover:scale-110 motion-reduce:hover:scale-100 ${face}`}
         aria-label={canStop ? "Stop recording" : "Start recording"}
         title={`${canStop ? "Stop recording" : "Start recording"} (${hotkey})`}
       >
