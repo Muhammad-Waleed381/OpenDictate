@@ -237,6 +237,17 @@ pub fn require_external_focus(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Erases the `count` characters before the cursor in the focused
+/// application: text typed while the user spoke that the finished
+/// transcript of the phrase no longer contains.
+pub fn erase_chars(app: &AppHandle, count: usize) -> Result<(), String> {
+    if count == 0 {
+        return Ok(());
+    }
+    require_external_focus(app)?;
+    press_backspaces(count)
+}
+
 fn ensure_external_focus(own_window_focused: bool) -> Result<(), String> {
     if own_window_focused {
         Err("OpenDictate still has focus. Select the destination app and try again.".into())
@@ -946,6 +957,14 @@ pub fn press_delete_word() -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
+fn press_backspaces(count: usize) -> Result<(), String> {
+    for _ in 0..count {
+        linux_key(&[], ("BackSpace", uinput::KEY_BACKSPACE))?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn press_shell_delete_word() -> Result<(), String> {
     linux_key(&[("ctrl", uinput::KEY_LEFTCTRL)], ("w", uinput::KEY_W))
 }
@@ -1473,6 +1492,19 @@ pub fn press_delete_word() -> Result<(), String> {
     let clicked = enigo.key(Key::Backspace, Direction::Click);
     let released = enigo.key(modifier, Direction::Release);
     clicked.and(released).map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn press_backspaces(count: usize) -> Result<(), String> {
+    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+    let mut enigo = Enigo::new(&Settings::default())
+        .map_err(|e| format!("failed to init input backend: {e}"))?;
+    for _ in 0..count {
+        enigo
+            .key(Key::Backspace, Direction::Click)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "linux"))]

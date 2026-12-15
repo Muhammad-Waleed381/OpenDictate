@@ -4,9 +4,9 @@ OpenDictate ships in two builds:
 
 - **Standard build** (every platform): the sherpa-onnx models run on the CPU.
   It links the static CPU build of sherpa-onnx, which cannot use a GPU. The
-  GGUF models (Cohere Transcribe 2 and 2 Nano, run by transcribe.cpp) use the
-  GPU: Metal on macOS, Vulkan on Linux and Windows. See
-  [Vulkan](#vulkan-cohere-transcribe-2) below.
+  GGUF models (Cohere Transcribe 2, 2 Nano and Parakeet TDT 0.6B v3, run by
+  transcribe.cpp) use the GPU: Metal on macOS, Vulkan on Linux and Windows. See
+  [Vulkan](#vulkan-the-gguf-models) below.
 - **CUDA build** (Linux `.deb`): links the CUDA 12 / cuDNN 9 build of
   sherpa-onnx, so models can run on an NVIDIA GPU. The release asset ends in
   `_amd64-cuda.deb`. There is no Windows CUDA build for now: sherpa-onnx
@@ -29,9 +29,11 @@ uses Metal there, as before.
 - **Settings → GPU acceleration** (`settings.gpu`), shown in the CUDA build
   and in the Linux and Windows standard builds:
   - `auto` *(default for new installs in those builds)*: CUDA when an NVIDIA
-    GPU is found; the GGUF models use a Vulkan GPU when there is one
+    GPU is found; the GGUF models use a discrete Vulkan GPU when there is
+    one, and the CPU on integrated graphics (see below)
   - `cuda` (CUDA build): explicit request
-  - `vulkan`: the GGUF models on a Vulkan GPU, the other models on the CPU
+  - `vulkan`: the GGUF models on a Vulkan GPU, integrated graphics
+    included, the other models on the CPU
   - `off`: CPU only
 - A build without GPU support shows a link to the CUDA download instead of
   the setting (on Linux; Windows and macOS show nothing). Existing installs
@@ -48,7 +50,7 @@ uses Metal there, as before.
 - The in-app updater keeps each build on its own kind: the CUDA build only
   installs `-cuda` assets, and the standard build never does.
 
-## Vulkan (Cohere Transcribe 2)
+## Vulkan (the GGUF models)
 
 The Linux and Windows release builds are made with `--features vulkan`. It
 builds transcribe.cpp as shared libraries whose compute backends are modules
@@ -58,12 +60,22 @@ starts on machines without a Vulkan driver (VMs, CI runners, Windows without
 `vulkan-1.dll`, Linux without `libvulkan.so.1`). There the Vulkan module
 fails to load and is skipped, and the models run on the CPU.
 
-With `gpu` on `auto` or `vulkan`, loading a GGUF model takes a discrete GPU
-first, then an integrated one, then the CPU. On the GPU it transcribes one
-second of silence before it reports ready: this compiles the GPU pipelines
-and catches a driver that cannot run the model, which falls back to the CPU.
-The first load after installing compiles the shaders, which took 40 seconds
-on the laptop below; the driver caches them, so later loads took two seconds. `off`
+With `gpu` on `vulkan`, loading a GGUF model takes a discrete GPU first,
+then an integrated one, then the CPU. `auto` (and `cuda`) take a discrete GPU
+or the CPU, never integrated graphics: on an i5-8350U laptop its UHD 620 was
+no faster than the processor (LibriSpeech, 8 minutes, real-time factor):
+
+| Model | CPU | UHD 620 |
+| :--- | :---: | :---: |
+| Cohere Transcribe 2 Nano | 0.24 | 0.24 |
+| Parakeet TDT 0.6B v3 | 0.15 | 0.26 |
+| Whisper Large v3 Turbo | 3.2 | slower still |
+
+On the GPU it transcribes one second of silence before it reports ready:
+this compiles the GPU pipelines and catches a driver that cannot run the
+model, which falls back to the CPU. The first load after installing compiles
+the shaders, which took 40 seconds on that laptop; the driver caches them,
+so later loads took two seconds. `off`
 loads the model on the CPU. To keep the Vulkan driver from loading at all,
 start the app with `TRANSCRIBE_BACKENDS=cpu`.
 

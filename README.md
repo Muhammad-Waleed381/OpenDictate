@@ -142,7 +142,7 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 
 ## Speech models
 
-Pick and download models in the **Models** tab. Most come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) model releases; Cohere Transcribe 2 runs on [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). They run on your CPU (Cohere Transcribe 2 can use the GPU; see [GPU acceleration](#gpu-acceleration)).
+Pick and download models in the **Models** tab. Most come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) model releases; Cohere Transcribe 2 and Parakeet TDT 0.6B v3 run on [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). They run on your CPU (Cohere Transcribe 2 can use the GPU; see [GPU acceleration](#gpu-acceleration)).
 
 Speeds were measured on a 4-core laptop CPU (Intel Core i5-8350U, no GPU) with real speech, as time spent per second of audio. **0.1× means 10 seconds of speech takes about 1 second.** Newer CPUs are faster. To time models on your own machine, run `cargo run --release -p opendictate-core --example bench_inference -- <16 kHz wav>`.
 
@@ -151,7 +151,7 @@ Speeds were measured on a 4-core laptop CPU (Intel Core i5-8350U, no GPU) with r
 | Model | From | Download | Languages | Speed | Notes |
 | :--- | :--- | :---: | :--- | :---: | :--- |
 | **Parakeet TDT 110M (int8)** | NVIDIA | ~104 MB | English | ~0.03× | **Default.** Fast and accurate on modest CPUs. |
-| Parakeet TDT 0.6B v3 | NVIDIA | ~487 MB | Multilingual | ~0.1× | Higher accuracy, several languages. |
+| Parakeet TDT 0.6B v3 | NVIDIA | ~485 MB | Multilingual | ~0.05× | Higher accuracy, several languages. Runs on transcribe.cpp, twice as fast as before. Needs AVX2 on x86 (2013 or later); an older install keeps working and offers an update. |
 | Parakeet Unified En 0.6B | NVIDIA | ~501 MB | English | ~0.12× | Punctuation and casing built in. |
 | Whisper Tiny (en) | OpenAI | ~118 MB | English | Not measured | Smallest Whisper. |
 | Whisper Base (en) | OpenAI | ~209 MB | English | ~0.15× | |
@@ -193,7 +193,7 @@ These download on their own when needed.
 
 ### GPU acceleration
 
-The standard installers run models on the CPU, which is fast enough for the default model on any recent machine. Cohere Transcribe 2 and 2 Nano are the exception: they use the GPU in every installer, through Metal on macOS and Vulkan on Linux and Windows. Vulkan works with the usual graphics drivers from NVIDIA, AMD and Intel, integrated GPUs included; set **Settings → GPU acceleration** to **Auto** or **Vulkan** (new installs start on Auto). On an Intel UHD 620 laptop GPU, Cohere Transcribe 2 Nano ran about twice as fast as on the CPU. The first load after installing takes longer (40 seconds on that laptop) while the driver compiles the shaders.
+The standard installers run models on the CPU, which is fast enough for the default model on any recent machine. The models run by transcribe.cpp (Cohere Transcribe 2, 2 Nano and Parakeet TDT 0.6B v3) are the exception: they can use the GPU in every installer, through Metal on macOS and Vulkan on Linux and Windows. Vulkan works with the usual graphics drivers from NVIDIA, AMD and Intel. **Settings → GPU acceleration → Auto** (where new installs start) uses a graphics card but not the graphics built into the processor, which were no faster than the CPU: on an Intel UHD 620 with an i5-8350U, Cohere Transcribe 2 Nano ran at the same speed on both, and Parakeet and Whisper Turbo ran slower on the GPU. To use built-in graphics anyway, pick **Vulkan**. The first load on a GPU takes longer (40 seconds on that laptop) while the driver compiles the shaders.
 
 For the other models, the **CUDA installer** (`_amd64-cuda.deb`, Linux only for now) runs them on an NVIDIA GPU:
 
@@ -260,7 +260,8 @@ Live captions   Speech detection            Wake phrase spotting
                     ▼
             Speech recognition
   (Parakeet, Whisper, FastConformer, Omnilingual, Cohere)
-  (sherpa-onnx, or transcribe.cpp for Cohere Transcribe 2)
+  (sherpa-onnx, or transcribe.cpp for Cohere Transcribe 2
+   and Parakeet TDT 0.6B v3)
                     │
                     ▼
      Voice commands, snippets, spoken punctuation,

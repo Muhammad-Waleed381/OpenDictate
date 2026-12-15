@@ -410,7 +410,16 @@ impl PendingStop {
             let raw = pipe.recognizer.result(&pipe.session);
             let duration_ms = pipe.session.started_at.elapsed().as_millis() as u64;
             let _inference = state.sessions.inference.lock().map_err(|e| e.to_string())?;
-            finalize_transcript(app, state, &raw, duration_ms, token, true, true)
+            finalize_transcript(
+                app,
+                state,
+                &raw,
+                duration_ms,
+                token,
+                true,
+                true,
+                &pipe.typed,
+            )
         } else if let Some(queue) = queue {
             let (sender, receiver) = mpsc::sync_channel(1);
             queue
@@ -706,12 +715,21 @@ fn spawn_streaming(app: &AppHandle, state: &AppState, token: WorkToken) -> Resul
         dictionary_hotwords(&dictionary_terms(state)).as_deref(),
         streaming_language(state).as_deref(),
     );
+    let live = live_typing_allowed(state);
     *state.stream.lock().map_err(|e| e.to_string())? = Some(StreamingPipe {
         token,
         recognizer,
         session,
         watermark: 0,
         total_fed: 0,
+        live,
+        phrase_held: false,
+        typed: String::new(),
+        dictionary: if live {
+            dictionary_terms(state)
+        } else {
+            Vec::new()
+        },
     });
     state.set_streaming(true);
     let app = app.clone();
@@ -754,15 +772,24 @@ fn spawn_streaming(app: &AppHandle, state: &AppState, token: WorkToken) -> Resul
                         }
                     }
                 }
+                if pipe.live && !pipe.phrase_held && state.is_streaming_active() {
+                    // With the stream locked: a stop waits for this insert and
+                    // then knows exactly what the phrase has typed.
+                    type_live(&app, &state, pipe, &raw, token);
+                }
                 if pipe.recognizer.is_endpoint(&pipe.session) {
                     let duration = pipe.session.started_at.elapsed().as_millis() as u64;
+                    let typed = std::mem::take(&mut pipe.typed);
+                    pipe.phrase_held = false;
                     // Reserve inference order before releasing the pipe; manual
                     // finalization cannot overtake this endpoint's final transcript.
                     let inference = state.sessions.inference.lock();
                     pipe.recognizer.reset(&mut pipe.session);
                     drop(guard);
                     let result = inference.map_err(|e| e.to_string()).and_then(|_inference| {
-                        finalize_transcript(&app, &state, &raw, duration, token, true, false)
+                        finalize_transcript(
+                            &app, &state, &raw, duration, token, true, false, &typed,
+                        )
                     });
                     if let Err(error) = result {
                         report_error(&app, &state, token, &error);
@@ -775,6 +802,147 @@ fn spawn_streaming(app: &AppHandle, state: &AppState, token: WorkToken) -> Resul
         })
         .map_err(|e| format!("failed to start streaming worker: {e}"))?;
     Ok(())
+}
+
+/// Words of a streaming phrase kept back from live typing. The last word may
+/// still grow ("play" to "playing"), and the one before it can join it in a
+/// spoken mark ("question mark") or a dictionary term.
+const LIVE_HOLDBACK_WORDS: usize = 2;
+
+/// A phrase starts typing once this many words are settled. With the words
+/// held back it is then five words long, longer than any voice command that
+/// has to be the whole phrase ("switch to previous tab").
+const LIVE_MIN_WORDS: usize = 3;
+
+/// Whether a streaming session types words while the user speaks. Copy-only
+/// insertion has nowhere to type, and AI polish rewrites the finished phrase,
+/// which does not exist yet. A mode in the Raw style turns polish off for its
+/// application. Holding a shortcut with a modifier to talk would turn the
+/// typed keys into shortcuts (Ctrl+Backspace erases a word).
+fn live_typing_allowed(state: &AppState) -> bool {
+    if insert_mode(state) == "clipboard" {
+        return false;
+    }
+    let Ok((polish, held_modifier)) = state.settings.lock().map(|s| {
+        (
+            matches!(
+                s.polish_provider.as_str(),
+                "groq" | "local_server" | "built_in"
+            ),
+            s.hold_to_talk && s.hotkey.contains('+'),
+        )
+    }) else {
+        return false;
+    };
+    if held_modifier {
+        return false;
+    }
+    !polish
+        || detect_active_app(state)
+            .and_then(|active| matching_mode(state, &active))
+            .is_some_and(|mode| mode.style == opendictate_core::text::ModeStyle::Raw)
+}
+
+/// The settled start of a streaming hypothesis and its word count: every
+/// word but the last [`LIVE_HOLDBACK_WORDS`].
+fn settled_prefix(raw: &str) -> Option<(&str, usize)> {
+    let ends: Vec<usize> = raw
+        .split_whitespace()
+        .map(|word| word.as_ptr() as usize - raw.as_ptr() as usize + word.len())
+        .collect();
+    let settled = ends
+        .len()
+        .checked_sub(LIVE_HOLDBACK_WORDS)
+        .filter(|&n| n > 0)?;
+    Some((raw[..ends[settled - 1]].trim_start(), settled))
+}
+
+/// What is left to type of `target` after `typed`, when `target` continues it.
+fn live_increment<'a>(typed: &str, target: &'a str) -> Option<&'a str> {
+    target.strip_prefix(typed).filter(|rest| !rest.is_empty())
+}
+
+/// How to turn the typed text into `target`: the characters to erase from
+/// its end, then the text to type.
+fn live_correction<'a>(typed: &str, target: &'a str) -> (usize, &'a str) {
+    let common = typed
+        .chars()
+        .zip(target.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let rest = target
+        .char_indices()
+        .nth(common)
+        .map_or("", |(index, _)| &target[index..]);
+    (typed.chars().count() - common, rest)
+}
+
+/// Whether a phrase opens like a voice command, a snippet or an edit of the
+/// selection. Those act on the whole phrase, so it is not typed live.
+fn starts_like_command(state: &AppState, settled: &str) -> bool {
+    let actions = state
+        .settings
+        .lock()
+        .map(|s| s.voice_actions_enabled)
+        .unwrap_or(true);
+    let prepared = prepare_transcript(settled, false, &[], actions);
+    prepared.action.is_some()
+        || prepared.snippet.is_some()
+        || edit_instruction(state, settled, None).is_some()
+}
+
+/// Types the settled words of the phrase that the focused application does
+/// not have yet, prepared as the finished phrase will be (spoken
+/// punctuation, capitals, the dictionary). Holds the phrase back for good
+/// when it opens like a command, when the recognizer revises words already
+/// typed, or when an insert fails: the end of the phrase settles it.
+fn type_live(
+    app: &AppHandle,
+    state: &AppState,
+    pipe: &mut StreamingPipe,
+    raw: &str,
+    token: WorkToken,
+) {
+    let Some((settled, words)) = settled_prefix(raw) else {
+        return;
+    };
+    if pipe.typed.is_empty() {
+        if words < LIVE_MIN_WORDS {
+            return;
+        }
+        if starts_like_command(state, settled) {
+            pipe.phrase_held = true;
+            return;
+        }
+    }
+    let punctuation = state
+        .settings
+        .lock()
+        .map(|s| s.spoken_punctuation)
+        .unwrap_or(false);
+    let text = normalize_transcript(settled, punctuation, &pipe.dictionary);
+    let pending_space = state
+        .continuous_tail
+        .lock()
+        .is_ok_and(|tail| *tail == Some(token));
+    let target = segment_text(&text, pending_space);
+    let Some(more) = live_increment(&pipe.typed, &target) else {
+        if !target.starts_with(pipe.typed.as_str()) {
+            pipe.phrase_held = true;
+        }
+        return;
+    };
+    let typed = state
+        .sessions
+        .commit_guard(token)
+        .and_then(|_commit| inject::inject_text(app, more, &insert_mode(state)));
+    match typed {
+        Ok(()) => pipe.typed = target.into_owned(),
+        Err(error) => {
+            log::warn!("live typing stopped for this phrase: {error}");
+            pipe.phrase_held = true;
+        }
+    }
 }
 
 fn caption_recognizer(state: &AppState) -> Result<Arc<StreamingRecognizer>, String> {
@@ -811,6 +979,10 @@ fn spawn_caption_loop(app: &AppHandle, state: &AppState, token: WorkToken) {
         session,
         watermark: 0,
         total_fed: 0,
+        live: false,
+        phrase_held: false,
+        typed: String::new(),
+        dictionary: Vec::new(),
     });
     state.caption_active.store(true, Ordering::SeqCst);
     let app = app.clone();
@@ -925,7 +1097,7 @@ fn process_utterance(
     };
     let duration_ms = final_audio.len() as u64 * 1000 / 16_000;
     if final_audio.is_empty() {
-        return finalize_transcript(app, state, "", 0, token, continuous, finish);
+        return finalize_transcript(app, state, "", 0, token, continuous, finish, "");
     }
     ensure_current(state, token)?;
     let keep = !continuous
@@ -934,7 +1106,7 @@ fn process_utterance(
     *state.pending_audio.lock().map_err(|e| e.to_string())? =
         keep.then(|| (token, final_audio.clone()));
     let raw = transcribe_utterance(state, &final_audio)?;
-    finalize_transcript(app, state, &raw, duration_ms, token, continuous, finish)
+    finalize_transcript(app, state, &raw, duration_ms, token, continuous, finish, "")
 }
 
 /// Decodes a complete utterance with the selected model. Handsfree buffers
@@ -1064,6 +1236,9 @@ fn is_explicit_app_switch(text: &str) -> bool {
     text.starts_with("switch to") || text.starts_with("open app")
 }
 
+/// `typed` is what a streaming phrase already typed while the user spoke
+/// (see `type_live`); it is empty everywhere else.
+#[allow(clippy::too_many_arguments)]
 fn finalize_transcript(
     app: &AppHandle,
     state: &AppState,
@@ -1072,6 +1247,7 @@ fn finalize_transcript(
     token: WorkToken,
     continuous: bool,
     finish: bool,
+    typed: &str,
 ) -> Result<TranscriptResult, String> {
     ensure_current(state, token)?;
     let dictionary = dictionary_terms(state);
@@ -1086,6 +1262,25 @@ fn finalize_transcript(
             )
         })
         .unwrap_or((false, true, String::new()));
+    if !typed.is_empty() {
+        // Part of the phrase is in the application already, so it is prose:
+        // it began like no command, and live typing is off under AI polish.
+        // Only the end that was held back, or that changed, is typed now.
+        let text = normalize_transcript(raw.trim(), punctuation, &dictionary);
+        let _commit = state.sessions.commit_guard(token)?;
+        ensure_current(state, token)?;
+        commit_phrase_locked(
+            app,
+            state,
+            &text,
+            duration_ms,
+            token,
+            continuous,
+            finish,
+            typed,
+        )?;
+        return Ok(TranscriptResult { text, duration_ms });
+    }
     let handsfree = token.handsfree_generation.is_some();
     if handsfree && is_wake_phrase_echo(raw, &wake_words) {
         return Ok(TranscriptResult {
@@ -1917,7 +2112,30 @@ fn commit_text_locked(
     continuous: bool,
     finish: bool,
 ) -> Result<bool, String> {
+    commit_phrase_locked(app, state, text, duration_ms, token, continuous, finish, "")
+}
+
+/// [`commit_text_locked`] for a phrase that already typed `typed` while the
+/// user spoke: it is saved whole, and only what the application is missing
+/// is inserted, after erasing any typed end the finished phrase changed.
+#[allow(clippy::too_many_arguments)]
+fn commit_phrase_locked(
+    app: &AppHandle,
+    state: &AppState,
+    text: &str,
+    duration_ms: u64,
+    token: WorkToken,
+    continuous: bool,
+    finish: bool,
+    typed: &str,
+) -> Result<bool, String> {
     if text.is_empty() {
+        // Words typed live that the finished phrase dropped, such as a
+        // repetition or a sound tag, come back out.
+        inject::erase_chars(app, typed.chars().count())?;
+        if finish {
+            restore_dock(app, state);
+        }
         return Ok(false);
     }
     *state.last_inserted.lock().map_err(|e| e.to_string())? = None;
@@ -1952,7 +2170,19 @@ fn commit_text_locked(
     } else {
         std::borrow::Cow::Borrowed(text)
     };
-    if let Err(error) = inject::inject_text(app, &to_insert, &mode) {
+    let injected = if typed.is_empty() {
+        inject::inject_text(app, &to_insert, &mode)
+    } else {
+        let (erase, rest) = live_correction(typed, &to_insert);
+        inject::erase_chars(app, erase).and_then(|()| {
+            if rest.is_empty() {
+                Ok(())
+            } else {
+                inject::inject_text(app, rest, &mode)
+            }
+        })
+    };
+    if let Err(error) = injected {
         *state.continuous_tail.lock().map_err(|e| e.to_string())? = None;
         let _ = app.emit(
             "transcript",
@@ -2553,5 +2783,63 @@ mod session_regressions {
         };
         warmup_current_model(&state);
         assert!(state.stt_engine.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn live_typing_holds_back_the_last_two_words() {
+        assert_eq!(settled_prefix(""), None);
+        assert_eq!(settled_prefix("hello there"), None);
+        assert_eq!(settled_prefix("hello there how"), Some(("hello", 1)));
+        assert_eq!(
+            settled_prefix("  hello  there how are you "),
+            Some(("hello  there how", 3))
+        );
+    }
+
+    #[test]
+    fn live_typing_types_only_what_continues_the_typed_text() {
+        assert_eq!(live_increment("", "Hello there"), Some("Hello there"));
+        assert_eq!(
+            live_increment("Hello there", "Hello there how"),
+            Some(" how")
+        );
+        assert_eq!(live_increment("Hello there", "Hello there"), None);
+        // A revised word is no continuation: the end of the phrase fixes it.
+        assert_eq!(live_increment("Hello their", "Hello there how"), None);
+    }
+
+    #[test]
+    fn a_finished_phrase_erases_only_the_typed_end_it_changed() {
+        assert_eq!(
+            live_correction(" Hello there how", " Hello there, how are you?"),
+            (4, ", how are you?")
+        );
+        assert_eq!(live_correction("Hello there", "Hello there."), (0, "."));
+        assert_eq!(live_correction("Hello there", "Hello there"), (0, ""));
+        assert_eq!(live_correction("Hello their", "Hello there"), (2, "re"));
+        // Characters, not bytes, are erased.
+        assert_eq!(live_correction("Café olé", "Café au lait"), (3, "au lait"));
+    }
+
+    #[test]
+    fn live_text_is_prepared_like_the_finished_phrase() {
+        // Capitals and spacing of the settled words match what the end of the
+        // phrase inserts, so it continues the typed text instead of erasing it.
+        let settled = normalize_transcript("hello there how", false, &[]);
+        let finished = normalize_transcript("hello there how are you", false, &[]);
+        assert!(finished.starts_with(&settled));
+        assert_eq!(segment_text(&settled, true), " Hello there how");
+    }
+
+    #[test]
+    fn a_phrase_long_enough_to_type_live_is_no_whole_phrase_command() {
+        // Commands that must be the whole phrase are at most four words, and a
+        // phrase starts typing at five (three settled plus two held back).
+        assert!(LIVE_MIN_WORDS + LIVE_HOLDBACK_WORDS > 4);
+        assert!(opendictate_core::text::parse_voice_action("switch to previous tab").is_some());
+        assert!(
+            opendictate_core::text::parse_voice_action("switch to previous tab please now")
+                .is_none()
+        );
     }
 }

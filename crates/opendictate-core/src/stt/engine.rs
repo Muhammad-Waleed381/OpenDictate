@@ -312,7 +312,7 @@ impl SttEngine {
         }
 
         if kind == ModelKind::Ggml {
-            let ggml = super::ggml::GgmlEngine::load(model_dir, language, provider.is_gpu())?;
+            let ggml = super::ggml::GgmlEngine::load(model_dir, language, provider.gguf_gpu())?;
             log::info!(
                 "STT engine loaded from {} (transcribe.cpp, {})",
                 model_dir.display(),
@@ -994,7 +994,7 @@ mod tests {
     #[ignore = "requires installed NeMo model assets"]
     fn installed_offline_nemo_hotwords_are_native_safe() {
         for id in [
-            crate::stt::models::PARAKEET_TDT_06B_MODEL_ID,
+            crate::stt::models::PARAKEET_TDT_V2_MODEL_ID,
             crate::stt::models::PARAKEET_TDT_ULTRA_MODEL_ID,
         ] {
             let dir = crate::stt::models::model_dir_for(id);
