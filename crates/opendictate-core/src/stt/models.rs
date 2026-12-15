@@ -531,18 +531,22 @@ const MODELS: &[ModelDef] = &[
         languages: ENGLISH,
         replaced_archives: false,
     },
+    // Run by transcribe.cpp, which was twice as fast as the sherpa-onnx int8
+    // build on the CPU (6.8x against 3.3x real time on an i5-8350U, 8 min of
+    // LibriSpeech) at the same word error rate. Installs of the sherpa-onnx
+    // archive keep working on sherpa-onnx (see `legacy_family`).
     ModelDef {
         id: PARAKEET_TDT_06B_MODEL_ID,
         name: "Parakeet TDT 0.6B v3 (Multilingual)",
         kind: "stt",
         engine_key: Some("parakeet"),
         company: Some("NVIDIA"),
-        size_bytes: 487_211_443,
-        url: asr_archive!("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2"),
-        sha256: Some("1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9"),
+        size_bytes: 485_425_504,
+        url: "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/d8d8c32cb2017c57e5307767343e97870f8a7f53/parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
+        sha256: Some("b68557be1e3c40207fd7c4bd9d63f1d3316b963f15325bfb0cc16a8bb0ffd181"),
         available: true,
         streaming: false,
-        family: Family::Transducer,
+        family: Family::Ggml,
         languages: PARAKEET_EU,
         replaced_archives: false,
     },
@@ -861,6 +865,35 @@ fn family(id: &str) -> Option<Family> {
     model_def(id).map(|def| def.family)
 }
 
+/// The family an entry had before it moved to transcribe.cpp. An install
+/// from back then stays usable on that engine, and is offered the GGUF as an
+/// update where transcribe.cpp can run.
+fn legacy_family(id: &str) -> Option<Family> {
+    match id {
+        PARAKEET_TDT_06B_MODEL_ID => Some(Family::Transducer),
+        _ => None,
+    }
+}
+
+/// The family of what is installed for `id`: the legacy one for an install
+/// made before the entry moved, otherwise the catalog's.
+fn installed_family(id: &str) -> Option<Family> {
+    let current = family(id)?;
+    let dir = model_dir_for(id);
+    match legacy_family(id) {
+        Some(legacy) if !is_family_ready_in(current, &dir) && is_family_ready_in(legacy, &dir) => {
+            Some(legacy)
+        }
+        _ => Some(current),
+    }
+}
+
+/// Whether `id` is installed from the archive it used before it moved to
+/// transcribe.cpp.
+fn is_legacy_install(id: &str) -> bool {
+    legacy_family(id).is_some() && installed_family(id) != family(id)
+}
+
 pub fn is_whisper_model(id: &str) -> bool {
     family(id) == Some(Family::Whisper)
 }
@@ -899,7 +932,7 @@ pub fn is_cohere_model(id: &str) -> bool {
 /// entries have none. Unknown ids get the default Parakeet CTC engine, which
 /// is what the app has always done for them.
 pub fn engine_kind(id: &str) -> ModelKind {
-    match family(id) {
+    match installed_family(id) {
         Some(Family::Whisper) => ModelKind::Whisper,
         Some(Family::Transducer) => ModelKind::NemoTransducer,
         Some(Family::Omnilingual) => ModelKind::OmnilingualCtc,
@@ -1224,6 +1257,11 @@ fn is_model_ready_in(id: &str, dir: &Path) -> bool {
     let Some(family) = family(id) else {
         return false;
     };
+    is_family_ready_in(family, dir)
+        || legacy_family(id).is_some_and(|legacy| is_family_ready_in(legacy, dir))
+}
+
+fn is_family_ready_in(family: Family, dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
     }
@@ -1336,6 +1374,11 @@ pub fn is_model_outdated(id: &str) -> bool {
     if def.family == Family::Vad || !is_model_installed(id) {
         return false;
     }
+    if is_legacy_install(id) {
+        // The GGUF replaces it, except on a processor transcribe.cpp cannot
+        // run on: there the old install is the only one that works.
+        return super::ggml::cpu_supported();
+    }
     match std::fs::read_to_string(model_dir_for(id).join(SOURCE_MARKER)) {
         Ok(source) => {
             let source = source.trim();
@@ -1403,7 +1446,7 @@ pub fn catalog() -> Vec<ModelInfo> {
             // and llama.cpp publishes servers for some platforms only.
             available: def.available
                 && match def.family {
-                    Family::Ggml => super::ggml::cpu_supported(),
+                    Family::Ggml => super::ggml::cpu_supported() || is_legacy_install(def.id),
                     Family::Llm => crate::llm::runtime_supported(),
                     _ => true,
                 },
@@ -3083,7 +3126,7 @@ mod tests {
 
     #[test]
     fn transducer_models_are_flagged() {
-        for id in [PARAKEET_TDT_06B_MODEL_ID, PARAKEET_UNIFIED_EN_MODEL_ID] {
+        for id in [PARAKEET_TDT_V2_MODEL_ID, PARAKEET_UNIFIED_EN_MODEL_ID] {
             assert!(is_transducer_model(id), "{id}");
             assert!(!is_whisper_model(id), "{id}");
         }
@@ -3538,18 +3581,53 @@ mod tests {
         assert!(!is_model_outdated(FASTCONFORMER_STREAMING_80MS_MODEL_ID));
 
         // A pre-marker install of an unchanged entry is current.
-        let v3 = model_dir_for(PARAKEET_TDT_06B_MODEL_ID);
-        std::fs::create_dir_all(&v3).unwrap();
+        let v2 = model_dir_for(PARAKEET_TDT_V2_MODEL_ID);
+        std::fs::create_dir_all(&v2).unwrap();
         for (name, size) in [
             ("encoder.onnx", 2_000_000),
             ("decoder.onnx", 200_000),
             ("joiner.onnx", 200_000),
             ("tokens.txt", 200),
         ] {
-            std::fs::write(v3.join(name), vec![1u8; size]).unwrap();
+            std::fs::write(v2.join(name), vec![1u8; size]).unwrap();
         }
-        assert!(is_model_installed(PARAKEET_TDT_06B_MODEL_ID));
-        assert!(!is_model_outdated(PARAKEET_TDT_06B_MODEL_ID));
+        assert!(is_model_installed(PARAKEET_TDT_V2_MODEL_ID));
+        assert!(!is_model_outdated(PARAKEET_TDT_V2_MODEL_ID));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_sherpa_install_of_a_model_that_moved_to_gguf_keeps_working() {
+        let tmp = fixture("legacy");
+        let _root = TestModelRoot::new(&tmp);
+        let id = PARAKEET_TDT_06B_MODEL_ID;
+        assert_eq!(engine_kind(id), ModelKind::Ggml);
+        let dir = model_dir_for(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, size) in [
+            ("encoder.onnx", 2_000_000),
+            ("decoder.onnx", 200_000),
+            ("joiner.onnx", 200_000),
+            ("tokens.txt", 200),
+        ] {
+            std::fs::write(dir.join(name), vec![1u8; size]).unwrap();
+        }
+        // The sherpa-onnx install still runs on sherpa-onnx...
+        assert!(is_model_installed(id));
+        assert_eq!(engine_kind(id), ModelKind::NemoTransducer);
+        // ...and is offered the GGUF where transcribe.cpp can run.
+        assert_eq!(is_model_outdated(id), super::super::ggml::cpu_supported());
+        let entry = catalog().into_iter().find(|m| m.id == id).unwrap();
+        assert!(entry.installed && entry.available);
+
+        // Once the GGUF is in place, it wins.
+        let mut gguf = b"GGUF".to_vec();
+        gguf.resize(2_000_000, 0);
+        std::fs::write(super::super::ggml::model_path(&dir), gguf).unwrap();
+        let source = archive_name(model_def(id).unwrap().url);
+        std::fs::write(dir.join(SOURCE_MARKER), source).unwrap();
+        assert_eq!(engine_kind(id), ModelKind::Ggml);
+        assert!(!is_model_outdated(id));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

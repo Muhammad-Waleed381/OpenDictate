@@ -1328,7 +1328,7 @@ export function SettingsTab() {
             <>
               {gpuBuild
                 ? "Runs speech models on your NVIDIA GPU. Needs the NVIDIA driver, CUDA 12 and cuDNN 9."
-                : "Runs Cohere Transcribe 2 on your GPU through Vulkan; other models use the CPU."}{" "}
+                : "Runs Cohere Transcribe 2 and Parakeet v3 on your GPU through Vulkan; other models use the CPU. Auto skips graphics built into the processor, which are rarely faster; pick Vulkan to use them."}{" "}
               Falls back to the CPU when the GPU can't be used. Applies from the next dictation.
             </>
           }

@@ -17,8 +17,13 @@ pub enum Provider {
     CoreMl,
     /// A Vulkan GPU for the GGUF models run by transcribe.cpp (see
     /// [`super::ggml`]). ONNX Runtime has no Vulkan provider, so the
-    /// sherpa-onnx models run on the CPU under this request.
+    /// sherpa-onnx models run on the CPU under this request. Integrated
+    /// graphics count, since the user asked for them.
     Vulkan,
+    /// What `auto` asks for without an NVIDIA GPU: [`Provider::Vulkan`]
+    /// limited to a discrete GPU. Integrated graphics are often slower than
+    /// the CPU (see [`super::ggml::GpuPolicy::DiscreteOnly`]).
+    VulkanDiscrete,
 }
 
 impl Provider {
@@ -42,7 +47,7 @@ impl Provider {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             if !Provider::Cuda.hardware_available() && Provider::Vulkan.hardware_available() {
-                Provider::Vulkan
+                Provider::VulkanDiscrete
             } else {
                 Provider::Cuda
             }
@@ -72,7 +77,7 @@ impl Provider {
     /// while executing on CPU. Gating here keeps our UI truthful and skips
     /// pointless GPU session attempts entirely.
     pub fn hardware_available(self) -> bool {
-        if self == Provider::Vulkan {
+        if matches!(self, Provider::Vulkan | Provider::VulkanDiscrete) {
             // Whether a device really works is only known once the GGUF
             // engine tries it; it falls back to the CPU on its own.
             return super::ggml::GPU_BUILD;
@@ -99,7 +104,7 @@ impl Provider {
                 }
             }
             Provider::CoreMl => cfg!(target_os = "macos"),
-            Provider::Vulkan => unreachable!(),
+            Provider::Vulkan | Provider::VulkanDiscrete => unreachable!(),
         }
     }
 
@@ -108,7 +113,18 @@ impl Provider {
             Provider::Cpu => "cpu",
             Provider::Cuda => "cuda",
             Provider::CoreMl => "coreml",
-            Provider::Vulkan => "vulkan",
+            Provider::Vulkan | Provider::VulkanDiscrete => "vulkan",
+        }
+    }
+
+    /// The GPUs the GGUF engine may use under this request. CUDA means an
+    /// NVIDIA card, which is discrete.
+    pub fn gguf_gpu(self) -> super::ggml::GpuPolicy {
+        use super::ggml::GpuPolicy;
+        match self {
+            Provider::Vulkan => GpuPolicy::Any,
+            Provider::VulkanDiscrete | Provider::Cuda => GpuPolicy::DiscreteOnly,
+            Provider::Cpu | Provider::CoreMl => GpuPolicy::Off,
         }
     }
 
@@ -120,7 +136,7 @@ impl Provider {
     /// Vulkan request runs the sherpa-onnx models on the CPU.
     pub fn for_onnx(self) -> Provider {
         match self {
-            Provider::Vulkan => Provider::Cpu,
+            Provider::Vulkan | Provider::VulkanDiscrete => Provider::Cpu,
             other => other,
         }
     }
@@ -162,7 +178,7 @@ pub fn resolve(mode: &str) -> Provider {
     // Downgrade before construction so the reported provider reflects
     // reality and we never spin up a doomed CUDA session.
     if requested.is_gpu() && !requested.hardware_available() {
-        let reason = if requested == Provider::Vulkan {
+        let reason = if matches!(requested, Provider::Vulkan | Provider::VulkanDiscrete) {
             "this build has no Vulkan support"
         } else if Provider::gpu_providers_linked() {
             "hardware unavailable"
@@ -230,6 +246,15 @@ mod tests {
     }
 
     #[test]
+    fn only_an_explicit_vulkan_request_lets_gguf_use_integrated_graphics() {
+        use super::super::ggml::GpuPolicy;
+        assert_eq!(Provider::Vulkan.gguf_gpu(), GpuPolicy::Any);
+        assert_eq!(Provider::VulkanDiscrete.gguf_gpu(), GpuPolicy::DiscreteOnly);
+        assert_eq!(Provider::Cuda.gguf_gpu(), GpuPolicy::DiscreteOnly);
+        assert_eq!(Provider::Cpu.gguf_gpu(), GpuPolicy::Off);
+    }
+
+    #[test]
     fn vulkan_is_only_requested_where_it_is_built() {
         let expected = if super::super::ggml::GPU_BUILD {
             Provider::Vulkan
@@ -238,10 +263,17 @@ mod tests {
         };
         assert_eq!(resolve("vulkan"), expected);
         if !Provider::Cuda.hardware_available() && cfg!(not(target_os = "macos")) {
-            assert_eq!(resolve("auto"), expected);
+            // Auto keeps integrated graphics out; asking for Vulkan does not.
+            let auto = if super::super::ggml::GPU_BUILD {
+                Provider::VulkanDiscrete
+            } else {
+                Provider::Cpu
+            };
+            assert_eq!(resolve("auto"), auto);
         }
         // ONNX Runtime never sees a Vulkan request.
         assert_eq!(Provider::Vulkan.for_onnx(), Provider::Cpu);
+        assert_eq!(Provider::VulkanDiscrete.for_onnx(), Provider::Cpu);
         assert_eq!(Provider::Cuda.for_onnx(), Provider::Cuda);
     }
 }

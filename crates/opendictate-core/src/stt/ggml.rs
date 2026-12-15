@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use transcribe_cpp::{Backend, Feature, Model, ModelOptions, RunOptions, Session, TranscriptStyle};
+use transcribe_cpp::{
+    Backend, Device, DeviceType, Feature, Model, ModelOptions, RunOptions, Session, TranscriptStyle,
+};
 
 use crate::error::{CoreError, Result};
 
@@ -95,6 +97,29 @@ pub fn cpu_supported() -> bool {
     }
 }
 
+/// Which GPUs a GGUF model may run on (Linux and Windows; macOS always
+/// uses Metal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuPolicy {
+    /// The CPU only.
+    Off,
+    /// A discrete GPU, else the CPU. Integrated graphics are often slower
+    /// than the processor beside them: Parakeet 0.6B ran 3.9x real time on
+    /// an Intel UHD 620 against 6.8x on its i5-8350U, and Whisper Turbo was
+    /// slower on the GPU too. This is what the `auto` setting uses.
+    DiscreteOnly,
+    /// Any GPU, a discrete one first. The `vulkan` setting, for integrated
+    /// graphics that are fast enough.
+    Any,
+}
+
+/// The first discrete GPU the backends found.
+fn discrete_gpu() -> Option<Device> {
+    transcribe_cpp::devices()
+        .into_iter()
+        .find(|device| device.device_type == DeviceType::Gpu)
+}
+
 pub fn model_path(model_dir: &Path) -> PathBuf {
     model_dir.join(MODEL_FILE)
 }
@@ -112,11 +137,10 @@ pub struct GgmlEngine {
 }
 
 impl GgmlEngine {
-    /// Loads the model. With `gpu` set, a `vulkan` build tries the GPU first
-    /// (a discrete one before an integrated one) and falls back to the CPU
-    /// when there is none or it fails. Without it, the model runs on the CPU.
-    /// macOS always uses Metal when it can.
-    pub fn load(model_dir: &Path, language: Option<String>, gpu: bool) -> Result<Self> {
+    /// Loads the model. A `vulkan` build tries the GPUs `gpu` allows first and
+    /// falls back to the CPU when there is none or it fails. macOS always
+    /// uses Metal when it can.
+    pub fn load(model_dir: &Path, language: Option<String>, gpu: GpuPolicy) -> Result<Self> {
         if !cpu_supported() {
             return Err(CoreError::Transcription(
                 "this model needs a processor with AVX2 (2013 or newer)".to_string(),
@@ -136,8 +160,20 @@ impl GgmlEngine {
             let model = load_model(&path, Backend::Auto)?;
             return Self::start(model, language, "metal");
         }
-        if gpu && GPU_BUILD {
-            match load_model(&path, Backend::Auto).and_then(|model| {
+        let attempt = match gpu {
+            _ if !GPU_BUILD => None,
+            GpuPolicy::Off => None,
+            GpuPolicy::Any => Some(load_model(&path, Backend::Auto)),
+            GpuPolicy::DiscreteOnly => {
+                let device = discrete_gpu();
+                if device.is_none() {
+                    log::info!("no discrete GPU; {} runs on the CPU", path.display());
+                }
+                device.map(|device| load_model_on(&path, Backend::Vulkan, Some(device)))
+            }
+        };
+        if let Some(model) = attempt {
+            match model.and_then(|model| {
                 let provider = provider_of(&model);
                 let engine = Self::start(model, language.clone(), provider)?;
                 if provider != "cpu" {
@@ -226,8 +262,13 @@ impl GgmlEngine {
 }
 
 fn load_model(path: &Path, backend: Backend) -> Result<Model> {
+    load_model_on(path, backend, None)
+}
+
+fn load_model_on(path: &Path, backend: Backend, device: Option<Device>) -> Result<Model> {
     let options = ModelOptions {
         backend,
+        device,
         ..Default::default()
     };
     Model::load_with(path, &options)
@@ -278,7 +319,8 @@ mod tests {
     #[test]
     fn a_missing_model_fails_to_load() {
         let dir = std::env::temp_dir().join("opendictate-no-gguf-here");
-        assert!(GgmlEngine::load(&dir, None, false).is_err());
-        assert!(GgmlEngine::load(&dir, None, true).is_err());
+        for gpu in [GpuPolicy::Off, GpuPolicy::DiscreteOnly, GpuPolicy::Any] {
+            assert!(GgmlEngine::load(&dir, None, gpu).is_err());
+        }
     }
 }
