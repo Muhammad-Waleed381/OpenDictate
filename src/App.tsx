@@ -11,6 +11,8 @@ import { Toaster, toast } from "@/components/ui/toast";
 import { ConfirmDialogHost } from "@/components/ui/confirm-dialog";
 import { DockButton } from "@/components/DockButton";
 import { UpdatePrompt } from "@/components/UpdatePrompt";
+import { WhatsNew } from "@/components/WhatsNew";
+import { StarPrompt } from "@/components/StarPrompt";
 import { useRecording } from "@/lib/useRecording";
 import { HomeTab } from "@/components/tabs/HomeTab";
 import { SettingsTab } from "@/components/tabs/SettingsTab";
@@ -233,6 +235,8 @@ export function MainApp() {
       </div>
       {settings && !settings.onboarded && <Onboarding />}
       {settings?.onboarded && settings.check_updates !== false && <UpdatePrompt />}
+      <WhatsNew />
+      {settings?.onboarded && <StarPrompt />}
       <Toaster />
       <ConfirmDialogHost />
     </div>

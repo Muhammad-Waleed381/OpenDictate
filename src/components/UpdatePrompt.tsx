@@ -7,6 +7,7 @@ import { SettingRow } from "@/components/settings-layout";
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
+import { WHATS_NEW, useWhatsNew } from "@/lib/whats-new";
 
 // The app can sit in the tray for days, so opening it is not the only check.
 const RECHECK_MS = 12 * 60 * 60 * 1000;
@@ -189,21 +190,36 @@ export function UpdateSettings() {
   };
 
   const available = check.kind === "done" && check.info.update_available;
+  const showWhatsNew = useWhatsNew((s) => s.show);
 
   return (
     <>
       <SettingRow
         label="Updates"
         description={
-          <span role="status">
-            {check.kind === "idle" && `You have version ${__APP_VERSION__}.`}
-            {check.kind === "checking" && "Checking…"}
-            {check.kind === "failed" && "Could not check. Check your connection and try again."}
-            {check.kind === "done" &&
-              (check.info.update_available
-                ? `Version ${check.info.latest_version} is available. You have ${check.info.current_version}.`
-                : `You have the latest version, ${check.info.current_version}.`)}
-          </span>
+          <>
+            <span role="status">
+              {check.kind === "idle" && `You have version ${__APP_VERSION__}.`}
+              {check.kind === "checking" && "Checking…"}
+              {check.kind === "failed" && "Could not check. Check your connection and try again."}
+              {check.kind === "done" &&
+                (check.info.update_available
+                  ? `Version ${check.info.latest_version} is available. You have ${check.info.current_version}.`
+                  : `You have the latest version, ${check.info.current_version}.`)}
+            </span>
+            {WHATS_NEW[__APP_VERSION__] && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  onClick={showWhatsNew}
+                  className="rounded-sm font-medium text-brand underline-offset-3 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                >
+                  What's new in {__APP_VERSION__}
+                </button>
+              </>
+            )}
+          </>
         }
         control={
           available ? (
