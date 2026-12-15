@@ -461,4 +461,15 @@ pub struct StreamingPipe {
     /// a buffer index via the recorder's base offset.
     pub watermark: u64,
     pub total_fed: usize,
+    /// Whether words are typed into the focused application while the user
+    /// speaks. Off for copy-only insertion, when AI polish rewrites each
+    /// phrase, and when a modifier shortcut is held down to talk.
+    pub live: bool,
+    /// Off for the rest of the phrase: it began like a voice command, or a
+    /// live insert failed. The phrase is then inserted whole when it ends.
+    pub phrase_held: bool,
+    /// What this phrase has typed so far, exactly as it was inserted.
+    pub typed: String,
+    /// The user's dictionary, read once per session for live typing.
+    pub dictionary: Vec<String>,
 }
