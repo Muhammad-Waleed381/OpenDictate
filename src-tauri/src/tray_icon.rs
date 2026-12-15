@@ -153,6 +153,35 @@ fn glyph(status: &str) -> Vec<u8> {
     canvas.paint()
 }
 
+/// Whether a dock status has its own tray glyph. Anything else is rest, where
+/// the tray shows the app icon.
+pub fn is_active(status: &str) -> bool {
+    matches!(
+        status,
+        "listening" | "recording" | "transcribing" | "inserted" | "error"
+    )
+}
+
 pub fn icon_for_status(status: &str) -> Image<'static> {
     Image::new_owned(glyph(status), SIZE, SIZE)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rest_states_fall_back_to_the_app_icon() {
+        for status in [
+            "listening",
+            "recording",
+            "transcribing",
+            "inserted",
+            "error",
+        ] {
+            assert!(is_active(status), "{status} should have a glyph");
+        }
+        for status in ["hidden", "idle", ""] {
+            assert!(!is_active(status), "{status} should show the app icon");
+        }
+    }
 }

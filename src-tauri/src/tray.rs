@@ -61,8 +61,18 @@ pub fn show_main(app: &AppHandle) {
     }
 }
 
+/// Shows what dictation is doing in the tray. At rest the tray goes back to
+/// the app icon, as it was at launch, instead of keeping a status glyph.
 pub fn apply_state_icon(app: &AppHandle, status: &str) {
-    if let Some(tray) = app.tray_by_id("main") {
-        let _ = tray.set_icon(Some(crate::tray_icon::icon_for_status(status)));
+    let Some(tray) = app.tray_by_id("main") else {
+        return;
+    };
+    let icon = if crate::tray_icon::is_active(status) {
+        Some(crate::tray_icon::icon_for_status(status))
+    } else {
+        app.default_window_icon().cloned()
+    };
+    if let Some(icon) = icon {
+        let _ = tray.set_icon(Some(icon));
     }
 }
