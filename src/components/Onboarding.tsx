@@ -9,6 +9,7 @@ import { ArrowLeft, ArrowRight, Check } from "lucide-react";
 import { Mark } from "@/components/Mark";
 import { ModelCard } from "@/components/ModelCard";
 import { toast } from "@/components/ui/toast";
+import { markWhatsNewSeen } from "@/lib/whats-new";
 
 const STEPS = ["Microphone", "Speech model", "Shortcut"] as const;
 
@@ -59,6 +60,8 @@ export function Onboarding() {
 
   const handleDone = async () => {
     setDone(true);
+    // A new install has nothing to compare: what is new is everything.
+    markWhatsNewSeen();
     try {
       await api.completeOnboarding();
       await useStore.getState().refreshAll();

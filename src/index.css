@@ -338,6 +338,18 @@
   animation: od-slide-up 0.2s var(--ease-fluid) both;
 }
 
+/* A broadcast ring sent out once, from the centre outwards (What's new). */
+@keyframes od-ring {
+  from { transform: scale(0.55); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+@utility animate-od-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: od-ring 0.7s var(--ease-fluid) both;
+}
+
 @keyframes od-eq {
   0%,
   100% {
