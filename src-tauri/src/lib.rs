@@ -167,6 +167,7 @@ pub fn run() {
                 sessions: Arc::new(session::SessionControl::default()),
                 recording_token: Arc::new(Mutex::new(None)),
                 continuous_queue: Arc::new(Mutex::new(None)),
+                long_recording: Arc::new(Mutex::new(None)),
                 recorder: Arc::new(opendictate_core::audio::capture::AudioRecorder::new()),
                 test_mode: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 db: Arc::new(Mutex::new(conn)),

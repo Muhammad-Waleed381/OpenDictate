@@ -351,6 +351,9 @@ pub struct AppState {
     pub recording_token: Arc<Mutex<Option<crate::session::WorkToken>>>,
     pub continuous_queue:
         Arc<Mutex<Option<std::sync::mpsc::SyncSender<crate::dictation::QueuedAudio>>>>,
+    /// The earlier parts of a long manual recording, transcribed in the
+    /// background while the user keeps talking.
+    pub long_recording: Arc<Mutex<Option<crate::dictation::LongRecording>>>,
     pub recorder: Arc<AudioRecorder>,
     pub test_mode: Arc<AtomicBool>,
     pub db: Arc<Mutex<Connection>>,

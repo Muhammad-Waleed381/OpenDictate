@@ -76,6 +76,19 @@ impl SharedBuffer {
         self.samples.drain(..).collect()
     }
 
+    /// Takes the samples before a quiet moment near `limit` and leaves the
+    /// rest buffered, so a long recording can be decoded in parts without a
+    /// word split across two of them. Empty while fewer than `limit` samples
+    /// are buffered.
+    pub(crate) fn take_front_at_quiet(&mut self, limit: usize) -> Vec<f32> {
+        if limit == 0 || self.samples.len() < limit {
+            return Vec::new();
+        }
+        let at = crate::audio::vad::quietest_split(self.samples.make_contiguous(), limit);
+        self.base += at as u64;
+        self.samples.drain(..at).collect()
+    }
+
     /// Copies the samples from `start` (a buffer index) to the end.
     pub(crate) fn tail_from(&self, start: usize) -> Vec<f32> {
         self.samples.iter().skip(start).copied().collect()
@@ -546,6 +559,15 @@ impl AudioRecorder {
             .drain()
     }
 
+    /// Takes the front of the buffer, cut at a quiet moment near `limit`
+    /// samples, while the microphone keeps recording into the rest.
+    pub fn take_front_at_quiet(&self, limit: usize) -> Vec<f32> {
+        self.buffer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take_front_at_quiet(limit)
+    }
+
     pub fn sample_position(&self) -> u64 {
         let buffer = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
         buffer.base + buffer.samples.len() as u64
@@ -882,6 +904,24 @@ mod tests {
         assert_eq!(drained[0], 9.0);
         // Watermark is absolute: cap drained + cap buffered + new batch.
         assert_eq!(watermark, MAX_RECORDING_SAMPLES as u64 + 100);
+    }
+
+    #[test]
+    fn take_front_at_quiet_cuts_in_the_pause_and_keeps_the_rest() {
+        let recorder = AudioRecorder::new();
+        // 10 s of speech-like noise with a pause from 8.5 s to 8.7 s.
+        let mut audio: Vec<f32> = (0..160_000).map(|i| ((i * 7919) % 200) as f32 / 400.0).collect();
+        audio[136_000..139_200].fill(0.0);
+        recorder.buffer.lock().unwrap().push(&audio);
+        let mut watermark = 0u64;
+
+        assert!(recorder.take_front_at_quiet(200_000).is_empty());
+        let front = recorder.take_front_at_quiet(160_000);
+        assert!((136_000..=139_200).contains(&front.len()), "cut at {}", front.len());
+        assert_eq!(front[..], audio[..front.len()]);
+        // The rest stays buffered, and absolute watermarks still line up.
+        assert_eq!(recorder.buffered_samples(), audio.len() - front.len());
+        assert_eq!(recorder.take_since(&mut watermark), audio[front.len()..]);
     }
 
     #[test]
