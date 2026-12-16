@@ -1,32 +1,47 @@
 <p align="center">
-  <h1 align="center">OpenDictate</h1>
-  <p align="center"><strong>Free, open-source, local-first AI voice dictation for your desktop.</strong></p>
-  <p align="center">Press a hotkey, speak naturally, and your words are instantly typed into whatever app has focus — with zero cloud, zero telemetry, and zero subscription fees.</p>
+  <img src="src-tauri/icons/128x128.png" alt="OpenDictate app icon" width="96">
 </p>
 
-<p align="center"><sub>Not the <code>opendictate</code> package on the Snap Store, which is a separate app by another developer. This OpenDictate lives at <a href="https://opendictate.dev">opendictate.dev</a> and installs from the <a href="https://github.com/Muhammad-Waleed381/OpenDictate/releases/latest">releases page</a>.</sub></p>
+<h1 align="center">OpenDictate</h1>
+
+<p align="center"><strong>Free, open-source voice typing that runs on your own computer.</strong></p>
+
+<p align="center">Press a shortcut, speak, and your words are typed into whatever app you're using.<br>Offline speech-to-text for Windows, macOS and Linux, with no account, no cloud and no subscription.<br>An open-source alternative to Wispr Flow and Superwhisper.</p>
 
 <p align="center">
-  <a href="https://github.com/Muhammad-Waleed381/OpenDictate/releases/latest"><img src="https://img.shields.io/github/v/release/Muhammad-Waleed381/OpenDictate?color=blue&label=release" alt="Release"></a>
-  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-brightgreen" alt="Platforms">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-black.svg" alt="License"></a>
-  <a href="https://tauri.app"><img src="https://img.shields.io/badge/Built%20with-Tauri%202-blue?logo=tauri" alt="Tauri"></a>
-  <a href="https://github.com/Muhammad-Waleed381/OpenDictate/stargazers"><img src="https://img.shields.io/github/stars/Muhammad-Waleed381/OpenDictate?style=social" alt="Stars"></a>
+  <a href="https://github.com/Muhammad-Waleed381/OpenDictate/releases/latest"><img src="https://img.shields.io/github/v/release/Muhammad-Waleed381/OpenDictate?color=562ff7&label=release" alt="Latest release"></a>
+  <a href="https://github.com/Muhammad-Waleed381/OpenDictate/releases"><img src="https://img.shields.io/github/downloads/Muhammad-Waleed381/OpenDictate/total?color=562ff7&label=downloads" alt="Downloads"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-562ff7" alt="Windows, macOS and Linux">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-562ff7" alt="MIT licence"></a>
+  <a href="https://github.com/Muhammad-Waleed381/OpenDictate/stargazers"><img src="https://img.shields.io/github/stars/Muhammad-Waleed381/OpenDictate?style=social" alt="GitHub stars"></a>
 </p>
 
 <p align="center">
+  <a href="https://github.com/Muhammad-Waleed381/OpenDictate/releases/latest"><strong>Download</strong></a> &nbsp;•&nbsp;
   <a href="https://opendictate.dev"><strong>Website</strong></a> &nbsp;•&nbsp;
   <a href="https://opendictate.dev/docs"><strong>User guide</strong></a> &nbsp;•&nbsp;
-  <a href="https://github.com/Muhammad-Waleed381/OpenDictate/releases/latest"><strong>Download</strong></a> &nbsp;•&nbsp;
+  <a href="#faq"><strong>FAQ</strong></a> &nbsp;•&nbsp;
   <a href="CONTRIBUTING.md"><strong>Contributing</strong></a>
 </p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-dark.png">
-    <img src="docs/screenshots/home.png" alt="OpenDictate home screen right after a dictation was inserted" width="820">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-recording-dark.png">
+    <img src="docs/screenshots/home-recording.png" alt="OpenDictate recording: the window lit up On air, with a voice level meter and the words being spoken" width="820">
   </picture>
 </p>
+
+## Highlights
+
+- **Types into any app.** Email, chat, documents, your code editor, the terminal, AI coding tools. One shortcut, everywhere.
+- **Words appear as you speak.** Live models type each phrase while you talk. The others transcribe the moment you stop, in a fraction of the time you spoke.
+- **Private by design.** Speech recognition runs on your computer. Your voice never leaves it, and there's no account or telemetry.
+- **27 speech models.** NVIDIA Parakeet and Nemotron, OpenAI Whisper, Cohere Transcribe 2, Qwen3-ASR, Meta Omnilingual and more, from 30 MB to 1.9 GB. English by default, and over 1,600 languages across them.
+- **AI polish built in.** Optional cleanup of filler words and rambling, a different style for each app, and editing selected text by voice, with a small model that also runs on your computer.
+- **Made for heavy writers.** Voice commands, a personal dictionary, snippets, history with search, and stats.
+- **Free and open source** under the MIT licence. No paid tier.
+
+<p align="center"><sub>Not the <code>opendictate</code> package on the Snap Store, which is a separate app by another developer. This OpenDictate lives at <a href="https://opendictate.dev">opendictate.dev</a> and installs from the <a href="https://github.com/Muhammad-Waleed381/OpenDictate/releases/latest">releases page</a>.</sub></p>
 
 ---
 
@@ -50,9 +65,9 @@ Once installed, OpenDictate tells you when a new version is out and can install 
 
 ---
 
-## 🥊 Why OpenDictate? (Comparison with Alternatives)
+## How it compares
 
-Cloud dictation tools require sending raw audio across the internet, paying recurring monthly fees, and suffer from network latency. OpenDictate runs state-of-the-art speech models **100% locally on your hardware** — after a one-time model download, voice typing is fast, completely private, and free forever.
+Cloud dictation tools send your audio over the internet and charge a monthly fee. OpenDictate runs current speech models **on your own hardware**: after a one-time model download, voice typing is fast, private and free.
 
 How it compares with two popular alternatives, from their public sites, docs and source code in December 2026:
 
@@ -80,7 +95,7 @@ OpenDictate does one job, dictation, in a small native app with no account and n
 - **Pause media while dictating** (optional). Music and videos pause while you record and resume afterwards: any player in your media controls on Linux and Windows, Music and Spotify on macOS.
 - **Double-tap shortcuts on macOS.** Double-tap Fn, ⌘, ⌃, ⌥ or ⇧ to start dictating.
 - **Hands-free mode.** Say a wake phrase ("hey dictate" or "computer" by default) to start. OpenDictate goes back to sleep after a period of silence that you choose, or when you say "go to sleep".
-- **Live captions.** A small floating dock shows what you're saying as you say it.
+- **Words appear as you speak.** With a live (streaming) model, each phrase is typed while you say it. The last word or two wait until the model is sure of them, and a phrase that starts like a voice command is still handled whole. With other models, a small floating dock shows live captions while you speak.
 - **Undo.** Take back the last insert with the Undo button, the tray menu, or by saying "scratch that".
 
 ### Voice commands
@@ -105,7 +120,7 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 - **Dictionary.** Add names, jargon and acronyms. Your spelling and capitalization are applied to every transcript, and streaming models that support it are also biased toward your terms. Import and export as a text file.
 - **Snippets.** Save text you type often and insert it by voice. Templates can use `{date}`, `{time}`, `{datetime}` and `{clipboard}`. Import and export as JSON.
 - **Spoken punctuation** (optional). Say "comma", "period", "question mark" or "exclamation point" and get the symbol.
-- 🪄 **Optional AI Voice Polish** — Clean up disfluencies, remove filler words ("um", "ah"), or turn raw thoughts into bullet points, using the **built-in** model (Qwen3.5, downloaded from the Models tab and run on your computer by llama.cpp, no other software needed), a server on your own computer (Ollama, LM Studio, llama.cpp or anything OpenAI-compatible) or the Groq cloud. Set it up under **Settings → AI voice polish**.
+- **AI voice polish** (optional). Clean up filler words ("um", "ah") and false starts, or turn rambling into bullet points, using the **built-in** model (Qwen3.5, downloaded from the Models tab and run on your computer by llama.cpp, no other software needed), a server on your own computer (Ollama, LM Studio, llama.cpp or anything OpenAI-compatible) or the Groq cloud. Set it up under **Settings → AI voice polish**.
 - **Modes.** Polish each app's dictations in its own way: an email in Thunderbird or Gmail, a short message in Slack, Markdown in Obsidian, no changes in a code editor or terminal. Write your own instructions, let a mode see the text you copied (for a reply), or have it press Enter to send a chat message. Set them up under **Settings → Modes**. Modes need to know which app is in front: on GNOME with Wayland, install the [Window Calls](https://extensions.gnome.org/extension/4724/window-calls/) extension; on KDE with Wayland, install `kdotool`.
 - **Edit selected text by voice** (optional). Select text, then say "make this more formal", "translate this to Spanish" or "turn this into bullet points". The rewrite replaces the selection. It uses the AI voice polish model and is not used in terminals, where the copy shortcut would stop the running program.
 - **Cancel a dictation** with Esc, the × on the dock, the tray menu or `opendictate --cancel`. On most Wayland windows Esc does not reach the app, so bind a desktop shortcut to the command.
@@ -120,7 +135,7 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 - **Dock visibility.** Show the dock always, only while dictating, or never. "Only while dictating" or "Never" is a good choice on OLED screens. You can also pick which corner it sits in.
 - **Terminal mode.** Set the input target to "Shell (Bash, Zsh)" and editing commands use terminal-friendly keys. Undo is turned off there, because Ctrl+Z would suspend the running program.
 - **Light, dark or system theme**, a collapsible sidebar (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>B</kbd>), optional sounds, start with your computer, and a tray menu.
-- 🔒 **100% Private & Offline** — No accounts, no subscriptions, and no telemetry. After model downloads, the only automatic network call is a version check against GitHub when the app opens, which you can turn off in Settings.
+- **Private and offline.** No account, no subscription and no telemetry. After model downloads, the only automatic network call is a version check against GitHub when the app opens, which you can turn off in Settings.
 
 <p align="center">
   <img src="docs/screenshots/dock.png" alt="The floating dock showing a live caption" width="260">
@@ -130,40 +145,66 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 
 ## Screenshots
 
-| History | Activity |
+| Home | Dark mode |
 | :---: | :---: |
-| <img src="docs/screenshots/history.png" alt="History tab with search, export and per-entry actions" width="440"> | <img src="docs/screenshots/activity.png" alt="Activity tab with stats and a year-long heatmap" width="440"> |
+| <img src="docs/screenshots/home.png" alt="Home right after a dictation was inserted, with Undo and how much quicker it was than typing" width="440"> | <img src="docs/screenshots/home-dark.png" alt="Home in dark mode" width="440"> |
 | **Models** | **Settings** |
-| <img src="docs/screenshots/models.png" alt="Models tab listing local speech models" width="440"> | <img src="docs/screenshots/settings.png" alt="Settings tab with updates, appearance and dock options" width="440"> |
+| <img src="docs/screenshots/models.png" alt="Models: the model in use, installed models and models to download, filtered by maker" width="440"> | <img src="docs/screenshots/settings.png" alt="Settings with a section bar and one row per setting" width="440"> |
+| **History** | **Activity** |
+| <img src="docs/screenshots/history.png" alt="History with search, export and per-entry actions" width="440"> | <img src="docs/screenshots/activity.png" alt="Activity: words, dictations, streak, best day, speed and a year-long heatmap" width="440"> |
 | **Dictionary** | **Snippets** |
-| <img src="docs/screenshots/dictionary.png" alt="Dictionary tab" width="440"> | <img src="docs/screenshots/snippets.png" alt="Snippets tab with placeholders" width="440"> |
+| <img src="docs/screenshots/dictionary.png" alt="Dictionary of names and jargon" width="440"> | <img src="docs/screenshots/snippets.png" alt="Snippets with placeholders" width="440"> |
 
 ---
 
 ## Speech models
 
-Pick and download models in the **Models** tab. Most come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) model releases; Cohere Transcribe 2 and Parakeet TDT 0.6B v3 run on [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). They run on your CPU (Cohere Transcribe 2 can use the GPU; see [GPU acceleration](#gpu-acceleration)).
+Pick and download models in the **Models** tab: 27 speech models from NVIDIA, OpenAI, Cohere, Alibaba, Meta and Useful Sensors. Most come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) model releases; Cohere Transcribe 2 and Parakeet TDT 0.6B v3 run on [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). They run on your CPU (the transcribe.cpp models can use the GPU; see [GPU acceleration](#gpu-acceleration)).
 
 Speeds were measured on a 4-core laptop CPU (Intel Core i5-8350U, no GPU) with real speech, as time spent per second of audio. **0.1× means 10 seconds of speech takes about 1 second.** Newer CPUs are faster. To time models on your own machine, run `cargo run --release -p opendictate-core --example bench_inference -- <16 kHz wav>`.
+
+**Not sure which to pick?** Start with the default. For languages other than English, try Parakeet TDT 0.6B v3. To see words appear as you speak, use FastConformer 80ms.
 
 ### Transcribe after you stop speaking
 
 | Model | From | Download | Languages | Speed | Notes |
 | :--- | :--- | :---: | :--- | :---: | :--- |
 | **Parakeet TDT 110M (int8)** | NVIDIA | ~104 MB | English | ~0.03× | **Default.** Fast and accurate on modest CPUs. |
-| Parakeet TDT 0.6B v3 | NVIDIA | ~485 MB | Multilingual | ~0.05× | Higher accuracy, several languages. Runs on transcribe.cpp, twice as fast as before. Needs AVX2 on x86 (2013 or later); an older install keeps working and offers an update. |
+| Parakeet TDT 110M Transducer (int8) | NVIDIA | ~108 MB | English | Not measured | |
+| Parakeet TDT 0.6B v2 | NVIDIA | ~482 MB | English | Not measured | |
+| Parakeet TDT 0.6B v3 | NVIDIA | ~485 MB | 25 European languages | ~0.05× | Higher accuracy, detects the language. Runs on transcribe.cpp. Needs AVX2 on x86 (2013 or later); an older install keeps working and offers an update. |
+| Parakeet TDT 0.6B Ultra | NVIDIA | ~487 MB | 25 European languages | Not measured | |
 | Parakeet Unified En 0.6B | NVIDIA | ~501 MB | English | ~0.12× | Punctuation and casing built in. |
+| Canary 180M Flash | NVIDIA | ~154 MB | English, German, Spanish, French | Not measured | |
+| Moonshine Tiny | Useful Sensors | ~30 MB | English | Not measured | The smallest download. |
+| Moonshine Base | Useful Sensors | ~111 MB | English | Not measured | |
 | Whisper Tiny (en) | OpenAI | ~118 MB | English | Not measured | Smallest Whisper. |
 | Whisper Base (en) | OpenAI | ~209 MB | English | ~0.15× | |
+| Whisper Base | OpenAI | ~208 MB | 99 languages | Not measured | |
 | Whisper Small (en) | OpenAI | ~636 MB | English | Not measured | |
-| Whisper Turbo (Large v3) | OpenAI | ~564 MB | Multilingual | ~0.6–0.8× | Large v3 accuracy. Slow without a GPU. |
+| Whisper Small | OpenAI | ~639 MB | 99 languages | Not measured | |
+| Whisper Distil Large v3.5 | OpenAI | ~529 MB | English | Not measured | |
+| Whisper Turbo (Large v3) | OpenAI | ~564 MB | About 100 languages | ~0.6–0.8× | Large v3 accuracy. Slow without a GPU. |
 | Whisper Medium (en) | OpenAI | ~1.9 GB | English | Not measured | |
-| Omnilingual ASR 300M | Meta | ~293 MB | 1600+ languages | Not measured | For languages other models don't cover. |
+| SenseVoice Small | Alibaba FunASR | ~163 MB | Chinese, English, Japanese, Korean, Cantonese | Not measured | |
+| Qwen3-ASR 0.6B (int8) | Alibaba Qwen | ~879 MB | 30 languages | Not measured | |
+| Omnilingual ASR 300M v2 | Meta | ~292 MB | 1600+ languages | Not measured | For languages other models don't cover. |
 | Cohere Transcribe 2B (int8) | Cohere | ~1.7 GB | 14 languages | Not measured | Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Vietnamese. |
-| Cohere Transcribe 2 Nano | Cohere | ~335 MB | 14 languages | Not measured | The second generation, small. Detects the language by itself. |
+| Cohere Transcribe 2 Nano | Cohere | ~335 MB | 14 languages | ~0.24× | The second generation, small. Detects the language by itself. |
 | Cohere Transcribe 2 | Cohere | ~1.4 GB | 14 languages | Not measured | The second generation at full size. On x86 computers, both need a processor with AVX2 (2013 or later). |
 
-The language picker in Settings applies to Whisper and Cohere. The other models work out the language themselves or only support English.
+The language picker in Settings applies to the models that accept a chosen language: Whisper (except the English-only ones), Canary, SenseVoice, Qwen3-ASR, Cohere and Nemotron 3.5. The other models work out the language themselves or only support English.
+
+### Transcribe while you speak
+
+These live models type each phrase while you say it. Live typing is off while AI polish is on (polish needs the whole phrase), in copy-only mode, and with hold-to-talk on a shortcut that includes a modifier key.
+
+| Model | From | Download | Languages | Speed | Notes |
+| :--- | :--- | :---: | :--- | :---: | :--- |
+| FastConformer 80ms | NVIDIA | ~99 MB | English | ~0.25× | Keeps up on modest CPUs. |
+| Nemotron Speech Streaming EN 0.6B (160ms) | NVIDIA | ~464 MB | English | Not measured | |
+| Nemotron 3.5 ASR Streaming 0.6B | NVIDIA | ~475 MB | 32 languages | Not measured | |
+| Parakeet Unified 0.6B (Streaming) | NVIDIA | ~501 MB | English | ~4–5× | Too slow for live use on this laptop; needs a fast CPU or a GPU. The Models tab measures your machine and warns you. |
 
 ### AI polish models
 
@@ -174,22 +215,15 @@ For **Settings → AI voice polish → Built-in**. The first download also fetch
 | Qwen3.5 0.8B | Qwen | ~533 MB | **Default.** Quick on any recent CPU. |
 | Qwen3.5 2B | Qwen | ~1.3 GB | Follows the instructions better; slower without a GPU. |
 
-### Transcribe while you speak
-
-| Model | From | Download | Speed | Notes |
-| :--- | :--- | :---: | :---: | :--- |
-| FastConformer 80ms (Streaming) | NVIDIA | ~125 MB | ~0.25× | Text is ready about 0.3 s after you stop. |
-| Parakeet Unified 0.6B (Streaming) | NVIDIA | ~501 MB | ~4–5× | Too slow for live use on this laptop; needs a fast CPU or a GPU. The Models tab measures your machine and warns you. |
-
 ### Helper models
 
 These download on their own when needed.
 
 | Model | Download | Used for |
 | :--- | :---: | :--- |
-| Zipformer EN 20M | ~29 MB | Live captions in the dock (English). |
+| Zipformer EN 20M | ~128 MB | Live captions in the dock (English). |
 | Silero VAD v4 | ~0.6 MB | Detecting when you start and stop speaking. |
-| Zipformer 3.3M (KWS) | ~16 MB | Wake phrases in hands-free mode. |
+| Zipformer 3.3M (KWS) | ~18 MB | Wake phrases in hands-free mode. |
 
 ### GPU acceleration
 
@@ -237,13 +271,13 @@ The app checks for updates when it opens and every 12 hours while it runs. You c
 
 ---
 
-## 🔒 Privacy Guarantee
+## Privacy
 
-OpenDictate is built on strict local-first principles:
-- **Zero Audio Transmission**: Your voice is processed directly on your CPU/GPU and never leaves your device. The optional AI polish sends the transcribed text to the server you choose: Groq is a cloud service.
-- **Zero Telemetry / Analytics**: No tracking pixels, analytics beacons, or remote logging.
-- **Local Storage**: Dictionary words, snippets, and dictation history are kept in a local SQLite file in your user data directory. Recordings, when you choose to keep them, are WAV files in a `recordings` folder next to it.
-- **Context stays with your polish choice**: Modes send the name of the app you are in, and the copied text if you turn that on, to the same polish model as your dictation. With the built-in model nothing leaves your computer.
+OpenDictate is local-first:
+- **Your audio stays on your computer.** Your voice is processed on your CPU or GPU and never leaves your device. The optional AI polish sends the transcribed text to the server you choose: Groq is a cloud service.
+- **No telemetry.** No analytics, tracking or remote logging.
+- **Local storage.** Dictionary words, snippets, and dictation history are kept in a local SQLite file in your user data directory. Recordings, when you choose to keep them, are WAV files in a `recordings` folder next to it.
+- **Context stays with your polish choice.** Modes send the name of the app you are in, and the copied text if you turn that on, to the same polish model as your dictation. With the built-in model nothing leaves your computer.
 
 ---
 
@@ -307,7 +341,44 @@ npm run tauri build   # build installers for your platform
 
 Release installers for all three platforms are built by GitHub Actions when a `v*` tag is pushed.
 
-To refresh the screenshots in this README, build the frontend, serve it with `npx vite preview --port 4173`, and run `node scripts/take-screenshots.mjs`. The script uses a mocked backend, so no install is needed.
+To refresh the screenshots in this README, run `npm run build`, serve the build with `npx vite preview --port 4173`, and run `node scripts/take-screenshots.mjs`. The script uses a mocked backend with the real model catalog, so no install is needed.
+
+---
+
+## FAQ
+
+**Does OpenDictate work offline?**
+Yes. Once a model is downloaded, dictation needs no internet connection. The only automatic network call is a version check against GitHub when the app opens, which you can turn off. The optional Groq polish is the one feature that uses the cloud, and only if you choose it.
+
+**Is it really free?**
+Yes. It's MIT-licensed, with no paid tier, no account and no usage limits.
+
+**Which languages does it support?**
+It depends on the model. The default is English. Parakeet TDT 0.6B v3 covers 25 European languages, Whisper about 100, Qwen3-ASR 30, Nemotron 3.5 32, Cohere Transcribe 2 14, and Omnilingual ASR more than 1,600. See [Speech models](#speech-models).
+
+**Do I need a GPU?**
+No. The default model transcribes 10 seconds of speech in well under a second on a 2017 laptop CPU. A GPU helps the larger models; see [GPU acceleration](#gpu-acceleration).
+
+**Does it work on Wayland?**
+Yes. It types through a virtual keyboard (`/dev/uinput`), `ydotool` or `wtype`, and copies with `wl-copy`. On GNOME, hold-to-talk isn't available, and Modes need the Window Calls extension; see [Platform notes](#platform-notes).
+
+**Can I dictate into the terminal or an AI coding tool?**
+Yes. Set the input target to "Shell (Bash, Zsh)" for terminal-friendly keys, and use "send prompt …" or "ask claude …" to dictate a prompt and send it.
+
+**How is it different from Wispr Flow or Superwhisper?**
+OpenDictate is open source, runs every speech model on your own computer, needs no account, and is free on Windows, macOS and Linux. See [How it compares](#how-it-compares).
+
+---
+
+## Support the project
+
+If OpenDictate saves you typing, a star helps other people find it. Bug reports, model requests and pull requests are welcome too.
+
+<p align="center">
+  <a href="https://star-history.com/#Muhammad-Waleed381/OpenDictate&Date">
+    <img src="https://api.star-history.com/svg?repos=Muhammad-Waleed381/OpenDictate&type=Date" alt="Star history of OpenDictate" width="600">
+  </a>
+</p>
 
 ---
 
