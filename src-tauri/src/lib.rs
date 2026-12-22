@@ -7,6 +7,8 @@ mod dictation;
 mod dock;
 #[cfg(target_os = "macos")]
 mod doubletap;
+#[cfg(any(target_os = "macos", test))]
+mod doubletap_state;
 mod focus;
 mod hotkey;
 mod inject;
