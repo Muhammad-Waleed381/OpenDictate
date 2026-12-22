@@ -9,7 +9,37 @@ const TOLERANCE: i32 = 2;
 static LAST_ASSERT_MS: AtomicU64 = AtomicU64::new(0);
 static CAPTION_WIDTH: AtomicU32 = AtomicU32::new(0);
 static LAST_SHAPED: AtomicU32 = AtomicU32::new(0);
-static PLACE_CUSTOM: AtomicBool = AtomicBool::new(true);
+/// Tracks whether a saved custom position still has to be applied. While the
+/// dock stays on screen it only needs placing once, so it is disarmed after a
+/// successful placement. Hiding re-arms it: showing a hidden window can place
+/// it at the OS default origin (top-left) instead of the saved coordinates.
+#[derive(Debug)]
+struct CustomPlacement(AtomicBool);
+
+impl CustomPlacement {
+    const fn new() -> Self {
+        Self(AtomicBool::new(true))
+    }
+
+    fn armed(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn arm(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    fn disarm(&self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+
+    /// Re-arms the saved-position restore after the dock leaves the screen.
+    fn on_hidden(&self) {
+        self.arm();
+    }
+}
+
+static PLACE_CUSTOM: CustomPlacement = CustomPlacement::new();
 static DRAGGING: AtomicBool = AtomicBool::new(false);
 static LAST_DRAG_POSITION: Mutex<Option<PhysicalPosition<i32>>> = Mutex::new(None);
 /// True from the moment a dictation session shows a state until the dock
@@ -257,7 +287,7 @@ pub fn move_dock(
         *last = Some(position);
     }
     DRAGGING.store(true, Ordering::Relaxed);
-    PLACE_CUSTOM.store(false, Ordering::Relaxed);
+    PLACE_CUSTOM.disarm();
     window
         .set_position(position)
         .map_err(|error| error.to_string())
@@ -333,7 +363,7 @@ fn finish_drag_inner(
     if let Ok(mut last) = LAST_DRAG_POSITION.lock() {
         *last = Some(position);
     }
-    PLACE_CUSTOM.store(false, Ordering::Relaxed);
+    PLACE_CUSTOM.disarm();
     window
         .set_position(position)
         .map_err(|error| error.to_string())?;
@@ -367,7 +397,7 @@ pub fn reposition(app: &AppHandle) {
     if let Ok(mut last) = LAST_DRAG_POSITION.lock() {
         *last = None;
     }
-    PLACE_CUSTOM.store(true, Ordering::Relaxed);
+    PLACE_CUSTOM.arm();
     LAST_ASSERT_MS.store(0, Ordering::Relaxed);
     apply_dock_size(app);
     enforce(app);
@@ -445,8 +475,10 @@ fn show_if_hidden(win: &WebviewWindow) {
     }
 }
 
-/// Hides the dock only when it is actually visible.
+/// Hides the dock only when it is actually visible, and re-arms custom
+/// placement so the next show restores the saved coordinates.
 fn hide_if_visible(win: &WebviewWindow) {
+    PLACE_CUSTOM.on_hidden();
     if let Ok(true) = win.is_visible() {
         let _ = win.hide();
     }
@@ -557,7 +589,7 @@ fn apply_dock_size(app: &AppHandle) {
             })
             .unwrap_or_else(|| "bottom_right".to_string());
         let target = if dock_position == "custom" {
-            if !PLACE_CUSTOM.load(Ordering::Relaxed) {
+            if !PLACE_CUSTOM.armed() {
                 return;
             }
             let saved = custom_position_path(app)
@@ -579,7 +611,7 @@ fn apply_dock_size(app: &AppHandle) {
         if !placed {
             let _ = win.set_position(target);
         } else if dock_position == "custom" {
-            PLACE_CUSTOM.store(false, Ordering::Relaxed);
+            PLACE_CUSTOM.disarm();
         }
     }
 }
@@ -724,6 +756,20 @@ mod tests {
         assert!(visible_for("while_dictating", true));
         // An unknown value must never hide the on-screen mic control.
         assert!(visible_for("bogus", false));
+    }
+
+    #[test]
+    fn hiding_custom_dock_rearms_placement() {
+        let placement = CustomPlacement::new();
+        assert!(placement.armed());
+        placement.disarm();
+        assert!(!placement.armed());
+
+        // `while_dictating` hides the dock between sessions. Showing it again
+        // at the OS default origin must restore the saved position instead of
+        // taking the settled-placement shortcut.
+        placement.on_hidden();
+        assert!(placement.armed());
     }
 
     #[test]
