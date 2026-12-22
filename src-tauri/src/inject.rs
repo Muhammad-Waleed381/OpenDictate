@@ -1837,6 +1837,12 @@ fn windows_app_command(app_name: &str) -> std::process::Command {
     command.args(["-NoProfile", "-NonInteractive", "-Command",
         "if (-not (New-Object -ComObject WScript.Shell).AppActivate($env:OPENDICTATE_TARGET_APP)) { exit 1 }"])
         .env("OPENDICTATE_TARGET_APP", app_name);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     command
 }
 

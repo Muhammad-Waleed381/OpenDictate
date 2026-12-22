@@ -3410,7 +3410,17 @@ mod tests {
         );
         std::fs::write(dir.join("one.bin"), b"weights").unwrap();
         assert_eq!(missing_onnx_external_data(&onnx), None);
-        std::fs::write(&onnx, b"\x0a\x08location\x12\x07two.bin").unwrap();
+        // Model updates replace staged files. Give the replacement a distinct
+        // timestamp even on filesystems with coarse clocks.
+        let staged = dir.join("encoder.staged");
+        std::fs::write(&staged, b"\x0a\x08location\x12\x07two.bin").unwrap();
+        File::options()
+            .write(true)
+            .open(&staged)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+            .unwrap();
+        std::fs::rename(staged, &onnx).unwrap();
         assert_eq!(
             missing_onnx_external_data(&onnx).as_deref(),
             Some("two.bin")

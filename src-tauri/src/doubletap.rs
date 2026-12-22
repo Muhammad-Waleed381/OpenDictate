@@ -16,7 +16,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, Once};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
 use core_graphics::event::{
@@ -25,14 +25,7 @@ use core_graphics::event::{
 };
 use tauri::AppHandle;
 
-/// Longest a modifier may be held and still read as a tap rather than a hold.
-/// Holding Cmd to type Cmd+C must never contribute to the gesture.
-const MAX_TAP_HOLD: Duration = Duration::from_millis(300);
-
-/// Longest gap between the two taps. Apple's own double-Fn sits near 500ms;
-/// tighter than this and the gesture is hard to perform deliberately, looser
-/// and unrelated modifier presses start pairing up by accident.
-const MAX_TAP_GAP: Duration = Duration::from_millis(450);
+use crate::doubletap_state::TapState;
 
 /// Modifier bits that count as "something else is held". Caps lock, numeric-pad
 /// and non-coalesced are excluded: they ride along on unrelated events and would
@@ -49,20 +42,7 @@ static TARGET: AtomicU64 = AtomicU64::new(0);
 
 static START: Once = Once::new();
 
-struct TapState {
-    /// When the target modifier went down, if it is currently held.
-    pressed_at: Option<Instant>,
-    /// Another key or modifier joined in, so this press is a chord, not a tap.
-    poisoned: bool,
-    /// When the previous clean tap completed.
-    last_tap_at: Option<Instant>,
-}
-
-static STATE: Mutex<TapState> = Mutex::new(TapState {
-    pressed_at: None,
-    poisoned: false,
-    last_tap_at: None,
-});
+static STATE: Mutex<TapState> = Mutex::new(TapState::new());
 
 /// Parses `double:<modifier>`; returns None for ordinary chord shortcuts.
 pub fn parse(hotkey: &str) -> Option<CGEventFlags> {
@@ -96,9 +76,7 @@ pub fn disarm() {
 
 fn reset() {
     if let Ok(mut st) = STATE.lock() {
-        st.pressed_at = None;
-        st.poisoned = false;
-        st.last_tap_at = None;
+        *st = TapState::new();
     }
 }
 
@@ -110,7 +88,13 @@ fn spawn_tap(app: AppHandle) {
                 CGEventTapLocation::HID,
                 CGEventTapPlacement::TailAppendEventTap,
                 CGEventTapOptions::ListenOnly,
-                vec![CGEventType::FlagsChanged, CGEventType::KeyDown],
+                vec![
+                    CGEventType::FlagsChanged,
+                    CGEventType::KeyDown,
+                    CGEventType::LeftMouseDown,
+                    CGEventType::RightMouseDown,
+                    CGEventType::OtherMouseDown,
+                ],
                 |_proxy, event_type, event| {
                     handle(&app, event_type, event);
                     None
@@ -148,41 +132,24 @@ fn handle(app: &AppHandle, event_type: CGEventType, event: &CGEvent) {
         return;
     }
 
-    let mut fire = false;
-    {
+    let fire = {
         let Ok(mut st) = STATE.lock() else { return };
         match event_type {
-            // Any real keypress means the modifier is being used as a chord.
-            CGEventType::KeyDown => {
-                st.poisoned = true;
-                st.last_tap_at = None;
+            CGEventType::KeyDown
+            | CGEventType::LeftMouseDown
+            | CGEventType::RightMouseDown
+            | CGEventType::OtherMouseDown => {
+                st.interrupt();
+                false
             }
             CGEventType::FlagsChanged => {
                 let flags = event.get_flags();
-                let held = flags.contains(target);
                 let others = (flags.bits() & RELEVANT_MODS) & !target.bits();
-
-                if held {
-                    if st.pressed_at.is_none() {
-                        st.pressed_at = Some(Instant::now());
-                        st.poisoned = others != 0;
-                    }
-                } else if let Some(started) = st.pressed_at.take() {
-                    let was_tap = !st.poisoned && started.elapsed() <= MAX_TAP_HOLD;
-                    st.poisoned = false;
-                    if !was_tap {
-                        st.last_tap_at = None;
-                    } else {
-                        match st.last_tap_at.take() {
-                            Some(prev) if prev.elapsed() <= MAX_TAP_GAP => fire = true,
-                            _ => st.last_tap_at = Some(Instant::now()),
-                        }
-                    }
-                }
+                st.modifier_changed(flags.contains(target), others != 0, Instant::now())
             }
-            _ => {}
+            _ => false,
         }
-    }
+    };
 
     if fire {
         log::info!("double-tap gesture fired");
