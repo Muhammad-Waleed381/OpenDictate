@@ -12,6 +12,7 @@ mod hotkey;
 mod inject;
 #[cfg(target_os = "linux")]
 mod keymap;
+mod recording_queue;
 mod media;
 mod notify;
 mod recordings;
@@ -77,12 +78,15 @@ pub fn run() {
             commands::set_mic,
             commands::models_status,
             commands::models_catalog,
+            commands::benchmark_streaming,
             commands::ensure_model,
             commands::remove_model,
             commands::start_recording,
             commands::stop_recording,
             commands::cancel_recording,
             commands::is_recording,
+            dock::move_dock,
+            dock::finish_dock_drag,
             commands::cancel_model_download,
             commands::play_test_sound,
             commands::reset_settings,
@@ -254,9 +258,7 @@ pub fn run() {
                 hotkey::toggle_dictation(handle);
             }
 
-            // Background maintenance: fetch the small caption engine if it is
-            // missing, then measure how fast the selectable streaming STT
-            // model decodes on this CPU (drives the "too slow" badge).
+            // Warm the selected engines and fetch the small caption model if needed.
             let handle = handle.clone();
             std::thread::spawn(move || {
                 let state = dictation::state_from_app(&handle);
@@ -273,47 +275,13 @@ pub fn run() {
 
                 if !opendictate_core::stt::models::is_caption_model_ready() {
                     log::info!("fetching caption model in background");
-                    let _ = opendictate_core::stt::models::ensure_model(
+                    if opendictate_core::stt::models::ensure_model(
                         opendictate_core::stt::models::CAPTION_MODEL_ID,
                         &mut |_, _, _| {},
-                    );
-                }
-                // Benchmark the selectable streaming model whenever it is on
-                // disk — independent of which model is currently selected —
-                // so its Models-tab badge reflects this CPU's capability.
-                use opendictate_core::stt::models;
-                let streaming_id = models::PARAKEET_STREAMING_MODEL_ID;
-                let version = env!("CARGO_PKG_VERSION");
-                let measured = state.settings.lock().ok().and_then(|settings| {
-                    (settings.streaming_rtf_version == version)
-                        .then_some(settings.streaming_rtf_x100)
-                });
-                if let Some(rtf_x100) = measured {
-                    // The benchmark loads a second copy of the model and takes
-                    // every core for several seconds, so it runs once per version.
-                    state
-                        .streaming_rtf_x100
-                        .store(rtf_x100, std::sync::atomic::Ordering::SeqCst);
-                } else if models::is_model_installed(streaming_id) {
-                    match opendictate_core::stt::streaming::StreamingRecognizer::benchmark_rtf(
-                        &models::model_dir_for(streaming_id),
-                    ) {
-                        Ok(rtf) => {
-                            let rtf_x100 = (rtf * 100.0) as u32;
-                            state
-                                .streaming_rtf_x100
-                                .store(rtf_x100, std::sync::atomic::Ordering::SeqCst);
-                            if let (Ok(mut settings), Ok(conn)) =
-                                (state.settings.lock(), state.db.lock())
-                            {
-                                settings.streaming_rtf_x100 = rtf_x100;
-                                settings.streaming_rtf_version = version.to_string();
-                                if let Err(e) = db::save_settings(&conn, &settings) {
-                                    log::warn!("could not save the streaming benchmark: {e}");
-                                }
-                            }
-                        }
-                        Err(e) => log::warn!("streaming benchmark failed: {e}"),
+                    )
+                    .is_ok()
+                    {
+                        dictation::emit_models_status_changed();
                     }
                 }
             });
@@ -345,6 +313,7 @@ pub fn run() {
         .expect("error while running tauri application")
         .run(|_, event| {
             if let tauri::RunEvent::Exit = event {
+                dictation::finish_audio_saves();
                 // The built-in polish server is a separate process.
                 opendictate_core::llm::stop();
             }

@@ -3,6 +3,8 @@
 //!
 //! Each recording is `<history id>.wav`: 16 kHz, mono, 16-bit PCM.
 
+use std::fs::File;
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 const SAMPLE_RATE: u32 = 16_000;
@@ -15,14 +17,82 @@ pub fn exists(dir: &Path, id: i64) -> bool {
     path(dir, id).is_file()
 }
 
+#[cfg(test)]
 pub fn save(dir: &Path, id: i64, samples: &[f32]) -> std::io::Result<()> {
+    save_with(
+        dir,
+        id,
+        |file| write_samples(file, samples),
+        |from, to| std::fs::rename(from, to),
+    )
+}
+
+pub(crate) fn save_with(
+    dir: &Path,
+    id: i64,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let target = path(dir, id);
     // Written under another name first, so a crash never leaves half a file
     // under the real one.
     let partial = target.with_extension("wav.part");
-    std::fs::write(&partial, encode_wav(samples))?;
-    std::fs::rename(partial, target)
+    let result = (|| {
+        write(&mut File::create(&partial)?)?;
+        publish(&partial, &target)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(partial);
+    }
+    result
+}
+
+pub(crate) fn write_samples(file: &mut File, samples: &[f32]) -> std::io::Result<()> {
+    file.write_all(&encode_wav(samples))
+}
+
+/// Long recordings are written a chunk at a time to keep audio memory bounded.
+pub struct LongAudio {
+    file: File,
+    data_len: u32,
+}
+
+impl LongAudio {
+    pub fn new() -> io::Result<Self> {
+        let mut file = tempfile::tempfile()?;
+        file.write_all(&wav_header(0))?;
+        Ok(Self { file, data_len: 0 })
+    }
+
+    pub fn append(&mut self, samples: &[f32]) -> io::Result<()> {
+        let bytes = pcm_bytes(samples);
+        let data_len = u32::try_from(u64::from(self.data_len) + bytes.len() as u64)
+            .ok()
+            .filter(|len| *len <= u32::MAX - 36)
+            .ok_or_else(|| io::Error::other("recording exceeds the WAV size limit"))?;
+        self.file.write_all(&bytes)?;
+        self.data_len = data_len;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn save(mut self, dir: &Path, id: i64) -> std::io::Result<()> {
+        save_with(
+            dir,
+            id,
+            |file| self.write_to(file),
+            |from, to| std::fs::rename(from, to),
+        )
+    }
+
+    pub(crate) fn write_to(&mut self, file: &mut File) -> std::io::Result<()> {
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(&wav_header(self.data_len))?;
+        self.file.seek(SeekFrom::Start(0))?;
+        io::copy(&mut self.file, file)?;
+        Ok(())
+    }
 }
 
 pub fn load(dir: &Path, id: i64) -> Result<Vec<f32>, String> {
@@ -64,8 +134,14 @@ pub fn remove_all(dir: &Path) {
 }
 
 fn encode_wav(samples: &[f32]) -> Vec<u8> {
-    let data_len = (samples.len() * 2) as u32;
-    let mut out = Vec::with_capacity(44 + data_len as usize);
+    let bytes = pcm_bytes(samples);
+    let mut out = wav_header(bytes.len() as u32);
+    out.extend(bytes);
+    out
+}
+
+fn wav_header(data_len: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(44);
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&(36 + data_len).to_le_bytes());
     out.extend_from_slice(b"WAVE");
@@ -79,6 +155,11 @@ fn encode_wav(samples: &[f32]) -> Vec<u8> {
     out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
+    out
+}
+
+fn pcm_bytes(samples: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len() * 2);
     for sample in samples {
         let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
         out.extend_from_slice(&value.to_le_bytes());
@@ -143,6 +224,19 @@ mod tests {
     fn loud_samples_are_clipped() {
         let decoded = decode_wav(&encode_wav(&[2.0, -2.0])).unwrap();
         assert_eq!(decoded, vec![1.0, -1.0]);
+    }
+
+    #[test]
+    fn long_recording_wav_contains_every_chunk_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut audio = LongAudio::new().unwrap();
+        audio.append(&[-0.5, 0.0]).unwrap();
+        audio.append(&[0.5, 1.0]).unwrap();
+        audio.save(dir.path(), 1).unwrap();
+        assert_eq!(
+            read_bytes(dir.path(), 1).unwrap(),
+            encode_wav(&[-0.5, 0.0, 0.5, 1.0])
+        );
     }
 
     #[test]

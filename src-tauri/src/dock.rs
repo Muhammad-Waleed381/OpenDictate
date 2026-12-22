@@ -1,13 +1,17 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
-pub const DOCK_SIZE: f64 = 29.0;
+pub const DOCK_SIZE: f64 = 40.0;
 const MARGIN: f64 = 16.0;
 const TOLERANCE: i32 = 2;
 
 static LAST_ASSERT_MS: AtomicU64 = AtomicU64::new(0);
 static CAPTION_WIDTH: AtomicU32 = AtomicU32::new(0);
 static LAST_SHAPED: AtomicU32 = AtomicU32::new(0);
+static PLACE_CUSTOM: AtomicBool = AtomicBool::new(true);
+static DRAGGING: AtomicBool = AtomicBool::new(false);
+static LAST_DRAG_POSITION: Mutex<Option<PhysicalPosition<i32>>> = Mutex::new(None);
 /// True from the moment a dictation session shows a state until the dock
 /// returns to `hidden`. Only matters for the `while_dictating` visibility.
 static SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -115,11 +119,255 @@ fn calculate_position(
             (p.x, p.y, s.width, s.height)
         }
     };
-    let (x, y) = compute_coordinates(ox, oy, w, h, width, height, margin, position);
-    PhysicalPosition { x, y }
+    // Coordinates are for the visible strip, which hugs the bottom of the
+    // client area. On Linux the webview can be taller than the strip, so the
+    // hidden part above the strip must be offset out of the frame.
+    let strip = strip_height(win, PhysicalSize::new(width, height));
+    let hidden = height.saturating_sub(strip) as i32;
+    let (x, y) = compute_coordinates(ox, oy, w, h, width, strip, margin, position);
+    PhysicalPosition { x, y: y - hidden }
+}
+
+fn custom_position_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    Some(app.path().app_data_dir().ok()?.join("dock-position.json"))
+}
+
+type WorkArea = (i32, i32, u32, u32);
+
+fn monitor_work_area(monitor: &tauri::Monitor) -> WorkArea {
+    let area = monitor.work_area();
+    if area.size.width > 0 && area.size.height > 0 {
+        (
+            area.position.x,
+            area.position.y,
+            area.size.width,
+            area.size.height,
+        )
+    } else {
+        let size = monitor.size();
+        let position = monitor.position();
+        (position.x, position.y, size.width, size.height)
+    }
+}
+
+fn work_area_near(win: &WebviewWindow, point: Option<(i32, i32)>) -> Option<WorkArea> {
+    let monitor = point
+        .and_then(|(x, y)| {
+            win.monitor_from_point(f64::from(x), f64::from(y))
+                .ok()
+                .flatten()
+        })
+        .or_else(|| win.current_monitor().ok().flatten())
+        .or_else(|| win.primary_monitor().ok().flatten())?;
+    Some(monitor_work_area(&monitor))
+}
+
+/// Size of the dock's client area. On Linux `outer_size` includes the
+/// window manager's invisible frame extents (a 36 px top shadow under
+/// GNOME/XWayland), while `set_position` and `inner_position` both use the
+/// client origin. Keep every placement calculation in that same space.
+fn window_size(win: &WebviewWindow, fallback_width: u32) -> PhysicalSize<u32> {
+    win.inner_size().unwrap_or(PhysicalSize {
+        width: fallback_width,
+        height: DOCK_SIZE as u32,
+    })
+}
+
+// Linux window managers can allocate more than the strip height requested by the
+// webview. Only the bottom strip is visible and accepts mouse input.
+fn strip_height(win: &WebviewWindow, size: PhysicalSize<u32>) -> u32 {
+    let scale = win.scale_factor().unwrap_or(1.0);
+    size.height.min((DOCK_SIZE * scale).round() as u32)
+}
+
+/// Clamps a window position so its visible strip stays inside the work area.
+/// The window can extend above the strip on Linux, where the window manager
+/// gives the webview extra hidden height.
+fn clamp_window_position(
+    raw: PhysicalPosition<i32>,
+    area: WorkArea,
+    win_size: PhysicalSize<u32>,
+    strip: u32,
+) -> PhysicalPosition<i32> {
+    let (ox, oy, width, height) = area;
+    let hidden = win_size.height.saturating_sub(strip) as i32;
+    let max_x = ox + width.saturating_sub(win_size.width) as i32;
+    let max_strip_y = oy + height.saturating_sub(strip) as i32;
+    let x = raw.x.clamp(ox, max_x.max(ox));
+    let strip_y = (raw.y + hidden).clamp(oy, max_strip_y.max(oy));
+    PhysicalPosition::new(x, strip_y - hidden)
+}
+
+fn strip_point(
+    position: PhysicalPosition<i32>,
+    win_size: PhysicalSize<u32>,
+    strip: u32,
+) -> (i32, i32) {
+    (
+        position.x,
+        position.y + win_size.height.saturating_sub(strip) as i32,
+    )
+}
+
+fn restore_custom_position(
+    win: &WebviewWindow,
+    size: PhysicalSize<u32>,
+    point: (i32, i32),
+) -> Option<PhysicalPosition<i32>> {
+    let monitor = win
+        .monitor_from_point(f64::from(point.0), f64::from(point.1))
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten())?;
+    let area = monitor_work_area(&monitor);
+    let strip = strip_height(win, size);
+    let hidden = size.height.saturating_sub(strip) as i32;
+    let raw = PhysicalPosition::new(point.0, point.1 - hidden);
+    Some(clamp_window_position(raw, area, size, strip))
+}
+
+#[tauri::command]
+pub fn move_dock(
+    window: WebviewWindow,
+    grab: (f64, f64),
+    touch: Option<(f64, f64)>,
+) -> Result<(), String> {
+    if window.label() != "dock" {
+        return Err("only the dock can be dragged".into());
+    }
+    let scale = window.scale_factor().map_err(|error| error.to_string())?;
+    let cursor = match touch {
+        Some((x, y)) => PhysicalPosition::new(x * scale, y * scale),
+        None => window
+            .cursor_position()
+            .map_err(|error| error.to_string())?,
+    };
+    let raw = PhysicalPosition::new(
+        (cursor.x - grab.0 * scale).round() as i32,
+        (cursor.y - grab.1 * scale).round() as i32,
+    );
+    let size = window_size(&window, current_width());
+    let position = work_area_near(
+        &window,
+        Some((cursor.x.round() as i32, cursor.y.round() as i32)),
+    )
+    .map(|area| clamp_window_position(raw, area, size, strip_height(&window, size)))
+    .unwrap_or(raw);
+    if let Ok(mut last) = LAST_DRAG_POSITION.lock() {
+        *last = Some(position);
+    }
+    DRAGGING.store(true, Ordering::Relaxed);
+    PLACE_CUSTOM.store(false, Ordering::Relaxed);
+    window
+        .set_position(position)
+        .map_err(|error| error.to_string())
+}
+
+fn write_custom_position(path: &std::path::Path, point: (i32, i32)) -> std::io::Result<()> {
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, format!("[{},{}]", point.0, point.1))
+        .and_then(|()| std::fs::rename(&temporary, path))
+}
+
+/// Promotes a preset to `custom` after the first drag, saving the setting
+/// before announcing it so a failed save leaves the preset untouched.
+fn promote_dock_to_custom(app: &AppHandle, state: &crate::state::AppState) -> Result<(), String> {
+    let _update = state
+        .sessions
+        .settings_update
+        .lock()
+        .map_err(|error| error.to_string())?;
+    let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
+    if settings.dock_position == "custom" {
+        return Ok(());
+    }
+    let mut next = settings.clone();
+    next.dock_position = "custom".to_string();
+    {
+        let conn = state.db.lock().map_err(|error| error.to_string())?;
+        crate::db::save_settings(&conn, &next).map_err(|error| error.to_string())?;
+    }
+    *settings = next;
+    drop(settings);
+    let _ = app.emit("dock-position", "custom".to_string());
+    let _ = app.emit("settings-changed", serde_json::json!({}));
+    Ok(())
+}
+
+fn finish_drag_inner(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    state: &crate::state::AppState,
+    shift: f64,
+) -> Result<(), String> {
+    let scale = window.scale_factor().map_err(|error| error.to_string())?;
+    let size = window_size(window, current_width());
+    let strip = strip_height(window, size);
+    let base = LAST_DRAG_POSITION
+        .lock()
+        .ok()
+        .and_then(|last| *last)
+        .or_else(|| window.inner_position().ok())
+        .ok_or_else(|| "could not read the dock position".to_string())?;
+    let already_custom = state
+        .settings
+        .lock()
+        .map_err(|error| error.to_string())?
+        .dock_position
+        == "custom";
+    // The frontend supplies the horizontal correction that keeps the strip
+    // still when its CSS alignment switches from a preset to centred custom.
+    let raw = if already_custom {
+        base
+    } else {
+        PhysicalPosition::new(base.x + (shift * scale).round() as i32, base.y)
+    };
+    let hidden = size.height.saturating_sub(strip) as i32;
+    let lookup = (
+        raw.x + size.width as i32 / 2,
+        raw.y + hidden + strip as i32 / 2,
+    );
+    let position = work_area_near(window, Some(lookup))
+        .map(|area| clamp_window_position(raw, area, size, strip))
+        .unwrap_or(raw);
+    if let Ok(mut last) = LAST_DRAG_POSITION.lock() {
+        *last = Some(position);
+    }
+    PLACE_CUSTOM.store(false, Ordering::Relaxed);
+    window
+        .set_position(position)
+        .map_err(|error| error.to_string())?;
+    let saved_point = strip_point(position, size, strip);
+    let path = custom_position_path(app)
+        .ok_or_else(|| "could not locate the dock settings".to_string())?;
+    write_custom_position(&path, saved_point).map_err(|error| error.to_string())?;
+    if !already_custom {
+        promote_dock_to_custom(app, state)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn finish_dock_drag(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: tauri::State<'_, crate::state::AppState>,
+    shift: f64,
+) -> Result<(), String> {
+    if window.label() != "dock" {
+        return Err("only the dock can be dragged".into());
+    }
+    let result = finish_drag_inner(&app, &window, state.inner(), shift);
+    DRAGGING.store(false, Ordering::Relaxed);
+    result
 }
 
 pub fn reposition(app: &AppHandle) {
+    DRAGGING.store(false, Ordering::Relaxed);
+    if let Ok(mut last) = LAST_DRAG_POSITION.lock() {
+        *last = None;
+    }
+    PLACE_CUSTOM.store(true, Ordering::Relaxed);
     LAST_ASSERT_MS.store(0, Ordering::Relaxed);
     apply_dock_size(app);
     enforce(app);
@@ -129,7 +377,44 @@ pub fn init(app: &AppHandle) {
     if let Some(win) = window(app) {
         let _ = win.set_always_on_top(true);
         #[cfg(target_os = "linux")]
-        make_non_focusable(app);
+        {
+            make_non_focusable(app);
+            let _ = win.with_webview(|webview| {
+                use gtk::prelude::*;
+                let webview = webview.inner();
+                // GTK can publish a 200 px minimum for its webview window.
+                // Force the configured strip size so it can reach the top edge.
+                webview.set_size_request(210, DOCK_SIZE as i32);
+                let mut widget: Option<gtk::Widget> = webview.parent();
+                while let Some(current) = widget {
+                    current.set_size_request(210, DOCK_SIZE as i32);
+                    if let Ok(gtk_window) = current.clone().downcast::<gtk::Window>() {
+                        let geom = gtk::gdk::Geometry::new(
+                            210,
+                            DOCK_SIZE as i32,
+                            210,
+                            DOCK_SIZE as i32,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0.0,
+                            0.0,
+                            gtk::gdk::Gravity::NorthWest,
+                        );
+                        gtk_window.set_geometry_hints(
+                            None::<&gtk::Window>,
+                            Some(&geom),
+                            gtk::gdk::WindowHints::MIN_SIZE | gtk::gdk::WindowHints::MAX_SIZE,
+                        );
+                        gtk_window.resize(210, DOCK_SIZE as i32);
+                        break;
+                    }
+                    widget = current.parent();
+                }
+            });
+        }
+        let _ = win.set_size(tauri::LogicalSize::new(210.0, DOCK_SIZE));
         if should_show(app) {
             show_if_hidden(&win);
         } else {
@@ -212,11 +497,17 @@ fn shape_input(app: &AppHandle) {
             if w <= 0 || h <= 0 {
                 return;
             }
-            let key = ((w as u32) << 16) | (h as u32);
+            // Idle content occupies only the bottom 29 logical pixels.
+            let strip = if SESSION_ACTIVE.load(Ordering::Relaxed) {
+                DOCK_SIZE as i32
+            } else {
+                29
+            }
+            .min(h);
+            let key = ((w as u32) << 20) | ((h as u32) << 8) | strip as u32;
             if LAST_SHAPED.load(Ordering::Relaxed) == key {
                 return;
             }
-            let strip = DOCK_SIZE as i32;
             let rect = RectangleInt::new(0, h - strip, w, strip);
             let region = Region::create_rectangle(&rect);
             gtk_window.input_shape_combine_region(Some(&region));
@@ -241,7 +532,7 @@ pub fn ensure(app: &AppHandle) {
 }
 
 /// Parks the dock at the configured anchor position. The window size is constrained
-/// by the config (min/max 210x29) and WebKit's natural height request; the
+/// by the config (min/max 210x40) and WebKit's natural height request; the
 /// pill content is aligned so it hugs the corner regardless.
 fn apply_dock_size(app: &AppHandle) {
     if let Some(win) = window(app) {
@@ -252,10 +543,10 @@ fn apply_dock_size(app: &AppHandle) {
         let width = current_width();
         let _ = win.set_always_on_top(true);
         show_if_hidden(&win);
-        let size = win.outer_size().ok().unwrap_or(PhysicalSize {
-            width,
-            height: DOCK_SIZE as u32,
-        });
+        if DRAGGING.load(Ordering::Relaxed) {
+            return;
+        }
+        let size = window_size(&win, width);
         let dock_position = app
             .try_state::<crate::state::AppState>()
             .and_then(|s| {
@@ -265,14 +556,30 @@ fn apply_dock_size(app: &AppHandle) {
                     .map(|settings| settings.dock_position.clone())
             })
             .unwrap_or_else(|| "bottom_right".to_string());
-        let target = calculate_position(&win, size.width, size.height, &dock_position);
+        let target = if dock_position == "custom" {
+            if !PLACE_CUSTOM.load(Ordering::Relaxed) {
+                return;
+            }
+            let saved = custom_position_path(app)
+                .and_then(|path| std::fs::read(path).ok())
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            saved
+                .and_then(|point| restore_custom_position(&win, size, point))
+                .unwrap_or_else(|| {
+                    calculate_position(&win, size.width, size.height, "bottom_right")
+                })
+        } else {
+            calculate_position(&win, size.width, size.height, &dock_position)
+        };
         let placed = win
-            .outer_position()
+            .inner_position()
             .ok()
             .map(|p| (p.x - target.x).abs() <= TOLERANCE && (p.y - target.y).abs() <= TOLERANCE)
             .unwrap_or(false);
         if !placed {
             let _ = win.set_position(target);
+        } else if dock_position == "custom" {
+            PLACE_CUSTOM.store(false, Ordering::Relaxed);
         }
     }
 }
@@ -359,12 +666,9 @@ fn enforce(app: &AppHandle) {
         }
         std::thread::sleep(std::time::Duration::from_millis(2000));
         if let Some(win) = window(&app) {
-            let size = win.outer_size().ok().unwrap_or(PhysicalSize {
-                width: CAPTION_STRIP_WIDTH,
-                height: DOCK_SIZE as u32,
-            });
+            let size = window_size(&win, current_width());
             let monitor = win.current_monitor().ok().flatten().map(|m| *m.size());
-            let pos = win.outer_position().ok();
+            let pos = win.inner_position().ok();
             log::info!("dock window: size={size:?} pos={pos:?} monitor={monitor:?}");
         }
     });
@@ -506,5 +810,47 @@ mod tests {
         let (x2, y2) = compute_coordinates(ox2, oy2, w2, h2, win_w, win_h, margin, "bottom_left");
         assert_eq!(x2, 60 + 16);
         assert_eq!(y2, 1080 - 29 - 16);
+    }
+
+    #[test]
+    fn drag_clamp_keeps_visible_strip_inside_work_area() {
+        let area = (0, 0, 1920, 1032);
+        let size = PhysicalSize::new(210, 200);
+        let strip = 29;
+
+        let clamped = clamp_window_position(PhysicalPosition::new(-50, -500), area, size, strip);
+        assert_eq!((clamped.x, clamped.y), (0, -171));
+
+        let clamped = clamp_window_position(PhysicalPosition::new(5000, 5000), area, size, strip);
+        assert_eq!((clamped.x, clamped.y), (1710, 832));
+
+        let inside = PhysicalPosition::new(400, 300);
+        let clamped = clamp_window_position(inside, area, size, strip);
+        assert_eq!(clamped, inside);
+    }
+
+    #[test]
+    fn drag_clamp_respects_monitor_offset_and_taskbar() {
+        let area = (-1920, 48, 1920, 1032);
+        let size = PhysicalSize::new(210, 29);
+        let strip = 29;
+
+        let clamped = clamp_window_position(PhysicalPosition::new(-5000, -5000), area, size, strip);
+        assert_eq!((clamped.x, clamped.y), (-1920, 48));
+
+        let clamped = clamp_window_position(PhysicalPosition::new(5000, 5000), area, size, strip);
+        assert_eq!((clamped.x, clamped.y), (-210, 1051));
+    }
+
+    #[test]
+    fn strip_point_round_trips_linux_hidden_height_and_restore_clamp() {
+        let size = PhysicalSize::new(210, 200);
+        let strip = 29;
+        let window = PhysicalPosition::new(300, -171);
+        assert_eq!(strip_point(window, size, strip), (300, 0));
+
+        let area = (0, 0, 1920, 1032);
+        let restored = clamp_window_position(PhysicalPosition::new(300, -171), area, size, strip);
+        assert_eq!(restored, window);
     }
 }

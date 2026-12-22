@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useStore } from "@/lib/store";
+import { useModelCatalog, useStore } from "@/lib/store";
 import * as api from "@/lib/api";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { Input } from "@/components/ui/input";
@@ -280,6 +280,7 @@ function ReprocessDialog({
   const catalog = useStore((s) => s.catalog);
   const current = useStore((s) => s.settings?.stt_model);
   const [model, setModel] = useState(CURRENT_MODEL);
+  useModelCatalog(entry !== null);
   const [working, setWorking] = useState(false);
   useEffect(() => {
     if (entry) setModel(CURRENT_MODEL);
@@ -356,6 +357,7 @@ function ReprocessDialog({
 
 export function HistoryTab() {
   const history = useStore((s) => s.history);
+  const historyRevision = useStore((s) => s.historyRevision);
   const hydrated = useStore((s) => s.hydrated);
   const dictionary = useStore((s) => s.dictionary);
   const hotkey = formatHotkey(useStore((s) => s.settings?.hotkey) ?? DEFAULT_HOTKEY);
@@ -410,7 +412,7 @@ export function HistoryTab() {
       current = false;
       window.clearTimeout(timer);
     };
-  }, [trimmedQuery, searchRun]);
+  }, [trimmedQuery, searchRun, historyRevision]);
 
   const filtered = useMemo(() => {
     if (!trimmedQuery) return loaded;

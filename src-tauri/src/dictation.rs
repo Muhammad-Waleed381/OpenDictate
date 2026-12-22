@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use opendictate_core::audio::headset::{headset_in_use, Headset};
@@ -12,14 +12,14 @@ use opendictate_core::stt::models;
 use opendictate_core::stt::streaming::StreamingRecognizer;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::recording_queue::RecordingQueue;
 use crate::session::{submit_after_insert, NoiseGate, SpeechBuffer, WorkToken};
-use crate::state::{AppState, HistoryEntry, StreamingPipe, TranscriptResult};
+use crate::state::{AppState, HistoryChange, HistoryEntry, KeptAudio, StreamingPipe, TranscriptResult};
 use crate::{db, dock, inject, notify};
 
 const MAX_OFFLINE_SAMPLES: usize = 110 * 16_000;
 /// A manual recording that reaches this length has its front, up to a quiet
-/// moment, transcribed in the background while the user keeps talking. A
-/// recording then has no length limit, and the capture buffer never fills.
+/// moment, transcribed in the background while the user keeps talking.
 const LONG_RECORDING_PART_SAMPLES: usize = 60 * 16_000;
 const CONTINUOUS_BACKLOG: usize = 2;
 const MIC_RETRY_INTERVAL: Duration = Duration::from_secs(2);
@@ -33,8 +33,10 @@ pub struct QueuedAudio {
 
 /// The parts of a long manual recording handed to a background decoder.
 pub struct LongRecording {
-    sender: mpsc::Sender<Vec<f32>>,
-    worker: std::thread::JoinHandle<Result<EarlierParts, String>>,
+    wake: mpsc::SyncSender<()>,
+    queue: Arc<Mutex<RecordingQueue>>,
+    worker: std::thread::JoinHandle<EarlierParts>,
+    unqueued: Vec<f32>,
 }
 
 /// What the background decoder made of the parts it was given.
@@ -42,113 +44,174 @@ pub struct LongRecording {
 struct EarlierParts {
     text: String,
     duration_ms: u64,
-    /// The decoded speech, kept only when the user keeps recordings.
-    audio: Vec<f32>,
+    failure: Option<String>,
+    audio: Option<crate::recordings::LongAudio>,
+    audio_failure: Option<String>,
 }
 
 impl LongRecording {
     /// Waits for every part already handed over and returns their text.
-    fn finish(self) -> Result<EarlierParts, String> {
-        drop(self.sender);
-        self.worker
+    fn finish(self) -> Result<(EarlierParts, Vec<f32>), String> {
+        drop(self.wake);
+        let parts = self
+            .worker
             .join()
-            .map_err(|_| "transcribing the start of the recording failed".to_string())?
+            .map_err(|_| "transcribing the start of the recording failed".to_string())?;
+        Ok((parts, self.unqueued))
     }
 }
 
 fn spawn_long_recording(app: &AppHandle, token: WorkToken) -> Result<LongRecording, String> {
-    let (sender, receiver) = mpsc::channel::<Vec<f32>>();
+    let (wake, receiver) = mpsc::sync_channel(1);
+    let queue = Arc::new(Mutex::new(RecordingQueue::default()));
+    let worker_queue = Arc::clone(&queue);
     let app = app.clone();
     let worker = std::thread::Builder::new()
         .name("opendictate-long-recording".into())
         .spawn(move || {
             let state = state_from_app(&app);
             let mut parts = EarlierParts::default();
-            let mut failure = None;
-            // Keeps receiving after a failure, so the capture side never blocks.
-            while let Ok(audio) = receiver.recv() {
-                if failure.is_some() {
-                    continue;
-                }
-                if let Err(error) = decode_part(&state, token, &audio, &mut parts) {
-                    failure = Some(error);
+            if state.settings.lock().map(|s| s.keep_audio).unwrap_or(false) {
+                match crate::recordings::LongAudio::new() {
+                    Ok(audio) => parts.audio = Some(audio),
+                    Err(error) => parts.audio_failure = Some(error.to_string()),
                 }
             }
-            match failure {
-                Some(error) => Err(error),
-                None => Ok(parts),
+            while receiver.recv().is_ok() {
+                while work_current(&state, token) {
+                    let next = worker_queue
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .pop();
+                    match next {
+                        Ok(Some(audio)) => decode_part(&state, token, &audio, &mut parts),
+                        Ok(None) => break,
+                        Err(error) => {
+                            parts.failure.get_or_insert_with(|| error.to_string());
+                            return parts;
+                        }
+                    }
+                }
             }
+            parts
         })
         .map_err(|e| format!("failed to start long-recording transcription: {e}"))?;
-    Ok(LongRecording { sender, worker })
+    Ok(LongRecording {
+        wake,
+        queue,
+        worker,
+        unqueued: Vec::new(),
+    })
 }
 
-fn decode_part(
-    state: &AppState,
-    token: WorkToken,
-    audio: &[f32],
-    parts: &mut EarlierParts,
-) -> Result<(), String> {
-    ensure_current(state, token)?;
-    let _inference = state.sessions.inference.lock().map_err(|e| e.to_string())?;
-    ensure_current(state, token)?;
-    let speech = speech_audio(state, audio, false)?;
-    if speech.is_empty() {
-        return Ok(());
+fn decode_part(state: &AppState, token: WorkToken, audio: &[f32], parts: &mut EarlierParts) {
+    if let Some(kept) = parts.audio.as_mut() {
+        if let Err(error) = kept.append(audio) {
+            parts.audio = None;
+            parts.audio_failure = Some(error.to_string());
+        }
     }
-    let raw = transcribe_utterance(state, &speech)?;
-    parts.text = join_parts(&parts.text, &raw);
-    parts.duration_ms += speech.len() as u64 * 1000 / 16_000;
-    if token.handsfree_generation.is_none()
-        && state.settings.lock().map(|s| s.keep_audio).unwrap_or(false)
-    {
-        parts.audio.extend_from_slice(&speech);
-    }
-    Ok(())
+    let result = (|| -> Result<_, String> {
+        ensure_current(state, token)?;
+        let _inference = state.sessions.inference.lock().map_err(|e| e.to_string())?;
+        ensure_current(state, token)?;
+        let speech = speech_audio(state, audio, false)?;
+        let raw = if speech.is_empty() {
+            String::new()
+        } else {
+            transcribe_utterance(state, &speech)?
+        };
+        Ok((raw, speech.len() as u64 * 1000 / 16_000))
+    })();
+    parts.add_result(result);
 }
 
-/// Joins the text of two consecutive parts of one recording.
-fn join_parts(earlier: &str, later: &str) -> String {
-    match (earlier.trim(), later.trim()) {
-        ("", later) => later.to_string(),
-        (earlier, "") => earlier.to_string(),
-        (earlier, later) => format!("{earlier} {later}"),
+impl EarlierParts {
+    fn add_result(&mut self, result: Result<(String, u64), String>) {
+        match result {
+            Ok((text, duration_ms)) => {
+                let text = text.trim();
+                if !text.is_empty() {
+                    if !self.text.is_empty() {
+                        self.text.push(' ');
+                    }
+                    self.text.push_str(text);
+                }
+                self.duration_ms += duration_ms;
+            }
+            Err(error) => {
+                self.failure.get_or_insert(error);
+            }
+        }
     }
 }
 
 /// Hands the front of a long manual recording to the background decoder.
-/// False when that is not possible, so the caller falls back to ending the
-/// recording before the capture buffer fills.
-fn hand_off_long_part(app: &AppHandle, state: &AppState, token: WorkToken) -> bool {
+/// An error asks the caller to finish the current recording with its tail.
+fn hand_off_long_part(app: &AppHandle, state: &AppState, token: WorkToken) -> Result<(), String> {
     // Under the transition lock, a stop cannot take the recording halfway.
-    let Ok(_transition) = state.sessions.transition.lock() else {
-        return false;
-    };
+    let _transition = state
+        .sessions
+        .transition
+        .lock()
+        .map_err(|e| e.to_string())?;
     if !state.sessions.current(token) || !state.user_dictation_active.load(Ordering::SeqCst) {
-        return true;
+        return Ok(());
     }
-    let Ok(mut long) = state.long_recording.lock() else {
-        return false;
-    };
+    let mut long = state.long_recording.lock().map_err(|e| e.to_string())?;
     if long.is_none() {
-        match spawn_long_recording(app, token) {
-            Ok(recording) => *long = Some(recording),
-            Err(error) => {
-                log::warn!("{error}");
-                return false;
-            }
-        }
+        *long = Some(spawn_long_recording(app, token)?);
+    }
+    let recording = long.as_mut().unwrap();
+    if recording.worker.is_finished() {
+        return Err("the transcription worker stopped".into());
     }
     let part = state.recorder.take_front_at_quiet(LONG_RECORDING_PART_SAMPLES);
     if part.is_empty() {
-        return true;
+        return Ok(());
     }
-    long.as_ref()
-        .is_some_and(|recording| recording.sender.send(part).is_ok())
+    let queued = recording
+        .queue
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(part);
+    if let Err((error, part)) = queued {
+        recording.unqueued = part;
+        return Err(format!("could not buffer more audio: {error}"));
+    }
+    match recording.wake.try_send(()) {
+        Ok(()) | Err(mpsc::TrySendError::Full(())) => Ok(()),
+        Err(mpsc::TrySendError::Disconnected(())) => Err("the transcription worker stopped".into()),
+    }
 }
 
 pub fn state_from_app(app: &AppHandle) -> tauri::State<'_, AppState> {
     app.state::<AppState>()
+}
+
+pub fn recording_status(state: &AppState) -> serde_json::Value {
+    let recording = state.user_dictation_active.load(Ordering::SeqCst);
+    let feedback = recording.then(|| {
+        if state.is_test_mode() {
+            "test"
+        } else if state.is_streaming_active() {
+            let live = state
+                .stream
+                .lock()
+                .ok()
+                .and_then(|stream| stream.as_ref().map(|pipe| pipe.live));
+            if live == Some(true) {
+                "live"
+            } else {
+                "pauses"
+            }
+        } else if state.continuous.load(Ordering::SeqCst) {
+            "pauses"
+        } else {
+            "after_stop"
+        }
+    });
+    serde_json::json!({ "recording": recording, "feedback": feedback })
 }
 
 fn selected_model_id(state: &AppState) -> String {
@@ -378,10 +441,7 @@ pub fn start(app: &AppHandle, state: &AppState, test: bool) -> Result<(), String
         spawn_caption_loop(app, state, token);
     }
     spawn_capture_guard(app, token, !streaming && !continuous, !test);
-    let _ = app.emit(
-        "recording-changed",
-        serde_json::json!({ "recording": true }),
-    );
+    let _ = app.emit("recording-changed", recording_status(state));
     // Starting from the dock's microphone button activates OpenDictate on
     // macOS. Hand the activation straight back so the application the user
     // is working in keeps the key window.
@@ -484,7 +544,14 @@ fn begin_stop_session(
     } else if handsfree && state.recorder.is_recording() {
         Ok(state.recorder.drain_buffer())
     } else {
-        state.recorder.stop().map_err(|e| e.to_string())
+        match state.recorder.stop() {
+            Ok(audio) => Ok(audio),
+            Err(error) if pending.long.is_some() => {
+                log::warn!("long recording stop failed: {error}; recovering the retained buffer");
+                Ok(state.recorder.drain_buffer())
+            }
+            Err(error) => Err(error.to_string()),
+        }
     });
     state.user_dictation_active.store(false, Ordering::SeqCst);
     *state.recording_token.lock().map_err(|e| e.to_string())? = None;
@@ -510,6 +577,14 @@ impl PendingStop {
         let token = self.token;
         let test = self.test;
         let was_streaming = self.was_streaming;
+        if let Some(long) = self.long.take() {
+            let result = finish_long_recording(app, state, token, long, self.audio.take());
+            if let Err(error) = &result {
+                report_error(app, state, token, error);
+            }
+            crate::focus::ensure_external_focus(app);
+            return result;
+        }
         let audio = match self.audio.take() {
             Some(Ok(audio)) => audio,
             Some(Err(error)) => {
@@ -558,10 +633,7 @@ impl PendingStop {
                 .recv()
                 .map_err(|_| "continuous inference worker exited".to_string())?
         } else {
-            match self.long.take().map(LongRecording::finish).transpose() {
-                Ok(earlier) => process_utterance(app, state, &audio, token, false, true, earlier),
-                Err(error) => Err(error),
-            }
+            process_utterance(app, state, &audio, token, false, true)
         };
         if test && state.sessions.current(token) {
             restore_dock(app, state);
@@ -641,9 +713,25 @@ fn spawn_capture_guard(app: &AppHandle, token: WorkToken, manual: bool, long_par
             && manual
             && long_parts
             && state.recorder.buffered_samples() >= LONG_RECORDING_PART_SAMPLES
-            && hand_off_long_part(&app, &state, token)
         {
-            continue;
+            match hand_off_long_part(&app, &state, token) {
+                Ok(()) => continue,
+                Err(error) => {
+                    log::warn!("could not continue long recording: {error}");
+                    notify::notify(
+                        "Recording stopped",
+                        "Could not buffer more audio. Finishing the audio already captured.",
+                    );
+                    let _ = app.emit(
+                        "dictation-error",
+                        serde_json::json!({
+                            "message": "Could not buffer more audio. Finishing the recording."
+                        }),
+                    );
+                    let _ = stop_session(&app, &state, Some(token));
+                    break;
+                }
+            }
         }
         if failed || (manual && state.recorder.buffered_samples() >= MAX_OFFLINE_SAMPLES) {
             if failed {
@@ -676,7 +764,7 @@ fn spawn_continuous_loop(
             while let Ok(work) = receiver.recv() {
                 let state = state_from_app(&worker_app);
                 let result =
-                    process_utterance(&worker_app, &state, &work.audio, token, true, work.finish, None);
+                    process_utterance(&worker_app, &state, &work.audio, token, true, work.finish);
                 if let Err(error) = &result {
                     report_error(&worker_app, &state, token, error);
                 }
@@ -1210,33 +1298,116 @@ fn process_utterance(
     token: WorkToken,
     continuous: bool,
     finish: bool,
-    earlier: Option<EarlierParts>,
 ) -> Result<TranscriptResult, String> {
     ensure_current(state, token)?;
     let _inference = state.sessions.inference.lock().map_err(|e| e.to_string())?;
     ensure_current(state, token)?;
     let final_audio = speech_audio(state, audio, continuous)?;
-    let earlier = earlier.unwrap_or_default();
-    if final_audio.is_empty() && earlier.text.is_empty() {
+    if final_audio.is_empty() {
         return finalize_transcript(app, state, "", 0, token, continuous, finish, "");
     }
-    let duration_ms = earlier.duration_ms + final_audio.len() as u64 * 1000 / 16_000;
+    let duration_ms = final_audio.len() as u64 * 1000 / 16_000;
     ensure_current(state, token)?;
     let keep = !continuous
         && token.handsfree_generation.is_none()
         && state.settings.lock().map(|s| s.keep_audio).unwrap_or(false);
-    *state.pending_audio.lock().map_err(|e| e.to_string())? = keep.then(|| {
-        let mut kept = earlier.audio;
-        kept.extend_from_slice(&final_audio);
-        (token, kept)
-    });
-    let raw = if final_audio.is_empty() {
-        String::new()
-    } else {
-        transcribe_utterance(state, &final_audio)?
-    };
-    let raw = join_parts(&earlier.text, &raw);
+    *state.pending_audio.lock().map_err(|e| e.to_string())? =
+        keep.then(|| (token, KeptAudio::Samples(final_audio.clone())));
+    let raw = transcribe_utterance(state, &final_audio)?;
     finalize_transcript(app, state, &raw, duration_ms, token, continuous, finish, "")
+}
+
+fn finish_long_recording(
+    app: &AppHandle,
+    state: &AppState,
+    token: WorkToken,
+    long: LongRecording,
+    tail: Option<Result<Vec<f32>, String>>,
+) -> Result<TranscriptResult, String> {
+    let (mut parts, unqueued) = long.finish()?;
+    ensure_current(state, token)?;
+    if !unqueued.is_empty() {
+        decode_part(state, token, &unqueued, &mut parts);
+    }
+    match tail {
+        Some(Ok(audio)) if !audio.is_empty() => decode_part(state, token, &audio, &mut parts),
+        Some(Err(error)) => parts.add_result(Err(error)),
+        _ => {}
+    }
+    ensure_current(state, token)?;
+
+    if !state.settings.lock().map(|s| s.keep_audio).unwrap_or(false) {
+        parts.audio = None;
+        parts.audio_failure = None;
+    }
+    if let Some(error) = parts.audio_failure {
+        log::warn!("could not keep the long recording: {error}");
+        let _ = app.emit(
+            "dictation-error",
+            serde_json::json!({
+                "message": "Could not keep the recording audio."
+            }),
+        );
+    }
+
+    if let Some(error) = parts.failure {
+        let _commit = state.sessions.commit_guard(token)?;
+        ensure_current(state, token)?;
+        if parts.text.is_empty() && parts.audio.is_none() {
+            return Err(format!("Transcription failed: {error}"));
+        }
+        // A transcript with gaps may change the meaning of a voice command.
+        // Keep it in History for review without inserting or executing it.
+        let recovered_text = !parts.text.is_empty();
+        let history_id = insert_history_entry(app, state, HistoryEntry {
+            id: 0,
+            text: parts.text,
+            created_at: db::now_timestamp(),
+            duration_ms: parts.duration_ms,
+            source: "hotkey".into(),
+            has_audio: false,
+        })?;
+        let kept_audio = parts.audio.is_some_and(|audio| {
+            match save_history_audio(app, state, history_id, KeptAudio::Long(audio)) {
+                Ok(kept) => kept,
+                Err(error) => {
+                    log::warn!("could not keep the long recording: {error}");
+                    false
+                }
+            }
+        });
+        return Err(if recovered_text {
+            format!("Transcription was incomplete. The recovered text is in History: {error}")
+        } else if kept_audio {
+            format!("Transcription failed. Reprocess the recording in History: {error}")
+        } else {
+            format!("Transcription failed: {error}")
+        });
+    }
+
+    let _inference = state.sessions.inference.lock().map_err(|e| e.to_string())?;
+    if let Some(audio) = parts.audio {
+        let _commit = state.sessions.commit_guard(token)?;
+        *state.pending_audio.lock().map_err(|e| e.to_string())? =
+            Some((token, KeptAudio::Long(audio)));
+    }
+    let result = finalize_transcript(
+        app,
+        state,
+        &parts.text,
+        parts.duration_ms,
+        token,
+        false,
+        true,
+        "",
+    );
+    // Commands, silence and failed commits may leave the temporary audio unused.
+    if let Ok(mut pending) = state.pending_audio.lock() {
+        if pending.as_ref().is_some_and(|(owner, _)| *owner == token) {
+            *pending = None;
+        }
+    }
+    result
 }
 
 /// The speech in an utterance, trimmed by VAD. A manual recording in which
@@ -2296,32 +2467,25 @@ fn commit_phrase_locked(
         return Ok(false);
     }
     *state.last_inserted.lock().map_err(|e| e.to_string())? = None;
-    let entry = HistoryEntry {
-        id: 0,
-        text: text.to_string(),
-        created_at: db::now_timestamp(),
-        duration_ms,
-        source: if continuous {
-            "continuous".into()
-        } else {
-            "hotkey".into()
-        },
-        has_audio: false,
-    };
-    let history_id = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        db::insert_history(&conn, &entry).map_err(|e| format!("failed to save transcript: {e}"))?;
-        conn.last_insert_rowid()
-    };
-    keep_recording(state, token, history_id);
-    let _ = app.emit("history-updated", serde_json::json!({}));
     let mode = insert_mode(state);
-    // Each segment is trimmed, so consecutive segments of one continuous
-    // session need a space between them ("Hello there. How are you?"). It
-    // goes before the next segment rather than after this one, so nothing is
-    // left dangling before a spoken "send" presses Enter. History keeps the
-    // segment as recognized.
+    // Preserve spacing between continuous phrases and reset it after spoken Enter.
     let pending_space = *state.continuous_tail.lock().map_err(|e| e.to_string())? == Some(token);
+    let history_id = insert_history_entry(
+        app,
+        state,
+        HistoryEntry {
+            id: 0,
+            text: text.to_string(),
+            created_at: db::now_timestamp(),
+            duration_ms,
+            source: if continuous {
+                "continuous".into()
+            } else {
+                "hotkey".into()
+            },
+            has_audio: false,
+        },
+    )?;
     let to_insert = if continuous && mode != "clipboard" {
         segment_text(text, pending_space)
     } else {
@@ -2339,6 +2503,7 @@ fn commit_phrase_locked(
             }
         })
     };
+    keep_recording(app, state, token, history_id);
     if let Err(error) = injected {
         *state.continuous_tail.lock().map_err(|e| e.to_string())? = None;
         let _ = app.emit(
@@ -2382,9 +2547,36 @@ fn commit_phrase_locked(
     Ok(inserted)
 }
 
+fn insert_history_entry(
+    app: &AppHandle,
+    state: &AppState,
+    mut entry: HistoryEntry,
+) -> Result<i64, String> {
+    let conn = state.db.lock().map_err(|e| e.to_string())?;
+    let id =
+        db::insert_history(&conn, &entry).map_err(|e| format!("failed to save transcript: {e}"))?;
+    entry.id = id;
+    let _ = app.emit("history-updated", HistoryChange::Inserted { entry });
+    Ok(id)
+}
+
+static AUDIO_SAVE_WORKERS: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+pub fn finish_audio_saves() {
+    let workers = {
+        let mut jobs = AUDIO_SAVE_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *jobs)
+    };
+    for worker in workers {
+        if worker.join().is_err() {
+            log::warn!("recording save worker panicked");
+        }
+    }
+}
+
 /// Saves the audio of this session's utterance with its history entry, when
 /// the user keeps recordings.
-fn keep_recording(state: &AppState, token: WorkToken, history_id: i64) {
+fn keep_recording(app: &AppHandle, state: &AppState, token: WorkToken, history_id: i64) {
     let audio = match state.pending_audio.lock() {
         Ok(mut pending) => match pending.take() {
             Some((owner, audio)) if owner == token => audio,
@@ -2395,9 +2587,56 @@ fn keep_recording(state: &AppState, token: WorkToken, history_id: i64) {
         },
         Err(_) => return,
     };
-    if let Err(error) = crate::recordings::save(&state.recordings_dir, history_id, &audio) {
-        log::warn!("could not keep the recording: {error}");
+    let app = app.clone();
+    let mut workers = AUDIO_SAVE_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+    workers.retain(|worker| !worker.is_finished());
+    match std::thread::Builder::new()
+        .name("opendictate-save-audio".into())
+        .spawn(move || {
+            let state = state_from_app(&app);
+            if let Err(error) = save_history_audio(&app, &state, history_id, audio) {
+                log::warn!("could not keep the recording: {error}");
+            }
+        }) {
+        Ok(worker) => workers.push(worker),
+        Err(error) => log::warn!("could not start recording save worker: {error}"),
     }
+}
+
+fn save_history_audio(
+    app: &AppHandle,
+    state: &AppState,
+    history_id: i64,
+    audio: KeptAudio,
+) -> std::io::Result<bool> {
+    let mut published = false;
+    crate::recordings::save_with(
+        &state.recordings_dir,
+        history_id,
+        |file| match audio {
+            KeptAudio::Samples(samples) => crate::recordings::write_samples(file, &samples),
+            KeptAudio::Long(mut audio) => audio.write_to(file),
+        },
+        |partial, target| {
+            // Delete/clear share this lock. A recording finishing late
+            // must not bring back a file for an entry they removed.
+            let conn = state
+                .db
+                .lock()
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            if !db::history_exists(&conn, history_id).map_err(std::io::Error::other)? {
+                return match std::fs::remove_file(partial) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    result => result,
+                };
+            }
+            std::fs::rename(partial, target)?;
+            published = true;
+            let _ = app.emit("history-updated", HistoryChange::Audio { id: history_id });
+            Ok(())
+        },
+    )?;
+    Ok(published)
 }
 
 pub fn ensure_kws_spotter(
@@ -2654,7 +2893,7 @@ pub(crate) fn start_handsfree_locked(app: &AppHandle, state: &AppState) -> Resul
                     }
                     dock::set_state(&app, "transcribing", None);
                     dock::set_caption(&app, Some("transcribing…"));
-                    match process_utterance(&app, &state, &audio, token, true, false, None) {
+                    match process_utterance(&app, &state, &audio, token, true, false) {
                         Err(error) => report_error(&app, &state, token, &error),
                         // Silence, noise, or a repeated wake phrase: nothing
                         // was inserted that would have updated the dock.
@@ -2901,11 +3140,15 @@ mod session_regressions {
     }
 
     #[test]
-    fn long_recording_parts_join_with_one_space() {
-        assert_eq!(join_parts("", " Hello there. "), "Hello there.");
-        assert_eq!(join_parts("First part.", ""), "First part.");
-        assert_eq!(join_parts("First part. ", " second part"), "First part. second part");
-        assert_eq!(join_parts(" ", " "), "");
+    fn long_recording_keeps_text_before_and_after_a_failed_part() {
+        let mut parts = EarlierParts::default();
+        parts.add_result(Ok((" First part. ".into(), 1000)));
+        parts.add_result(Err("decoder failed".into()));
+        parts.add_result(Ok((" ".into(), 0)));
+        parts.add_result(Ok((" Final part. ".into(), 2000)));
+        assert_eq!(parts.text, "First part. Final part.");
+        assert_eq!(parts.duration_ms, 3000);
+        assert_eq!(parts.failure.as_deref(), Some("decoder failed"));
     }
 
     #[test]

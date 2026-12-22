@@ -347,8 +347,33 @@ impl StreamingRecognizer {
     /// [`benchmark_rtf`] with an explicit sherpa `model_type` (see
     /// [`new_for`]).
     pub fn benchmark_rtf_for(model_dir: &Path, model_type: Option<&str>) -> Result<f32> {
+        Self::benchmark_rtf_while(model_dir, model_type, || true)
+            .map(|rtf| rtf.expect("an unconditional benchmark runs to completion"))
+    }
+
+    /// Cache key independent of the desktop app version.
+    pub fn benchmark_key(model_dir: &Path) -> Result<String> {
+        let model = super::models::model_file_fingerprint(model_dir)?;
+        Ok(format!(
+            "rtf-v1:{model:016x}:{}:{}:{}:{}",
+            sherpa_onnx::version(),
+            sherpa_onnx::onnxruntime_version(),
+            super::cpu::optimal_streaming_threads(),
+            super::cpu::benchmark_cpu_key(),
+        ))
+    }
+
+    /// Returns early if foreground inference needs the CPU.
+    pub fn benchmark_rtf_while(
+        model_dir: &Path,
+        model_type: Option<&str>,
+        keep_running: impl Fn() -> bool,
+    ) -> Result<Option<f32>> {
         const BENCH_SECONDS: f32 = 3.0;
         const SAMPLES_PER_CHUNK: usize = 1600; // 100 ms
+        if !keep_running() {
+            return Ok(None);
+        }
         let recognizer = Self::new_for(model_dir, model_type)?;
         let session = recognizer.create_session(None);
 
@@ -367,13 +392,16 @@ impl StreamingRecognizer {
         let chunks = (BENCH_SECONDS * SAMPLE_RATE as f32) as usize / SAMPLES_PER_CHUNK;
         let started = std::time::Instant::now();
         for _ in 0..chunks {
+            if !keep_running() {
+                return Ok(None);
+            }
             make_chunk(&mut chunk);
             recognizer.accept(&session, &chunk);
             recognizer.drain(&session);
         }
         let rtf = started.elapsed().as_secs_f32() / BENCH_SECONDS;
         log::info!("streaming benchmark: {model_dir:?} rtf={rtf:.2}");
-        Ok(rtf)
+        Ok(keep_running().then_some(rtf))
     }
 
     /// Starts a fresh utterance: resets the internal stream state and the

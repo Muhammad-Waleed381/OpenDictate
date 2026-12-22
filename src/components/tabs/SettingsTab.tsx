@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { useStore } from "@/lib/store";
+import { useModelCatalog, useStore } from "@/lib/store";
 import * as api from "@/lib/api";
 import { formatHotkey, hotkeyRejection, DEFAULT_HOTKEY, DOUBLE_TAP_OPTIONS, IS_MAC, IS_LINUX, languageChoices } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -291,6 +291,7 @@ function languageName(code: string): string {
 const DOCK_SPOTS = [
   { value: "top_left", label: "Top left", spot: "top-3 left-1" },
   { value: "top_right", label: "Top right", spot: "top-3 right-1" },
+  { value: "custom", label: "Custom", spot: "top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2" },
   { value: "bottom_left", label: "Bottom left", spot: "bottom-1 left-1" },
   { value: "bottom_center", label: "Bottom center", spot: "bottom-1 left-1/2 -translate-x-1/2" },
   { value: "bottom_right", label: "Bottom right", spot: "bottom-1 right-1" },
@@ -340,6 +341,7 @@ function isLoopbackUrl(url: string): boolean {
 }
 
 export function SettingsTab() {
+  useModelCatalog();
   const mics = useStore((s) => s.mics);
   const mic = useStore((s) => s.mic);
   const settings = useStore((s) => s.settings);
@@ -1294,12 +1296,14 @@ export function SettingsTab() {
       />
       <SettingRow
         label="Dock position"
-        description={dockVisibility === "never" ? "Show the dock to choose where it sits." : "Click a spot on the screen."}
+        description={dockVisibility === "never" ? "Show the dock to choose where it sits."
+          : settings?.dock_position === "custom" ? "Drag the grip to move the dock anywhere. Its position is saved."
+          : "Drag the grip to move the dock anywhere, or choose a preset."}
         control={
           <DockPositionPicker
             value={(settings?.dock_position ?? "bottom_right") as api.DockPosition}
             onChange={handleDockPositionChange}
-            positions={DOCK_SPOTS as unknown as { value: api.DockPosition; label: string; spot: string }[]}
+            positions={DOCK_SPOTS}
             disabled={dockVisibility === "never"}
           />
         }

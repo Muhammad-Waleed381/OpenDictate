@@ -132,7 +132,7 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 - **Activity.** Words transcribed, number of dictations, day streak, best day, average speed compared with typing, and a year-long heatmap.
 
 ### Comfort and control
-- **Dock visibility.** Show the dock always, only while dictating, or never. "Only while dictating" or "Never" is a good choice on OLED screens. You can also pick which corner it sits in.
+- **Dock visibility and position.** Show the dock always, only while dictating, or never. "Only while dictating" or "Never" is a good choice on OLED screens. Drag the grip to move the dock anywhere on screen, or pick a preset corner or edge in Settings; dragging from a preset switches it to Custom and remembers the spot.
 - **Terminal mode.** Set the input target to "Shell (Bash, Zsh)" and editing commands use terminal-friendly keys. Undo is turned off there, because Ctrl+Z would suspend the running program.
 - **Light, dark or system theme**, a collapsible sidebar (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>B</kbd>), optional sounds, start with your computer, and a tray menu.
 - **Private and offline.** No account, no subscription and no telemetry. After model downloads, the only automatic network call is a version check against GitHub when the app opens, which you can turn off in Settings.

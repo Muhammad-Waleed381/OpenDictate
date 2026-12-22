@@ -262,7 +262,7 @@ export function ModelCard() {
     try {
       await api.removeModel(id);
       toast.success(`Deleted ${id}`);
-      await useStore.getState().refreshAll();
+      await useStore.getState().refreshModelState();
     } catch (e) {
       toast.error(String(e));
     }

@@ -45,7 +45,7 @@ function defaultInvoke(command: string, args?: Record<string, unknown>) {
     case "models_status": return Promise.resolve({ ...status });
     case "models_catalog": return Promise.resolve(useStore.getState().catalog);
     case "get_mic": return Promise.resolve("mic");
-    case "is_recording": return Promise.resolve(false);
+    case "is_recording": return Promise.resolve({ recording: false });
     case "word_stats": return Promise.resolve(null);
     case "stop_recording": return Promise.resolve({ text: "mock transcript", duration_ms: 1200 });
     case "list_mics": return Promise.resolve([{ id: "mic", label: "Microphone" }]);
@@ -136,12 +136,28 @@ describe("model lifecycle regressions", () => {
     expect(useStore.getState().cancellingModels).toEqual([]);
   });
 
-  it("B037 refreshes status and catalog on models-ready", async () => {
+  it("B037 refreshes status and an already loaded catalog on models-ready", async () => {
+    useStore.setState({ catalog: [model("a")] });
     render(<DockApp />);
     await act(async () => {});
     emit("models-ready", { file: "a" });
     await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("models_catalog"));
     expect(ipc.invoke).toHaveBeenCalledWith("models_status");
+  });
+
+  it("loads the catalog and queues the benchmark only when Models opens", async () => {
+    window.history.replaceState(null, "", "/");
+    ipc.invoke.mockImplementation((command: string) => command === "models_catalog"
+      ? Promise.resolve([model("parakeet-unified-en-0.6b-int8-streaming-560ms", { installed: true })])
+      : defaultInvoke(command));
+    render(<MainApp />);
+    await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("models_status"));
+    expect(ipc.invoke).not.toHaveBeenCalledWith("models_catalog");
+    expect(ipc.invoke).not.toHaveBeenCalledWith("benchmark_streaming");
+    fireEvent.click(screen.getByRole("button", { name: "Models" }));
+    await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("benchmark_streaming"));
+    expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === "models_catalog")).toHaveLength(1);
+    window.history.replaceState(null, "", "/");
   });
 
   it("B039 does not advance onboarding for an unrelated installation", async () => {
@@ -450,8 +466,8 @@ describe("model lifecycle regressions", () => {
     await expect(download).resolves.toBe(false);
   });
 
-  it("opens in the light theme unless the user chose otherwise", () => {
-    expect(useTheme.getState().pref).toBe("light");
+  it("follows the system theme unless the user chose otherwise", () => {
+    expect(useTheme.getState().pref).toBe("system");
   });
 
   it("does not carry an old audio level into the next recording", () => {
@@ -504,13 +520,30 @@ describe("session and listener regressions", () => {
   });
 
   it("B006 keeps a native recording event newer than refreshAll's snapshot", async () => {
-    const snapshot = deferred<boolean>();
+    const snapshot = deferred<{ recording: boolean }>();
     ipc.invoke.mockImplementation((command: string) => command === "is_recording" ? snapshot.promise : defaultInvoke(command));
     const refresh = useStore.getState().refreshAll();
     await act(async () => {});
     act(() => useStore.getState().setRecording(true));
-    await act(async () => { snapshot.resolve(false); await refresh; });
+    await act(async () => { snapshot.resolve({ recording: false }); await refresh; });
     expect(useStore.getState().recording).toBe(true);
+  });
+
+  it("shows the native recording timing alongside live captions and resets it on stop", async () => {
+    window.history.replaceState(null, "", "/");
+    render(<MainApp />);
+    await waitFor(() => expect(listeners.get("recording-changed")?.size).toBeTruthy());
+    emit("recording-changed", { recording: true, feedback: "after_stop" });
+    emit("partial", { text: "A live caption", streaming: true });
+    expect(screen.getByText("Text appears after you stop.")).toBeInTheDocument();
+    expect(screen.getByText("“A live caption”")).toBeInTheDocument();
+
+    emit("recording-changed", { recording: false });
+    expect(screen.queryByText("Text appears after you stop.")).not.toBeInTheDocument();
+    emit("recording-changed", { recording: true, feedback: "pauses" });
+    expect(screen.getByText("Transcribing as you pause.")).toBeInTheDocument();
+    emit("recording-changed", { recording: true, feedback: "live" });
+    expect(screen.getByText("Typing as you speak.")).toBeInTheDocument();
   });
 
   it("B006 ignores an old stop result after a newer native session has opened and closed", async () => {
@@ -1073,6 +1106,21 @@ describe("review 2026-12 regressions", () => {
     expect(await screen.findByText("Mic working")).toBeInTheDocument();
   });
 
+  it("applies history and audio changes without reloading the page, and batches stats", async () => {
+    window.history.replaceState(null, "", "/");
+    render(<MainApp />);
+    await act(async () => {});
+    ipc.invoke.mockClear();
+    const entry = { id: 7, text: "dictation", created_at: "1", duration_ms: 1000, source: "hotkey" };
+    emit("history-updated", { kind: "inserted", entry });
+    emit("history-updated", { kind: "audio", id: 7 });
+    emit("history-updated", { kind: "inserted", entry: { ...entry, id: 8 } });
+    expect(useStore.getState().history).toEqual([{ ...entry, id: 8 }, { ...entry, has_audio: true }]);
+    expect(ipc.invoke).not.toHaveBeenCalledWith("get_history");
+    await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("word_stats"), { timeout: 2000 });
+    expect(ipc.invoke.mock.calls.filter(([cmd]) => cmd === "word_stats")).toHaveLength(1);
+  });
+
   describe("refreshAll", () => {
     const entry = { id: 7, text: "deleted since", created_at: "1", duration_ms: 0, source: "dictate" };
 
@@ -1235,18 +1283,33 @@ describe("review 2026-12 regressions", () => {
       expect(screen.getByText("GPU mode").nextElementSibling).toHaveTextContent("Auto");
     });
 
-    it("refreshes the model status after a transcription", async () => {
+    it("refreshes the model status when the backend reports a status change", async () => {
       window.history.replaceState(null, "", "/");
       render(<MainApp />);
       await act(async () => {});
       ipc.invoke.mockClear();
-      emit("transcript", { text: "hello", injected: true });
+      emit("models-status-changed", {});
       await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("models_status"));
     });
   });
 });
 
 describe("cancel, clipboard and local polish", () => {
+  it("shows recording time with captions, then reports a recovered transcript", () => {
+    useStore.setState({ recording: true, partial: "A live caption" });
+    render(<DockButton />);
+    expect(screen.getByText("Rec")).toBeInTheDocument();
+    expect(screen.getByText("A live caption")).toBeInTheDocument();
+    expect(screen.getByLabelText("Elapsed 00:00")).toBeInTheDocument();
+    act(() => useStore.getState().setOverlayState({ state: "transcribing" }));
+    expect(screen.getByRole("status")).toHaveTextContent("Transcribing");
+    act(() => {
+      useStore.getState().setRecording(false);
+      useStore.getState().setOverlayState({ state: "error", message: "The recovered text is in History." });
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Saved to History");
+  });
+
   it("cancels from the dock while recording", async () => {
     useStore.setState({ recording: true, partial: "recording…" });
     render(<DockButton />);
@@ -1274,6 +1337,63 @@ describe("cancel, clipboard and local polish", () => {
     render(<SettingsTab />);
     fireEvent.click(screen.getByRole("switch", { name: "Keep my clipboard" }));
     await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("set_settings", { settings: { restore_clipboard: false } }));
+  });
+});
+
+describe("dock dragging", () => {
+  const rect = (left: number, width: number, height: number): DOMRect => ({
+    left, top: 0, width, height, right: left + width, bottom: height,
+    x: left, y: 0, toJSON: () => ({}),
+  });
+
+  it("drags the dock from a preset and shifts the window when promoting to custom", async () => {
+    useStore.setState({ settings: { ...settings, dock_position: "bottom_right" } });
+    render(<DockButton />);
+    const grip = screen.getByTitle("Drag dock");
+    const strip = grip.closest("[data-dock-drag]") as HTMLElement;
+    const container = strip.parentElement as HTMLElement;
+    // bottom_right puts a 100 px strip at the right edge of the 210 px window.
+    container.getBoundingClientRect = () => rect(0, 210, 29);
+    strip.getBoundingClientRect = () => rect(106, 100, 25);
+    const pointer = { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0 };
+    fireEvent.pointerDown(grip, { ...pointer, clientX: 10, clientY: 12, screenX: 500, screenY: 700 });
+    fireEvent.pointerMove(container, { ...pointer, clientX: -40, clientY: -48, screenX: 450, screenY: 640 });
+    fireEvent.pointerUp(container, { ...pointer, clientX: -40, clientY: -48, screenX: 450, screenY: 640 });
+    await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("finish_dock_drag", { shift: 51 }));
+    expect(ipc.invoke).toHaveBeenCalledWith("move_dock", { grab: [10, 12], touch: null });
+  });
+
+  it("drags a custom dock with touch coordinates and finishes without a shift", async () => {
+    useStore.setState({ settings: { ...settings, dock_position: "custom" } });
+    render(<DockButton />);
+    const grip = screen.getByTitle("Drag dock");
+    const strip = grip.closest("[data-dock-drag]") as HTMLElement;
+    const container = strip.parentElement as HTMLElement;
+    const pointer = { pointerId: 2, pointerType: "touch", isPrimary: true, button: 0 };
+    fireEvent.pointerDown(grip, { ...pointer, clientX: 20, clientY: 14, screenX: 300, screenY: 400 });
+    fireEvent.pointerMove(container, { ...pointer, clientX: 60, clientY: -31, screenX: 340, screenY: 355 });
+    fireEvent.pointerUp(container, { ...pointer, clientX: 70, clientY: -41, screenX: 350, screenY: 345 });
+    await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("finish_dock_drag", { shift: 0 }));
+    const moves = ipc.invoke.mock.calls.filter(([command]) => command === "move_dock");
+    expect(moves[0]).toEqual(["move_dock", { grab: [20, 14], touch: [340, 355] }]);
+    expect(moves[moves.length - 1]).toEqual(["move_dock", { grab: [20, 14], touch: [350, 345] }]);
+  });
+
+  it("does not start a drag from a control button or a tap without movement", () => {
+    render(<DockButton />);
+    const grip = screen.getByTitle("Drag dock");
+    const strip = grip.closest("[data-dock-drag]") as HTMLElement;
+    const container = strip.parentElement as HTMLElement;
+    const pointer = { pointerId: 3, pointerType: "mouse", isPrimary: true, button: 0 };
+    const start = screen.getByRole("button", { name: "Start recording" });
+    fireEvent.pointerDown(start, { ...pointer, clientX: 20, clientY: 14, screenX: 300, screenY: 400 });
+    fireEvent.pointerMove(container, { ...pointer, clientX: 60, clientY: 60, screenX: 340, screenY: 446 });
+    fireEvent.pointerUp(container, { ...pointer, clientX: 60, clientY: 60, screenX: 340, screenY: 446 });
+    fireEvent.pointerDown(grip, { ...pointer, clientX: 20, clientY: 14, screenX: 300, screenY: 400 });
+    fireEvent.pointerUp(grip, { ...pointer, clientX: 21, clientY: 15, screenX: 301, screenY: 401 });
+    const moves = ipc.invoke.mock.calls.filter(([command]) =>
+      command === "move_dock" || command === "finish_dock_drag");
+    expect(moves).toEqual([]);
   });
 });
 

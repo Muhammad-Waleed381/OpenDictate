@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useStore } from "@/lib/store";
+import { selectCurrentModel, useStore } from "@/lib/store";
 import * as api from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -67,7 +67,7 @@ function ReadyStrip() {
   const recordingBusy = useStore((s) => s.recordingBusy);
   const recordingMode = useStore((s) => s.recordingMode);
   const settings = useStore((s) => s.settings);
-  const catalog = useStore((s) => s.catalog);
+  const activeModel = useStore(selectCurrentModel);
   const modelProgress = useStore((s) => s.modelProgress);
   const modelDownloads = useStore((s) => s.modelDownloads);
   const cancellingModels = useStore((s) => s.cancellingModels);
@@ -87,7 +87,6 @@ function ReadyStrip() {
     };
   }, []);
 
-  const activeModel = catalog.find((m) => m.id === settings?.stt_model);
   const downloading = !!activeModel && modelDownloads.includes(activeModel.id);
   const cancelling = !!activeModel && cancellingModels.includes(activeModel.id);
   const progress = activeModel
@@ -333,12 +332,12 @@ function DictationStage() {
   const { recording, busy, toggle } = useRecording();
   const partial = useStore((s) => s.partial);
   const settings = useStore((s) => s.settings);
-  const catalog = useStore((s) => s.catalog);
+  const activeModel = useStore(selectCurrentModel);
   const recordingMode = useStore((s) => s.recordingMode);
+  const feedback = useStore((s) => s.recordingFeedback);
   const live = recording && recordingMode !== "test";
   const bars = useLevelHistory(recording);
-  const activeModel = catalog.find((m) => m.id === settings?.stt_model);
-  const needsModel = catalog.length > 0 && !activeModel?.installed;
+  const needsModel = !!activeModel && !activeModel.installed;
   const hotkey = formatHotkey(settings?.hotkey ?? DEFAULT_HOTKEY);
 
   // After a dictation lands, the stage says what arrived for a moment while the
@@ -360,6 +359,10 @@ function DictationStage() {
   }, [lastResult]);
   const showLanded = landed !== null && !recording;
   const landedWords = landed ? wordCount(landed.text) : 0;
+  const recordingMessage = feedback === "live" ? "Typing as you speak."
+    : feedback === "pauses" ? "Transcribing as you pause."
+    : feedback === "after_stop" ? "Text appears after you stop."
+    : "Listening…";
 
   return (
     <section
@@ -412,17 +415,24 @@ function DictationStage() {
         ))}
       </div>
 
-      <p className={cn("min-h-6 truncate text-[15px]", live || showLanded ? "font-medium" : "text-stage-muted")} aria-live="polite">
-        {showLanded
-          ? `“${tailForDisplay(landed.text, 110)}”`
-          : partial
-          ? `“${tailForDisplay(partial, 110)}”`
-          : live
-            ? "Listening. Your words appear in the app you are using."
-            : needsModel
-              ? "Download a speech model below to start."
-              : "Speak in any app. Nothing leaves this device."}
-      </p>
+      <div>
+        <p className={cn("min-h-6 text-[15px]", live || showLanded ? "font-medium" : "text-stage-muted")} aria-live="polite">
+          {showLanded
+            ? `“${tailForDisplay(landed.text, 110)}”`
+            : live
+              ? recordingMessage
+              : partial
+                ? `“${tailForDisplay(partial, 110)}”`
+                : needsModel
+                  ? "Download a speech model below to start."
+                  : "Speak in any app. Nothing leaves this device."}
+        </p>
+        {live && partial && (
+          <p className="truncate text-[15px] font-medium" aria-live="polite">
+            “{tailForDisplay(partial, 110)}”
+          </p>
+        )}
+      </div>
 
       <div>
         <button
