@@ -3728,7 +3728,7 @@ dependencies = [
 
 [[package]]
 name = "opendictate"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "arboard",
  "chrono",
@@ -3766,7 +3766,7 @@ dependencies = [
 
 [[package]]
 name = "opendictate-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "bzip2 0.5.2",
  "chrono",
