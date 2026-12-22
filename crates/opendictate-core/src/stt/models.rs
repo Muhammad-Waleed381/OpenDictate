@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 use bzip2::read::BzDecoder;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tar::Archive;
 
 use super::engine::ModelKind;
@@ -1072,29 +1073,121 @@ fn scan_onnx_external_data(mut reader: impl Read, chunk_size: usize) -> std::io:
     Ok(locations)
 }
 
-type ExternalDataCache = HashMap<PathBuf, (u64, Option<SystemTime>, Vec<String>)>;
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+struct ModelFileIdentity {
+    len: u64,
+    modified: SystemTime,
+    created: Option<SystemTime>,
+    #[cfg(unix)]
+    inode: (u64, u64, i64, i64),
+}
+
+impl ModelFileIdentity {
+    fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let meta = std::fs::metadata(path).ok()?;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok()?,
+            created: meta.created().ok(),
+            #[cfg(unix)]
+            inode: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        })
+    }
+}
+
+/// Changes when any model file is replaced or edited, without reading weights.
+pub(crate) fn model_file_fingerprint(dir: &Path) -> std::io::Result<u64> {
+    let mut files = std::fs::read_dir(dir)?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    files.sort();
+    let mut hash = DefaultHasher::new();
+    dir.hash(&mut hash);
+    for file in files {
+        file.file_name().hash(&mut hash);
+        ModelFileIdentity::read(&file).hash(&mut hash);
+    }
+    Ok(hash.finish())
+}
+
+type ExternalDataCache = HashMap<PathBuf, (ModelFileIdentity, Vec<String>)>;
+static EXTERNAL_DATA_CACHE: OnceLock<Mutex<ExternalDataCache>> = OnceLock::new();
 
 fn cached_onnx_external_data_files(onnx_path: &Path) -> Option<Vec<String>> {
-    static CACHE: OnceLock<Mutex<ExternalDataCache>> = OnceLock::new();
-    let meta = std::fs::metadata(onnx_path).ok()?;
-    let len = meta.len();
-    let modified = meta.modified().ok();
-    let key = onnx_path.to_path_buf();
-
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let Some(identity) = ModelFileIdentity::read(onnx_path) else {
+        return onnx_external_data_files(onnx_path).ok();
+    };
+    let cache = EXTERNAL_DATA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock() {
-        if let Some((cached_len, cached_mod, refs)) = guard.get(&key) {
-            if *cached_len == len && *cached_mod == modified {
+        if let Some((cached, refs)) = guard.get(onnx_path) {
+            if *cached == identity {
                 return Some(refs.clone());
             }
         }
     }
 
-    let refs = onnx_external_data_files(onnx_path).ok()?;
+    // Keep cache records outside the installed model, where an archive
+    // cannot supply them. Version the format alongside the scanner.
+    let root = models_dir();
+    let cache_path = onnx_path.strip_prefix(&root).ok().and_then(|relative| {
+        let model = relative.components().next()?.as_os_str().to_str()?;
+        if model != DEFAULT_MODEL {
+            model_def(model)?;
+        }
+        let mut hash = DefaultHasher::new();
+        relative.hash(&mut hash);
+        Some(
+            root.join(".onnx-external-v1")
+                .join(format!("{:016x}.json", hash.finish())),
+        )
+    });
+    let persisted = cache_path.as_ref().and_then(|path| {
+        let file = File::open(path).ok()?;
+        let (key, cached, refs): (PathBuf, ModelFileIdentity, Vec<String>) =
+            serde_json::from_reader(file.take(1024 * 1024)).ok()?;
+        (key == onnx_path
+            && cached == identity
+            && refs.iter().all(|s| is_safe_relative_filename(s)))
+        .then_some(refs)
+    });
+    let refs = match persisted {
+        Some(refs) => refs,
+        None => {
+            let refs = onnx_external_data_files(onnx_path).ok()?;
+            if ModelFileIdentity::read(onnx_path).as_ref() != Some(&identity) {
+                return Some(refs);
+            }
+            if let Some(path) = cache_path.as_ref() {
+                let _ = save_external_data_cache(path, onnx_path, &identity, &refs);
+            }
+            refs
+        }
+    };
     if let Ok(mut guard) = cache.lock() {
-        guard.insert(key, (len, modified, refs.clone()));
+        guard.insert(onnx_path.to_path_buf(), (identity, refs.clone()));
     }
     Some(refs)
+}
+
+fn save_external_data_cache(
+    path: &Path,
+    onnx_path: &Path,
+    identity: &ModelFileIdentity,
+    refs: &[String],
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(path.parent().expect("cache directory"))?;
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let file = File::options().write(true).create_new(true).open(&temp)?;
+    let result = serde_json::to_writer(file, &(onnx_path, identity, refs))
+        .map_err(std::io::Error::other)
+        .and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result
 }
 
 /// Returns the first missing or empty external ONNX data filename referenced by
@@ -1371,7 +1464,12 @@ pub fn is_model_outdated(id: &str) -> bool {
     let Some(def) = model_def(id) else {
         return false;
     };
-    if def.family == Family::Vad || !is_model_installed(id) {
+    model_outdated(def, is_model_installed(id))
+}
+
+fn model_outdated(def: &ModelDef, installed: bool) -> bool {
+    let id = def.id;
+    if def.family == Family::Vad || !installed {
         return false;
     }
     if is_legacy_install(id) {
@@ -1433,30 +1531,40 @@ pub fn model_disk_bytes(id: &str) -> u64 {
 pub fn catalog() -> Vec<ModelInfo> {
     MODELS
         .iter()
-        .map(|def| ModelInfo {
-            id: def.id.to_string(),
-            name: def.name.to_string(),
-            kind: def.kind.to_string(),
-            engine_key: def.engine_key.map(|s| s.to_string()),
-            company: def.company.map(|s| s.to_string()),
-            size_bytes: def.size_bytes,
-            disk_bytes: model_disk_bytes(def.id),
-            installed: is_model_installed(def.id),
-            // transcribe.cpp needs AVX2 on x86 (see `ggml::cpu_supported`),
-            // and llama.cpp publishes servers for some platforms only.
-            available: def.available
-                && match def.family {
-                    Family::Ggml => super::ggml::cpu_supported() || is_legacy_install(def.id),
-                    Family::Llm => crate::llm::runtime_supported(),
-                    _ => true,
-                },
-            streaming: def.streaming,
-            languages: def.languages.codes.iter().map(|c| c.to_string()).collect(),
-            language_auto: def.languages.auto,
-            language_forced: def.languages.forced,
-            outdated: is_model_outdated(def.id),
-        })
+        .map(|def| model_info(def, model_disk_bytes(def.id)))
         .collect()
+}
+
+/// Selected model metadata for the Home screen. Disk usage is only needed in the full catalog.
+pub fn selected_model_info(id: &str) -> Option<ModelInfo> {
+    model_def(id).map(|def| model_info(def, 0))
+}
+
+fn model_info(def: &ModelDef, disk_bytes: u64) -> ModelInfo {
+    let installed = is_model_installed(def.id);
+    ModelInfo {
+        id: def.id.to_string(),
+        name: def.name.to_string(),
+        kind: def.kind.to_string(),
+        engine_key: def.engine_key.map(|s| s.to_string()),
+        company: def.company.map(|s| s.to_string()),
+        size_bytes: def.size_bytes,
+        disk_bytes,
+        installed,
+        // transcribe.cpp needs AVX2 on x86 (see `ggml::cpu_supported`),
+        // and llama.cpp publishes servers for some platforms only.
+        available: def.available
+            && match def.family {
+                Family::Ggml => super::ggml::cpu_supported() || is_legacy_install(def.id),
+                Family::Llm => crate::llm::runtime_supported(),
+                _ => true,
+            },
+        streaming: def.streaming,
+        languages: def.languages.codes.iter().map(|c| c.to_string()).collect(),
+        language_auto: def.languages.auto,
+        language_forced: def.languages.forced,
+        outdated: model_outdated(def, installed),
+    }
 }
 
 /// Copies `src` to `dst` without ever writing through a link that already
@@ -3266,6 +3374,47 @@ mod tests {
 
         std::fs::write(cohere_dir.join("encoder.int8.onnx.data"), vec![1u8; 16]).unwrap();
         assert!(is_model_installed(COHERE_TRANSCRIBE_MODEL_ID));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn external_data_cache_survives_a_cold_read_and_invalidates_replaced_files() {
+        let tmp = fixture("persistent-external-data");
+        let _root = TestModelRoot::new(&tmp);
+        let dir = model_dir_for(COHERE_TRANSCRIBE_MODEL_ID);
+        std::fs::create_dir_all(&dir).unwrap();
+        let onnx = dir.join("encoder.int8.onnx");
+        std::fs::write(&onnx, b"\x0a\x08location\x12\x07one.bin").unwrap();
+        assert_eq!(
+            missing_onnx_external_data(&onnx).as_deref(),
+            Some("one.bin")
+        );
+        assert_eq!(
+            std::fs::read_dir(models_dir().join(".onnx-external-v1"))
+                .unwrap()
+                .count(),
+            1
+        );
+
+        // Simulate a new process and ensure the on-disk entry is reusable.
+        EXTERNAL_DATA_CACHE
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .remove(&onnx);
+        assert_eq!(
+            missing_onnx_external_data(&onnx).as_deref(),
+            Some("one.bin")
+        );
+        std::fs::write(dir.join("one.bin"), b"weights").unwrap();
+        assert_eq!(missing_onnx_external_data(&onnx), None);
+        std::fs::write(&onnx, b"\x0a\x08location\x12\x07two.bin").unwrap();
+        assert_eq!(
+            missing_onnx_external_data(&onnx).as_deref(),
+            Some("two.bin")
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

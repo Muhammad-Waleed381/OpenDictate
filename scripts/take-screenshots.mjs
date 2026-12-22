@@ -121,11 +121,16 @@ function mockBackend(data) {
   const reply = (cmd, args) => {
     switch (cmd) {
       case "get_settings": return data.settings;
-      case "models_status": return { stt_ready: true, vad_ready: true, caption_ready: true, kws_ready: true, gpu_mode: "cpu", gpu_active: false, gpu_build: false, vulkan_build: true, active_provider: "cpu", streaming_rtf_x100: 25 };
+      case "models_status": return {
+        stt_ready: true,
+        selected_model: data.catalog.find((model) => model.id === data.settings.stt_model),
+        vad_ready: true, caption_ready: true, kws_ready: true, gpu_mode: "cpu", gpu_active: false,
+        gpu_build: false, vulkan_build: true, active_provider: "cpu", streaming_rtf_x100: 25,
+      };
       case "models_catalog": return data.catalog;
       case "list_mics": return [{ id: "default", label: "System default" }, { id: "usb", label: "Blue Yeti USB Microphone" }, { id: "builtin", label: "Built-in Audio Analog Stereo" }];
       case "get_mic": return null;
-      case "is_recording": return false;
+      case "is_recording": return { recording: false };
       case "word_stats": return data.stats;
       case "get_history": return data.history;
       case "get_history_before": return [];
@@ -226,7 +231,7 @@ async function main() {
         text: "Can you send me the Q3 numbers before Friday? I want to finish the deck over the weekend.",
         injected: true, duration_ms: 6600,
       });
-      window.__emit("recording-changed", { recording: true });
+      window.__emit("recording-changed", { recording: true, feedback: "live" });
       window.__emit("overlay-state", { state: "recording" });
       window.__emit("partial", { text: "let's move the stand-up to ten thirty tomorrow so the design review", streaming: true });
     });
@@ -254,7 +259,7 @@ async function main() {
       window.dispatchEvent(new CustomEvent("opendictate:partial", { detail: { text: "move the stand-up to ten thirty", streaming: true } }));
     });
     await pause(600);
-    await page.screenshot({ path: `${OUT}/dock.png`, omitBackground: true, clip: { x: 0, y: 26, width: 260, height: 34 } });
+    await page.screenshot({ path: `${OUT}/dock.png`, omitBackground: true, clip: { x: 0, y: 16, width: 260, height: 44 } });
     console.log(`wrote ${OUT}/dock.png`);
     await page.close();
   }

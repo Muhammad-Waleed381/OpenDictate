@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import type { LucideIcon } from "lucide-react";
 import { Activity, BookOpen, Cpu, FileText, History, House, PanelLeftClose, PanelLeftOpen, Settings } from "lucide-react";
-import { useStore } from "@/lib/store";
+import { selectCurrentModel, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { Mark } from "@/components/Mark";
 
@@ -61,7 +61,7 @@ function StatusBlock({ collapsed, onOpenModels, live }: { collapsed: boolean; on
   const recording = useStore((s) => s.recording);
   const ready = useStore((s) => s.models?.stt_ready ?? false);
   const hydrated = useStore((s) => s.hydrated);
-  const modelName = useStore((s) => s.catalog.find((m) => m.id === s.settings?.stt_model)?.name);
+  const modelName = useStore((s) => selectCurrentModel(s)?.name);
 
   const state = recording ? "Recording" : !hydrated ? "Starting" : ready ? "Ready" : "Model needed";
   const dot = recording

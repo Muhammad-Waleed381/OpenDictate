@@ -129,7 +129,7 @@ pub fn save_settings(conn: &Connection, settings: &Settings) -> rusqlite::Result
     Ok(())
 }
 
-pub fn insert_history(conn: &Connection, entry: &HistoryEntry) -> rusqlite::Result<()> {
+pub fn insert_history(conn: &Connection, entry: &HistoryEntry) -> rusqlite::Result<i64> {
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "INSERT INTO history (text, created_at, duration_ms, source) VALUES (?1, ?2, ?3, ?4)",
@@ -140,6 +140,7 @@ pub fn insert_history(conn: &Connection, entry: &HistoryEntry) -> rusqlite::Resu
             entry.source
         ],
     )?;
+    let id = tx.last_insert_rowid();
     tx.execute(
         "INSERT INTO daily_stats (day, words, sessions)
          VALUES (date(?1, 'unixepoch', 'localtime'), ?2, 1)
@@ -148,7 +149,16 @@ pub fn insert_history(conn: &Connection, entry: &HistoryEntry) -> rusqlite::Resu
              sessions = sessions + excluded.sessions",
         rusqlite::params![entry.created_at, count_words(&entry.text)],
     )?;
-    tx.commit()
+    tx.commit()?;
+    Ok(id)
+}
+
+pub fn history_exists(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM history WHERE id = ?1)",
+        [id],
+        |r| r.get(0),
+    )
 }
 
 pub fn get_history(conn: &Connection) -> rusqlite::Result<Vec<HistoryEntry>> {
@@ -448,6 +458,25 @@ mod tests {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap_or((0, 0))
+    }
+
+    #[test]
+    fn history_insert_returns_history_id_when_it_creates_a_stats_row() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        let mut entry = HistoryEntry {
+            id: 0,
+            text: "dictation".into(),
+            created_at: "1700000000".into(),
+            duration_ms: 1000,
+            source: "hotkey".into(),
+            has_audio: false,
+        };
+        insert_history(&conn, &entry).unwrap();
+        insert_history(&conn, &entry).unwrap();
+        entry.created_at = "1700172800".into();
+        let id = insert_history(&conn, &entry).unwrap();
+        assert_eq!(id, 3);
+        assert_eq!(get_history(&conn).unwrap()[0].id, id);
     }
 
     fn history_rows(conn: &Connection, texts: &[&str]) {

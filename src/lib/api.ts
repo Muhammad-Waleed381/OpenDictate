@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface ModelsStatus {
   stt_ready: boolean;
+  selected_model?: ModelInfo | null;
   vad_ready: boolean;
   caption_ready: boolean;
   kws_ready: boolean;
@@ -49,7 +50,8 @@ export type DockPosition =
   | "bottom_center"
   | "bottom_left"
   | "top_right"
-  | "top_left";
+  | "top_left"
+  | "custom";
 
 export interface Settings {
   gpu?: string;
@@ -82,7 +84,7 @@ export interface Settings {
   polish_mode: "clean" | "bullets";
   groq_api_key?: string | null;
   groq_model?: string | null;
-  dock_position?: "bottom_right" | "bottom_center" | "bottom_left" | "top_right" | "top_left";
+  dock_position?: DockPosition;
   dock_visibility?: DockVisibility;
   check_updates?: boolean;
   /** Per-application polish, used when AI voice polish is on. */
@@ -164,6 +166,11 @@ export interface HistoryEntry {
   /** The recording was kept, so it can be played or transcribed again. */
   has_audio?: boolean;
 }
+
+export type HistoryChange =
+  | { kind: "inserted"; entry: HistoryEntry }
+  | { kind: "text"; id: number; text: string }
+  | { kind: "audio"; id: number };
 
 export interface DictEntry {
   id: number;
@@ -293,6 +300,14 @@ export function getModelsStatus(): Promise<ModelsStatus> {
   return invoke<ModelsStatus>("models_status");
 }
 
+export function benchmarkStreaming(): Promise<void> {
+  return invoke<void>("benchmark_streaming");
+}
+
+export function onModelsStatusChanged(cb: () => void): Promise<UnlistenFn> {
+  return listen<unknown>("models-status-changed", cb);
+}
+
 export function getModelsCatalog(): Promise<ModelInfo[]> {
   return invoke<ModelInfo[]>("models_catalog");
 }
@@ -329,8 +344,21 @@ export function cancelRecording(): Promise<void> {
   return invoke<void>("cancel_recording");
 }
 
-export function isRecording(): Promise<boolean> {
-  return invoke<boolean>("is_recording");
+export interface RecordingStatus {
+  recording: boolean;
+  feedback?: "test" | "live" | "pauses" | "after_stop" | null;
+}
+
+export function getRecordingStatus(): Promise<RecordingStatus> {
+  return invoke<RecordingStatus>("is_recording");
+}
+
+export function moveDock(grab: [number, number], touch: [number, number] | null): Promise<void> {
+  return invoke<void>("move_dock", { grab, touch });
+}
+
+export function finishDockDrag(shift: number): Promise<void> {
+  return invoke<void>("finish_dock_drag", { shift });
 }
 
 export function getSettings(): Promise<Settings> {
@@ -536,8 +564,8 @@ export function onDictationError(
   return listen<{ message: string }>("dictation-error", (e) => cb(e.payload));
 }
 
-export function onHistoryUpdated(cb: () => void): Promise<UnlistenFn> {
-  return listen<unknown>("history-updated", () => cb());
+export function onHistoryUpdated(cb: (change: HistoryChange) => void): Promise<UnlistenFn> {
+  return listen<HistoryChange>("history-updated", (event) => cb(event.payload));
 }
 
 export function onPartial(
@@ -550,9 +578,9 @@ export function onPartial(
 /// (hotkey toggle, hold-to-talk, UI button). The frontend store's `recording`
 /// flag must mirror this or the header shows "Idle" while the hotkey records.
 export function onRecordingChanged(
-  cb: (payload: { recording: boolean }) => void
+  cb: (payload: RecordingStatus) => void
 ): Promise<UnlistenFn> {
-  return listen<{ recording: boolean }>("recording-changed", (event) =>
+  return listen<RecordingStatus>("recording-changed", (event) =>
     cb(event.payload)
   );
 }

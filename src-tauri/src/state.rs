@@ -62,7 +62,7 @@ pub struct Settings {
     /// Ask GitHub for a newer release when the app opens.
     #[serde(default = "default_check_updates")]
     pub check_updates: bool,
-    /// Last streaming benchmark, x100, and the app version that measured it.
+    /// Last streaming benchmark and fingerprint of its model, runtime and CPU.
     #[serde(default)]
     pub streaming_rtf_x100: u32,
     #[serde(default)]
@@ -288,6 +288,14 @@ pub struct HistoryEntry {
     pub has_audio: bool,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HistoryChange {
+    Inserted { entry: HistoryEntry },
+    Text { id: i64, text: String },
+    Audio { id: i64 },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DictEntry {
     pub id: i64,
@@ -303,9 +311,10 @@ pub struct SnippetEntry {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ModelsStatus {
     pub stt_ready: bool,
+    pub selected_model: Option<opendictate_core::stt::models::ModelInfo>,
     pub vad_ready: bool,
     pub caption_ready: bool,
     pub kws_ready: bool,
@@ -407,7 +416,12 @@ pub struct AppState {
 
 
 /// An utterance's audio and the session it belongs to.
-pub type PendingAudio = (crate::session::WorkToken, Vec<f32>);
+pub type PendingAudio = (crate::session::WorkToken, KeptAudio);
+
+pub enum KeptAudio {
+    Samples(Vec<f32>),
+    Long(crate::recordings::LongAudio),
+}
 
 pub struct CachedKwsEngine {
     pub wake_words: String,

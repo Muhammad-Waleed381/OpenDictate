@@ -97,6 +97,37 @@ fn physical_cores_on_host() -> usize {
     }
 }
 
+pub(crate) fn benchmark_cpu_key() -> String {
+    #[cfg(target_os = "linux")]
+    let model = std::fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|info| {
+            info.lines()
+                .filter_map(|line| line.split_once(':'))
+                .find_map(|(key, value)| {
+                    matches!(key.trim(), "model name" | "Hardware").then(|| value.trim().to_owned())
+                })
+        });
+    #[cfg(target_os = "macos")]
+    let model = std::process::Command::new("sysctl")
+        .args(["-n", "machdep.cpu.brand_string"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    #[cfg(target_os = "windows")]
+    let model = std::env::var("PROCESSOR_IDENTIFIER").ok();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    let model: Option<String> = None;
+
+    format!(
+        "{}:{}:{}",
+        std::env::consts::ARCH,
+        logical_cores(),
+        model.unwrap_or_default()
+    )
+}
+
 /// Computes the optimal intra-op STT thread count based on physical cores,
 /// scaling up to 32 threads on high-end hardware without SMT thrashing.
 /// `logical` is the number of hardware threads available to this process.

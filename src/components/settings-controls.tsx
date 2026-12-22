@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import type { ComponentType, KeyboardEvent } from "react";
-import { Check } from "lucide-react";
+import { Check, Grip } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
@@ -16,7 +16,7 @@ export function DockPositionPicker<T extends string>({
   value: T;
   onChange: (value: T) => void;
   /** In reading order: top row first. */
-  positions: { value: T; label: string; spot: string }[];
+  positions: readonly { value: T; label: string; spot: string }[];
   disabled?: boolean;
 }) {
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -67,7 +67,9 @@ export function DockPositionPicker<T extends string>({
                   position.spot,
                 )}
               >
-                <span
+                {position.value === "custom" ? (
+                  <Grip aria-hidden className={cn("size-4", selected ? "text-brand" : "text-muted-foreground")} />
+                ) : <span
                   aria-hidden
                   className={cn(
                     "block rounded-full transition-all duration-200 ease-fluid motion-reduce:transition-none",
@@ -75,7 +77,7 @@ export function DockPositionPicker<T extends string>({
                       ? "h-2.5 w-7 bg-brand shadow-[0_2px_6px_-1px_rgb(86_47_247/0.5)]"
                       : "size-2 bg-foreground/20 group-hover:h-2 group-hover:w-5 group-hover:bg-brand/45",
                   )}
-                />
+                />}
               </button>
             );
           })}

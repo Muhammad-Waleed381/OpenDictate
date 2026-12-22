@@ -25,7 +25,7 @@ The on-air colour is the lamp: if it is lit, the state is about recording. While
 
 Status lamps: lime `#C6F24E` means ready, amber `#F0C274` means a model is needed.
 
-Light is the default theme, whatever the desktop prefers; Dark and System are choices in Settings.
+System is the default theme. Light and Dark are available in Settings.
 
 ## Type
 
@@ -45,7 +45,7 @@ Light is the default theme, whatever the desktop prefers; Dark and System are ch
 
 The on-air studio. At rest the Home stage is an ink panel (violet in dark mode) with broadcast rings in the corner, the hotkey as keycaps, a rolling voice level, live captions and a glowing Record button. While recording, the stage and the sidebar both light up with the on-air colour and the sidebar's status lamp reads "On air".
 
-The floating dock is the same sign in miniature: the app icon at rest, a violet mic and caption pill while listening, a lit pink "On air" pill while recording, and an ink pill while transcribing.
+The floating dock is a compact ink pill with a grip and the app icon at rest. Drag the grip or strip to place it anywhere on screen, even from a preset corner, without the strip jumping; Settings keeps the corner and edge presets. During recording, the pill takes a pink edge and glow, a pink "Rec" label sits beside the live mic meter or tail-first caption, elapsed time, and a glowing stop control beside cancel. The strip keeps its screen anchor while showing the transcription state or result.
 
 Onboarding opens with a violet header band carrying the same rings and a pill step track.
 
@@ -58,7 +58,7 @@ A long page made quick to scan. A sticky bar of section pills sits at the top an
 - Each setting is a row: a semibold name, a one-line explanation, the control on the right. Settings a row reveals sit in a tray of the floor's colour inside that row.
 - Two to four short choices are a segmented control (a sliding raised thumb), not a dropdown. Long lists (microphones, languages, GPU modes) stay dropdowns, with a violet leading icon.
 - A choice that needs a sentence per option (the polish provider) is a row of cards; the chosen one is outlined in violet with a check.
-- The dock position is picked on a small picture of the screen.
+- The dock position is picked on a small picture of the screen, or by dragging the dock's grip to any point on the desktop.
 - The hotkey shows as keycaps. Switches carry a check on their thumb when on.
 
 ## Models

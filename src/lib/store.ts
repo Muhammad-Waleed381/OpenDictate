@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { create } from "zustand";
 import * as api from "@/lib/api";
 
@@ -18,11 +19,13 @@ interface OpenDictateStore {
   catalog: api.ModelInfo[];
   settings: api.Settings | null;
   history: api.HistoryEntry[];
+  historyRevision: number;
   dictionary: api.DictEntry[];
   snippets: api.SnippetEntry[];
   recording: boolean;
   recordingBusy: boolean;
   recordingMode: api.RecordingMode | null;
+  recordingFeedback: api.RecordingStatus["feedback"];
   recordingRevision: number;
   recordingGeneration: number;
   recordingOperation: number;
@@ -44,9 +47,11 @@ interface OpenDictateStore {
   setSettings: (settings: api.Settings) => void;
   patchSettings: (patch: Partial<api.Settings>) => void;
   setHistory: (history: api.HistoryEntry[]) => void;
+  applyHistoryChange: (change: api.HistoryChange) => void;
+  refreshHistory: () => Promise<void>;
   setDictionary: (dictionary: api.DictEntry[]) => void;
   setSnippets: (snippets: api.SnippetEntry[]) => void;
-  setRecording: (recording: boolean) => void;
+  setRecording: (recording: boolean, feedback?: api.RecordingStatus["feedback"]) => void;
   startRecording: (mode: api.RecordingMode) => Promise<boolean>;
   stopRecording: () => Promise<api.TranscriptResult | null>;
   cancelRecording: () => Promise<void>;
@@ -65,7 +70,7 @@ interface OpenDictateStore {
   downloadModel: (id: string) => Promise<boolean>;
   cancelModel: (id: string) => Promise<void>;
   finishModel: (id: string) => void;
-  refreshCatalog: () => Promise<void>;
+  refreshCatalog: (force?: boolean) => Promise<void>;
   refreshAll: () => Promise<void>;
 }
 
@@ -77,6 +82,25 @@ const refreshSequence: { issued: number; applied: Record<RefreshGroup, number> }
   applied: { settings: 0, data: 0, mics: 0 },
 };
 
+let catalogRequest: Promise<void> | undefined;
+let catalogSequence = 0;
+let historySequence = 0;
+let statsSequence = 0;
+let modelsSequence = 0;
+const HISTORY_PAGE = 500;
+
+export function selectCurrentModel(state: OpenDictateStore): api.ModelInfo | undefined {
+  const selected = state.models?.selected_model;
+  if (selected && selected.id === state.settings?.stt_model) return selected;
+  return state.catalog.find((model) => model.id === state.settings?.stt_model);
+}
+
+export function useModelCatalog(enabled = true) {
+  useEffect(() => {
+    if (enabled) useStore.getState().refreshCatalog().catch(() => {});
+  }, [enabled]);
+}
+
 export const useStore = create<OpenDictateStore>()((set, get) => ({
   level: 0,
   overlayState: null,
@@ -85,11 +109,13 @@ export const useStore = create<OpenDictateStore>()((set, get) => ({
   settings: null,
   settingsRevision: 0,
   history: [],
+  historyRevision: 0,
   dictionary: [],
   snippets: [],
   recording: false,
   recordingBusy: false,
   recordingMode: null,
+  recordingFeedback: null,
   recordingRevision: 0,
   recordingGeneration: 0,
   recordingOperation: 0,
@@ -120,15 +146,49 @@ export const useStore = create<OpenDictateStore>()((set, get) => ({
         settingsRevision: state.settingsRevision + 1,
       };
     }),
-  setHistory: (history) => set({ history }),
+  setHistory: (history) => set((state) => ({ history, historyRevision: state.historyRevision + 1 })),
+  applyHistoryChange: (change) => set((state) => {
+    const historyRevision = state.historyRevision + 1;
+    if (change.kind === "inserted") {
+      const entry = change.entry;
+      const history = state.history.filter((row) => row.id !== entry.id);
+      const index = history.findIndex((row) => row.id < entry.id);
+      history.splice(index === -1 ? history.length : index, 0, entry);
+      return { history: history.slice(0, HISTORY_PAGE), historyRevision };
+    }
+    const history = state.history.map((entry) => {
+      if (entry.id !== change.id) return entry;
+      return change.kind === "audio"
+        ? { ...entry, has_audio: true }
+        : { ...entry, text: change.text };
+    });
+    return { history, historyRevision };
+  }),
+  refreshHistory: async () => {
+    const seq = ++historySequence;
+    while (seq === historySequence) {
+      const revision = get().historyRevision;
+      const history = await api.getHistory();
+      if (seq !== historySequence) return;
+      if (revision === get().historyRevision) {
+        set({ history });
+        return;
+      }
+      // A delta arrived after the request. Retry the snapshot instead of
+      // reverting the new row, its text, or its audio status.
+    }
+  },
   setDictionary: (dictionary) => set({ dictionary }),
   setSnippets: (snippets) => set({ snippets }),
-  setRecording: (recording) => set((state) => ({
+  setRecording: (recording, feedback) => set((state) => ({
     recording,
     // A cancelled session never emits its final zero, and a stale level would
     // count as signal in the next microphone test.
     level: recording ? state.level : 0,
-    recordingMode: recording ? (state.recordingMode ?? "dictate") : null,
+    recordingMode: recording
+      ? (feedback ? (feedback === "test" ? "test" : "dictate") : state.recordingMode ?? "dictate")
+      : null,
+    recordingFeedback: recording ? feedback ?? null : null,
     recordingRevision: state.recordingRevision + 1,
     recordingGeneration: state.recordingGeneration + (recording && !state.recording ? 1 : 0),
   })),
@@ -270,13 +330,16 @@ export const useStore = create<OpenDictateStore>()((set, get) => ({
   setPartial: (text) => set({ partial: text }),
 
   refreshModels: async () => {
+    const seq = ++modelsSequence;
     const models = await api.getModelsStatus();
-    set({ models });
+    if (seq === modelsSequence) set({ models });
   },
 
   refreshModelState: async () => {
-    const [models, catalog] = await Promise.all([api.getModelsStatus(), api.getModelsCatalog()]);
-    set({ models, catalog });
+    await Promise.all([
+      get().refreshModels(),
+      get().catalog.length > 0 || catalogRequest ? get().refreshCatalog(true) : undefined,
+    ]);
   },
 
   finishModel: (id) => set((state) => ({
@@ -291,14 +354,13 @@ export const useStore = create<OpenDictateStore>()((set, get) => ({
     try {
       // Resolves after extraction and required dependencies, not at 100% bytes.
       await api.ensureModel(id);
-      // A failed status refresh must not turn a successful installation into
-      // a reported failure: the model is on disk either way.
-      await get().refreshModelState().catch(() => {});
       return true;
     } catch (error) {
       if (get().cancellingModels.includes(id)) return false;
       throw error;
     } finally {
+      // A dependency may have changed even if installation was cancelled or failed.
+      await get().refreshModelState().catch(() => {});
       get().finishModel(id);
       // VAD may be installed as a dependency of this model.
       get().removeModelProgress("silero-vad-v4");
@@ -324,18 +386,25 @@ export const useStore = create<OpenDictateStore>()((set, get) => ({
   },
 
   refreshStats: async () => {
+    const seq = ++statsSequence;
     const stats = await api.getWordStats();
-    set({ stats });
+    if (seq === statsSequence) set({ stats });
   },
 
-  refreshCatalog: async () => {
-    const catalog = await api.getModelsCatalog();
-    set({ catalog });
+  refreshCatalog: (force = false) => {
+    if (catalogRequest && !force) return catalogRequest;
+    const seq = ++catalogSequence;
+    catalogRequest = api.getModelsCatalog().then((catalog) => {
+      if (seq === catalogSequence) set({ catalog });
+    }).finally(() => {
+      if (seq === catalogSequence) catalogRequest = undefined;
+    });
+    return catalogRequest;
   },
 
   refreshAll: async () => {
     // Fetch settings independently and always apply it, so a failure in any
-    // other call (stats, catalog, etc.) can't block the UI from reflecting
+    // other call (stats, history, etc.) can't block the UI from reflecting
     // the real backend state.
     //
     // Overlapping refreshes (a settings save while the app opens, two quick
@@ -361,28 +430,22 @@ export const useStore = create<OpenDictateStore>()((set, get) => ({
     });
     const settings = await api.getSettings().catch(() => null);
     if (settings && get().settingsRevision === revision && isNewest("settings")) set({ settings });
-    const [models, catalog, history, dictionary, snippets, recording, stats] =
-      await Promise.all([
-        api.getModelsStatus().catch(() => null),
-        api.getModelsCatalog().catch(() => []),
-        // History is shown as soon as it arrives on first load instead of
-        // waiting for the slowest call.
-        api
-          .getHistory()
-          .then((history) => {
-            if (!get().hydrated && seq >= refreshSequence.applied.data) set({ history });
-            return history;
-          })
-          .catch(() => []),
-        api.getDictionary().catch(() => []),
-        api.listSnippets().catch(() => []),
-        api.isRecording().catch(() => false),
-        api.getWordStats().catch(() => null),
-      ]);
+    const [dictionary, snippets, recordingStatus] = await Promise.all([
+      api.getDictionary().catch(() => []),
+      api.listSnippets().catch(() => []),
+      api.getRecordingStatus().catch(() => null),
+      get().refreshModels().catch(() => {}),
+      get().refreshHistory().catch(() => {}),
+      get().refreshStats().catch(() => {}),
+    ]);
     if (isNewest("data")) {
-      set({ models, catalog, history, dictionary, snippets, stats,
-        ...(get().recordingRevision === recordingRevision ? { recording } : {}),
-      });
+      if (recordingStatus && get().recordingRevision === recordingRevision) {
+        const { recording, feedback } = recordingStatus;
+        if (get().recording !== recording || (recording && get().recordingFeedback !== feedback)) {
+          get().setRecording(recording, feedback);
+        }
+      }
+      set({ dictionary, snippets });
       set({ hydrated: true });
     }
     await micsDone;

@@ -5,7 +5,7 @@ use opendictate_core::stt::models;
 
 use crate::db;
 use crate::dictation;
-use crate::state::{AppState, ModelsStatus, TranscriptResult};
+use crate::state::{AppState, HistoryChange, ModelsStatus, TranscriptResult};
 
 /// Enumeration can wait seconds on a stuck audio server, so it stays off the
 /// main thread.
@@ -111,36 +111,127 @@ pub async fn set_mic(name: String, app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn models_status(state: State<AppState>) -> ModelsStatus {
+pub async fn models_status(app: AppHandle) -> Result<ModelsStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || read_models_status(&app.state::<AppState>()))
+        .await
+        .map_err(|error| format!("model status worker failed: {error}"))
+}
+
+fn read_models_status(state: &AppState) -> ModelsStatus {
+    let selected = state
+        .settings
+        .lock()
+        .ok()
+        .map(|settings| settings.stt_model.clone());
+    let selected_model = selected.as_deref().and_then(|id| {
+        models::selected_model_info(if id.is_empty() {
+            models::STT_MODEL_ID
+        } else {
+            id
+        })
+    });
     ModelsStatus {
-        stt_ready: state
-            .settings
-            .lock()
-            .map(|s| {
-                models::is_model_installed(if s.stt_model.is_empty() {
-                    models::STT_MODEL_ID
-                } else {
-                    &s.stt_model
-                })
-            })
-            .unwrap_or(false),
+        stt_ready: selected_model.as_ref().is_some_and(|model| model.installed),
+        selected_model,
         vad_ready: models::is_vad_ready(),
         caption_ready: models::is_caption_model_ready(),
         kws_ready: models::is_kws_ready(),
         streaming_rtf_x100: state
             .streaming_rtf_x100
             .load(std::sync::atomic::Ordering::SeqCst),
-        gpu_mode: current_gpu_mode(&state),
+        gpu_mode: current_gpu_mode(state),
         gpu_active: state.gpu_active.load(std::sync::atomic::Ordering::SeqCst),
         gpu_build: crate::state::GPU_BUILD,
         vulkan_build: crate::state::VULKAN_BUILD,
-        active_provider: dictation::active_provider(&state),
+        active_provider: dictation::active_provider(state),
     }
 }
 
 #[tauri::command]
-pub fn models_catalog() -> Vec<models::ModelInfo> {
-    models::catalog()
+pub async fn models_catalog() -> Result<Vec<models::ModelInfo>, String> {
+    // On a cold start, checking installed models can scan large ONNX files.
+    tauri::async_runtime::spawn_blocking(models::catalog)
+        .await
+        .map_err(|error| format!("model catalog worker failed: {error}"))
+}
+
+/// Invoked by Models when it needs the performance badge.
+#[tauri::command]
+pub async fn benchmark_streaming(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || measure_streaming_when_idle(&app))
+        .await
+        .map_err(|e| format!("streaming benchmark worker failed: {e}"))?
+}
+
+fn measure_streaming_when_idle(app: &AppHandle) -> Result<(), String> {
+    use opendictate_core::stt::streaming::StreamingRecognizer;
+    use std::sync::{atomic::Ordering, Mutex};
+    use std::time::{Duration, Instant};
+
+    static BENCHMARK: Mutex<()> = Mutex::new(());
+    let _benchmark = BENCHMARK.lock().map_err(|e| e.to_string())?;
+    let state = app.state::<AppState>();
+    let id = models::PARAKEET_STREAMING_MODEL_ID;
+    if !models::is_model_installed(id) {
+        return Ok(());
+    }
+    let dir = models::model_dir_for(id);
+    let key = StreamingRecognizer::benchmark_key(&dir).map_err(|e| e.to_string())?;
+    let cached = {
+        let settings = state.settings.lock().map_err(|e| e.to_string())?;
+        (settings.streaming_rtf_version == key).then_some(settings.streaming_rtf_x100)
+    };
+    let rtf_x100 = if let Some(cached) = cached {
+        cached
+    } else {
+        if state.streaming_rtf_x100.swap(0, Ordering::SeqCst) != 0 {
+            dictation::emit_models_status_changed();
+        }
+        let quiet = || {
+            !state.user_dictation_active.load(Ordering::SeqCst)
+                && !state.handsfree_speaking.load(Ordering::SeqCst)
+                && !state.sessions.is_finalizing()
+                && state.sessions.transition.try_lock().is_ok()
+                && state.sessions.inference.try_lock().is_ok()
+                && state.stt_engine_load.try_lock().is_ok()
+                && state.streaming_engine.try_lock().is_ok()
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut idle_since = Instant::now();
+        let rtf = loop {
+            if Instant::now() >= deadline {
+                return Ok(());
+            }
+            if !quiet() {
+                idle_since = Instant::now();
+            } else if idle_since.elapsed() >= Duration::from_secs(2) {
+                let token = state.sessions.token();
+                let result =
+                    StreamingRecognizer::benchmark_rtf_while(&dir, Some("nemo_transducer"), || {
+                        quiet() && state.sessions.current(token)
+                    })
+                    .map_err(|e| e.to_string())?;
+                if let Some(rtf) = result {
+                    break rtf;
+                }
+                idle_since = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        if StreamingRecognizer::benchmark_key(&dir).ok().as_ref() != Some(&key) {
+            return Ok(());
+        }
+        let rtf_x100 = (rtf * 100.0) as u32;
+        let mut settings = state.settings.lock().map_err(|e| e.to_string())?;
+        settings.streaming_rtf_x100 = rtf_x100;
+        settings.streaming_rtf_version = key;
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        db::save_settings(&conn, &settings).map_err(|e| e.to_string())?;
+        rtf_x100
+    };
+    state.streaming_rtf_x100.store(rtf_x100, Ordering::SeqCst);
+    dictation::emit_models_status_changed();
+    Ok(())
 }
 
 #[tauri::command]
@@ -360,13 +451,13 @@ pub async fn cancel_recording(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn is_recording(state: State<AppState>) -> bool {
-    state
-        .user_dictation_active
-        .load(std::sync::atomic::Ordering::SeqCst)
+pub async fn is_recording(app: AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || dictation::recording_status(&app.state::<AppState>()))
+        .await
+        .map_err(|e| format!("recording status worker failed: {e}"))
 }
 
-fn current_gpu_mode(state: &State<AppState>) -> String {
+fn current_gpu_mode(state: &AppState) -> String {
     state
         .settings
         .lock()
@@ -544,7 +635,7 @@ fn patched_settings(
     if let Some(position) = settings.dock_position {
         if matches!(
             position.as_str(),
-            "bottom_right" | "bottom_center" | "bottom_left" | "top_right" | "top_left"
+            "bottom_right" | "bottom_center" | "bottom_left" | "top_right" | "top_left" | "custom"
         ) {
             current.dock_position = position;
         }
@@ -1163,8 +1254,14 @@ pub async fn reprocess_history(
         {
             let conn = state.db.lock().map_err(|e| e.to_string())?;
             db::update_history(&conn, id, &text).map_err(|e| e.to_string())?;
+            let _ = app.emit(
+                "history-updated",
+                HistoryChange::Text {
+                    id,
+                    text: text.clone(),
+                },
+            );
         }
-        let _ = app.emit("history-updated", serde_json::json!({}));
         Ok(text)
     })
     .await

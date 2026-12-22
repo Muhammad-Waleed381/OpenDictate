@@ -33,17 +33,26 @@ import { ModelsTab } from "@/components/tabs/ModelsTab";
  */
 function settleModelEvent(file: string | undefined) {
   const store = useStore.getState();
-  if (!file || !store.modelDownloads.includes(file)) {
-    if (file) store.finishModel(file);
-    store.removeModelProgress("silero-vad-v4");
-    store.removeModelProgress("silero_vad");
-  }
+  if (file && store.modelDownloads.includes(file)) return;
+  if (file) store.finishModel(file);
+  store.removeModelProgress("silero-vad-v4");
+  store.removeModelProgress("silero_vad");
   store.refreshModelState().catch(() => {});
 }
 
-function useOpenDictateEvents() {
+function useOpenDictateEvents(trackHistory = false) {
   useEffect(() => {
     const store = useStore.getState();
+    let statsTimer: number | undefined;
+    const onHistoryChange = (change: api.HistoryChange) => {
+      store.applyHistoryChange(change);
+      if (change.kind === "audio" || statsTimer !== undefined) return;
+      // Continuous dictation may commit several phrases in one interval.
+      statsTimer = window.setTimeout(() => {
+        statsTimer = undefined;
+        store.refreshStats().catch(() => {});
+      }, 1000);
+    };
     const onDockState = (event: Event) => {
       store.setOverlayState((event as CustomEvent<api.OverlayState>).detail);
     };
@@ -59,18 +68,13 @@ function useOpenDictateEvents() {
       api.onModelCancelled((payload) => settleModelEvent(payload.file)),
       api.onModelError((payload) => settleModelEvent(payload.file)),
       api.onModelsReady((payload) => settleModelEvent(payload.file)),
-      api.onHistoryUpdated(() =>
-        api
-          .getHistory()
-          .then((history) => useStore.setState({ history }))
-          .catch(() => {}),
-      ),
-      api.onHistoryUpdated(() => store.refreshStats().catch(() => {})),
+      api.onModelsStatusChanged(() => store.refreshModels().catch(() => {})),
+      ...(trackHistory ? [api.onHistoryUpdated(onHistoryChange)] : []),
       api.onPartial((payload) => store.setPartial(payload.text)),
       api.onRecordingChanged((payload) => {
         // The live caption belongs to one recording.
         store.setPartial("");
-        store.setRecording(payload.recording);
+        store.setRecording(payload.recording, payload.feedback);
       }),
       api.onDictationError((payload) => toast.error(payload.message)),
       api.onDockPosition((pos) => {
@@ -94,11 +98,12 @@ function useOpenDictateEvents() {
     });
     return () => {
       cancelled = true;
+      window.clearTimeout(statsTimer);
       unlisteners.forEach((unlisten) => unlisten());
       window.removeEventListener("opendictate:overlay-state", onDockState);
       window.removeEventListener("opendictate:partial", onDockPartial);
     };
-  }, []);
+  }, [trackHistory]);
 }
 
 function RecordingButton() {
@@ -167,7 +172,7 @@ export function MainApp() {
     });
   }, []);
 
-  useOpenDictateEvents();
+  useOpenDictateEvents(true);
 
   useEffect(() => {
     useStore.getState().refreshAll().catch(() => {});
@@ -202,9 +207,6 @@ export function MainApp() {
       useStore.setState({
         lastResult: { ...payload, duration_ms: payload.duration_ms ?? 0 },
       });
-      // The engine is loaded lazily on the first dictation, so this is when
-      // the provider it actually runs on (CPU, CUDA, CoreML) becomes known.
-      useStore.getState().refreshModels().catch(() => {});
     });
     return () => {
       unlistenPromise.then((fn) => fn()).catch(() => {});
@@ -274,7 +276,7 @@ export function DockApp() {
   }, []);
 
   return (
-    <div className="fixed inset-x-0 bottom-0 h-[29px] w-full overflow-hidden">
+    <div className="fixed inset-x-0 bottom-0 h-10 w-full overflow-hidden">
       <DockButton />
     </div>
   );

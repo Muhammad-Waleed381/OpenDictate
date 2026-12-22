@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useStore } from "@/lib/store";
+import { useModelCatalog, useStore } from "@/lib/store";
 import * as api from "@/lib/api";
 import { formatHotkey, DEFAULT_HOTKEY } from "@/lib/utils";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -17,6 +17,7 @@ const VAD_MODEL_ID = "silero-vad-v4";
 
 export function Onboarding() {
   const [step, setStep] = useState(1);
+  useModelCatalog(step === 2);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [done, setDone] = useState(false);
   const settings = useStore((s) => s.settings);
@@ -35,15 +36,6 @@ export function Onboarding() {
   useEffect(() => {
     bodyRef.current?.scrollTo({ top: 0 });
   }, [step]);
-
-  useEffect(() => {
-    const unlistenPromise = api.onModelsReady(() => {
-      useStore.getState().refreshModelState().catch(() => {});
-    });
-    return () => {
-      unlistenPromise.then((fn) => fn()).catch(() => {});
-    };
-  }, []);
 
   // Speech detection installs after the model, so a failure there leaves the
   // model showing Installed with Next disabled and nothing to explain why.

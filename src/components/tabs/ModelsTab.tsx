@@ -1,4 +1,6 @@
-import { useStore } from "@/lib/store";
+import { useEffect } from "react";
+import { benchmarkStreaming } from "@/lib/api";
+import { useModelCatalog, useStore } from "@/lib/store";
 import { ModelCard, MetaList, ModelGlyph, languageSummary } from "@/components/ModelCard";
 import { SettingNote } from "@/components/settings-layout";
 import type { ReactNode } from "react";
@@ -19,11 +21,19 @@ function gpuModeLabel(mode: string): string {
 }
 
 export function ModelsTab() {
+  useModelCatalog();
   const catalog = useStore((s) => s.catalog);
   const settings = useStore((s) => s.settings);
   const modelsStatus = useStore((s) => s.models);
+  const recording = useStore((s) => s.recording);
 
   const installedModels = catalog.filter((m) => m.installed);
+  const benchmarkModel = installedModels.find((model) =>
+    model.id === "parakeet-unified-en-0.6b-int8-streaming-560ms"
+  );
+  useEffect(() => {
+    if (benchmarkModel && !recording) benchmarkStreaming().catch(() => {});
+  }, [benchmarkModel, recording]);
   const totalInstalledBytes = installedModels.reduce(
     (sum, m) => sum + (Number.isFinite(m.disk_bytes) ? m.disk_bytes : 0),
     0
