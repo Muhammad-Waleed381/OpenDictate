@@ -111,6 +111,9 @@ export function CompanyLogo({ company, className = "size-3.5" }: { company: stri
   );
 }
 
+/** Shared by every mounted ModelCard so cancelling a batch survives a tab switch. */
+let bulkDownloadRun = 0;
+
 export function ModelCard() {
   const catalog = useStore((s) => s.catalog);
   const settings = useStore((s) => s.settings);
@@ -184,6 +187,7 @@ export function ModelCard() {
   };
 
   const handleCancelDownload = async (id: string) => {
+    bulkDownloadRun += 1;
     cancelAllRef.current = true;
     try {
       await useStore.getState().cancelModel(id);
@@ -195,16 +199,18 @@ export function ModelCard() {
   const handleDownloadAll = async () => {
     const missing = visibleModels.filter((m) => m.available && !m.installed);
     if (missing.length === 0) return;
+    const run = ++bulkDownloadRun;
     cancelAllRef.current = false;
     setError(null);
     for (let i = 0; i < missing.length; i++) {
-      if (cancelAllRef.current) break;
+      if (cancelAllRef.current || run !== bulkDownloadRun) break;
       const model = missing[i];
       setDownloadAllStatus({ current: i + 1, total: missing.length, name: model.name });
       try {
-        await useStore.getState().downloadModel(model.id);
+        const installed = await useStore.getState().downloadModel(model.id);
+        if (!installed || cancelAllRef.current || run !== bulkDownloadRun) break;
       } catch (e) {
-        if (!cancelAllRef.current) {
+        if (!cancelAllRef.current && run === bulkDownloadRun) {
           setError(String(e));
           toast.error(`Failed downloading ${model.name}: ${String(e)}`);
         }
@@ -217,6 +223,7 @@ export function ModelCard() {
   };
 
   const handleCancelAll = async () => {
+    bulkDownloadRun += 1;
     cancelAllRef.current = true;
     const store = useStore.getState();
     const activeFiles = new Set([...store.modelDownloads, ...store.modelProgress.map((p) => p.file)]);
