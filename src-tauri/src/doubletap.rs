@@ -14,16 +14,23 @@
 //! Requires Accessibility permission, the same grant text injection already
 //! needs. Without it `CGEventTapCreate` returns null and we log and give up.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Mutex, Once};
 use std::time::Instant;
 
+use core_foundation::base::TCFType;
 use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
 use core_graphics::event::{
     CGEvent, CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType,
 };
 use tauri::AppHandle;
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn CGEventTapEnable(tap: *mut c_void, enable: bool);
+}
 
 use crate::doubletap_state::TapState;
 
@@ -41,6 +48,10 @@ const RELEVANT_MODS: u64 = CGEventFlags::CGEventFlagShift.bits()
 static TARGET: AtomicU64 = AtomicU64::new(0);
 
 static START: Once = Once::new();
+
+/// The event tap's CFMachPort, kept so the callback can re-enable the tap
+/// after macOS disables it (callback timeout, secure input, sleep/wake).
+static TAP_PORT: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 
 static STATE: Mutex<TapState> = Mutex::new(TapState::new());
 
@@ -114,6 +125,7 @@ fn spawn_tap(app: AppHandle) {
             };
             let run_loop = CFRunLoop::get_current();
             unsafe { run_loop.add_source(&source, kCFRunLoopCommonModes) };
+            TAP_PORT.store(tap.mach_port.as_concrete_TypeRef() as *mut c_void, Ordering::SeqCst);
             tap.enable();
             log::info!("double-tap listener started");
             CFRunLoop::run_current();
@@ -127,6 +139,19 @@ fn spawn_tap(app: AppHandle) {
 /// keyboard input system-wide — so firing hands off to `toggle_dictation`,
 /// which spawns its own worker, and the state lock is released first.
 fn handle(app: &AppHandle, event_type: CGEventType, event: &CGEvent) {
+    if matches!(
+        event_type,
+        CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
+    ) {
+        let port = TAP_PORT.load(Ordering::SeqCst);
+        if !port.is_null() {
+            unsafe { CGEventTapEnable(port, true) };
+            reset();
+            log::info!("double-tap event tap re-enabled after macOS disabled it");
+        }
+        return;
+    }
+
     let target = CGEventFlags::from_bits_truncate(TARGET.load(Ordering::Relaxed));
     if target.is_empty() {
         return;
