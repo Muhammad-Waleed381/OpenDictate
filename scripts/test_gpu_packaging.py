@@ -93,12 +93,30 @@ class ReleaseScriptTests(unittest.TestCase):
         names = [name for _, name in entries]
         self.assertEqual(len(names), len(set(names)), 'a file is listed twice')
 
-    def write_versions(self, root: Path, package: str, tauri: str, workspace: str) -> None:
+    def write_versions(
+        self,
+        root: Path,
+        package: str,
+        tauri: str,
+        workspace: str,
+        package_lock: str | None = None,
+        cargo_lock: str | None = None,
+    ) -> None:
         (root / 'src-tauri').mkdir()
         (root / 'package.json').write_text(json.dumps({'version': package}))
+        lock_version = package_lock or package
+        (root / 'package-lock.json').write_text(json.dumps({
+            'version': lock_version,
+            'packages': {'': {'version': lock_version}},
+        }))
         (root / 'src-tauri/tauri.conf.json').write_text(json.dumps({'version': tauri}))
         (root / 'src-tauri/Cargo.toml').write_text('[package]\nname = "app"\nversion.workspace = true\n')
         (root / 'Cargo.toml').write_text(f'[workspace.package]\nversion = "{workspace}"\n')
+        locked = cargo_lock or workspace
+        (root / 'Cargo.lock').write_text(
+            f'[[package]]\nname = "opendictate"\nversion = "{locked}"\n\n'
+            f'[[package]]\nname = "opendictate-core"\nversion = "{locked}"\n'
+        )
 
     def check_version(self, root: Path, tag: str) -> subprocess.CompletedProcess:
         return subprocess.run(['python3', str(SCRIPTS / 'check-version.py'), tag, str(root)], capture_output=True, text=True)
@@ -108,10 +126,17 @@ class ReleaseScriptTests(unittest.TestCase):
             root = Path(tmp)
             self.write_versions(root, '1.2.3', '1.2.3', '1.2.3')
             self.assertEqual(self.check_version(root, 'v1.2.3').returncode, 0)
-        for wrong in ('tauri', 'workspace'):
+        for wrong in ('tauri', 'workspace', 'package_lock', 'cargo_lock'):
             with self.subTest(wrong=wrong), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                self.write_versions(root, '1.2.3', '1.2.4' if wrong == 'tauri' else '1.2.3', '1.2.4' if wrong == 'workspace' else '1.2.3')
+                self.write_versions(
+                    root,
+                    '1.2.3',
+                    '1.2.4' if wrong == 'tauri' else '1.2.3',
+                    '1.2.4' if wrong == 'workspace' else '1.2.3',
+                    package_lock='1.2.4' if wrong == 'package_lock' else None,
+                    cargo_lock='1.2.4' if wrong == 'cargo_lock' else None,
+                )
                 result = self.check_version(root, 'v1.2.3')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('1.2.4', result.stderr)
