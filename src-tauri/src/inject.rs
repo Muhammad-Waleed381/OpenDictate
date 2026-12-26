@@ -294,6 +294,9 @@ pub fn copy_selection(app: &AppHandle) -> Result<Option<String>, String> {
 }
 
 pub fn copy_to_system_clipboard(app: &AppHandle, text: &str) -> Result<(), String> {
+    // A manual copy replaces the clipboard, so an earlier dictation must not
+    // restore over it later.
+    forget_pending_restore();
     write_clipboards(app, text, false)
 }
 
