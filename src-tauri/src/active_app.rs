@@ -18,6 +18,7 @@ const HELPER_TIMEOUT: Duration = Duration::from_millis(800);
 /// Runs a helper program with a time limit and returns its standard output.
 #[allow(dead_code)]
 pub(crate) fn output_of(program: &str, args: &[&str]) -> Option<String> {
+    use std::io::Read;
     use std::process::Stdio;
     let mut child = Command::new(program)
         .args(args)
@@ -26,6 +27,19 @@ pub(crate) fn output_of(program: &str, args: &[&str]) -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    // Drain stdout on another thread while waiting. A helper whose output is
+    // larger than the pipe buffer (such as `swaymsg -t get_tree` on a busy
+    // desktop) otherwise blocks on write and is killed by the timeout.
+    let mut stdout = child.stdout.take()?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stdout
+            .read_to_end(&mut bytes)
+            .ok()
+            .and_then(|_| String::from_utf8(bytes).ok());
+        let _ = sender.send(result);
+    });
     let started = std::time::Instant::now();
     loop {
         match child.try_wait() {
@@ -33,10 +47,10 @@ pub(crate) fn output_of(program: &str, args: &[&str]) -> Option<String> {
                 if !status.success() {
                     return None;
                 }
-                let mut text = String::new();
-                use std::io::Read;
-                child.stdout.take()?.read_to_string(&mut text).ok()?;
-                return Some(text);
+                return receiver
+                    .recv_timeout(Duration::from_secs(1))
+                    .ok()
+                    .flatten();
             }
             Ok(None) if started.elapsed() < HELPER_TIMEOUT => {
                 std::thread::sleep(Duration::from_millis(10));
@@ -336,5 +350,17 @@ mod tests {
         assert_eq!(output_of("sleep", &["5"]), None);
         assert!(started.elapsed() < Duration::from_secs(3));
         assert_eq!(output_of("echo", &["hi"]).as_deref(), Some("hi\n"));
+    }
+
+    #[test]
+    fn large_helper_output_is_read_without_blocking() {
+        // More than a 64 KiB pipe buffer; polling wait() without draining
+        // stdout deadlocked here until the helper timeout.
+        let script = "head -c 200000 /dev/zero | tr '\\0' x";
+        let started = std::time::Instant::now();
+        let output = output_of("sh", &["-c", script]).expect("large helper output");
+        assert_eq!(output.len(), 200_000);
+        assert!(output.bytes().all(|b| b == b'x'));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 }
