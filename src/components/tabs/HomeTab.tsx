@@ -348,8 +348,8 @@ function DictationStage() {
   useEffect(() => {
     if (lastResult === seenResult.current) return;
     seenResult.current = lastResult;
-    if (!lastResult || lastResult.error || !lastResult.text.trim()) {
-      // An error or an empty result replaces the success message at once.
+    if (!lastResult || lastResult.error || lastResult.undone || !lastResult.text.trim()) {
+      // An error, undo, or an empty result replaces the success message at once.
       setLanded(null);
       return;
     }
@@ -514,8 +514,8 @@ function LastResultPanel() {
     : "Undo returns to the previous application.";
   const [undoneResult, setUndoneResult] = useState<api.TranscriptResult | null>(null);
   const [undoing, setUndoing] = useState(false);
-  const undone = lastResult !== null && undoneResult === lastResult;
-  const inserted = lastResult?.injected === true && !lastResult.copied && !lastResult.error;
+  const undone = lastResult !== null && (lastResult.undone === true || undoneResult === lastResult);
+  const inserted = lastResult?.injected === true && !lastResult.copied && !lastResult.error && !lastResult.undone;
 
   return (
     <div className="flex flex-col gap-2">
@@ -528,7 +528,15 @@ function LastResultPanel() {
         <Card>
           <CardContent className="flex items-center gap-3 p-4">
             <StatusChip ok={!lastResult.error}>
-              {lastResult.error ? "Not inserted" : inserted ? "Inserted" : lastResult.copied ? "Copied" : "Transcribed"}
+              {lastResult.error
+                ? "Not inserted"
+                : lastResult.undone
+                  ? "Undone"
+                  : inserted
+                    ? "Inserted"
+                    : lastResult.copied
+                      ? "Copied"
+                      : "Transcribed"}
             </StatusChip>
             <span className="min-w-0 flex-1 truncate text-sm font-medium">
               “{lastResult.text}”
@@ -571,6 +579,7 @@ function LastResultPanel() {
       {lastResult && (
         <p className="text-xs text-pretty text-muted-foreground">
           {lastResult.error ? `Insertion failed: ${lastResult.error}`
+            : lastResult.undone ? "Undone in the previous application."
             : inserted ? `${saved ? `About ${formatSpan(saved)} quicker than typing it. ` : ""}${undoHint}`
             : lastResult.copied ? "Copied to clipboard. Paste into your application."
             : "Text is available here; insertion was not confirmed."}

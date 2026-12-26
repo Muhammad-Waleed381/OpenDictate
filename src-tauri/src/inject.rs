@@ -130,6 +130,42 @@ pub fn uses_terminal_shortcuts(app: &AppHandle) -> Result<bool, String> {
     Ok(settings.input_target == "terminal")
 }
 
+/// Names and process ids of terminal applications where Ctrl+C interrupts
+/// instead of copying. Matched as substrings of the active app name.
+pub(crate) fn is_terminal_app_name(name: &str) -> bool {
+    const TERMINALS: [&str; 27] = [
+        "terminal",
+        "konsole",
+        "alacritty",
+        "kitty",
+        "wezterm",
+        "iterm",
+        "warp",
+        "ghostty",
+        "powershell",
+        "pwsh",
+        "cmd",
+        "conhost",
+        "windowsterminal",
+        "mintty",
+        "xterm",
+        "foot",
+        "tilix",
+        "terminator",
+        "rio",
+        "kgx",
+        "gnome.console",
+        "gnome-console",
+        "gnome console",
+        "hyper",
+        "tabby",
+        "tabby-terminal",
+        "mlterm",
+    ];
+    let name = name.to_lowercase();
+    TERMINALS.iter().any(|terminal| name.contains(terminal))
+}
+
 const TERMINAL_UNDO_UNSUPPORTED: &str =
     "Undo is off for the Terminal input target because Ctrl+Z would suspend the running program. Say \"delete line\" instead.";
 
@@ -259,7 +295,7 @@ fn ensure_external_focus(own_window_focused: bool) -> Result<(), String> {
 /// The text selected in the focused application, read by pressing the copy
 /// shortcut. `None` when nothing is selected. The clipboard is put back
 /// afterwards; like a paste, only text can be put back.
-pub fn copy_selection(app: &AppHandle) -> Result<Option<String>, String> {
+pub fn copy_selection(app: &AppHandle, terminal: bool) -> Result<Option<String>, String> {
     require_external_focus(app)?;
     let previous = user_clipboard(app);
     forget_pending_restore();
@@ -274,7 +310,7 @@ pub fn copy_selection(app: &AppHandle) -> Result<Option<String>, String> {
     );
     write_clipboards(app, &marker, true)?;
     std::thread::sleep(std::time::Duration::from_millis(60));
-    let pressed = press_copy();
+    let pressed = press_copy(terminal);
     let mut selection = None;
     if pressed.is_ok() {
         for _ in 0..10 {
@@ -310,17 +346,13 @@ fn clipboard_write_result(any_succeeded: bool) -> Result<(), String> {
 
 /// `private` marks the content so clipboard history tools skip it.
 fn write_clipboards(app: &AppHandle, text: &str, private: bool) -> Result<(), String> {
-    #[cfg(not(target_os = "linux"))]
-    if private && write_unrecorded(text).is_ok() {
-        return Ok(());
-    }
-    let native_ok = app.clipboard().write_text(text.to_string()).is_ok();
     #[cfg(target_os = "linux")]
     {
-        // `--sensitive` needs wl-clipboard 2.3 and fails on older ones. When
-        // it works, xclip and xsel are skipped: taking the X selection again
-        // would replace the marked content, and the compositor already
-        // mirrors the Wayland clipboard to Xwayland.
+        // `--sensitive` needs wl-clipboard 2.3 and fails on older ones. Try it
+        // before any unmarked write so a clipboard watcher never sees the
+        // dictated text first. When it works, xclip and xsel are skipped:
+        // taking the X selection again would replace the marked content, and
+        // the compositor already mirrors the Wayland clipboard to Xwayland.
         if private
             && std::env::var_os("WAYLAND_DISPLAY").is_some()
             && write_clipboard_tool(
@@ -331,6 +363,7 @@ fn write_clipboards(app: &AppHandle, text: &str, private: bool) -> Result<(), St
         {
             return Ok(());
         }
+        let native_ok = app.clipboard().write_text(text.to_string()).is_ok();
         // Keep CLIPBOARD synchronized across Wayland and Xwayland. The target
         // profile chooses an explicit clipboard shortcut, never stale PRIMARY.
         let mut clipboard_ok = native_ok;
@@ -345,7 +378,11 @@ fn write_clipboards(app: &AppHandle, text: &str, private: bool) -> Result<(), St
     }
     #[cfg(not(target_os = "linux"))]
     {
+        if private && write_unrecorded(text).is_ok() {
+            return Ok(());
+        }
         let _ = private;
+        let native_ok = app.clipboard().write_text(text.to_string()).is_ok();
         clipboard_write_result(native_ok)
     }
 }
@@ -926,8 +963,18 @@ fn press_paste(terminal: bool) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn press_copy() -> Result<(), String> {
-    linux_key(&[("ctrl", uinput::KEY_LEFTCTRL)], ("c", uinput::KEY_C))
+fn press_copy(terminal: bool) -> Result<(), String> {
+    if terminal {
+        linux_key(
+            &[
+                ("ctrl", uinput::KEY_LEFTCTRL),
+                ("shift", uinput::KEY_LEFTSHIFT),
+            ],
+            ("c", uinput::KEY_C),
+        )
+    } else {
+        linux_key(&[("ctrl", uinput::KEY_LEFTCTRL)], ("c", uinput::KEY_C))
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1342,17 +1389,18 @@ mod mac_keys {
 
 #[cfg(not(target_os = "linux"))]
 fn press_paste(_terminal: bool) -> Result<(), String> {
-    press_command_letter('v')
+    press_command_letter('v', false)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn press_copy() -> Result<(), String> {
-    press_command_letter('c')
+fn press_copy(terminal: bool) -> Result<(), String> {
+    // Windows terminals use Ctrl+Shift+C for copy; macOS terminals use Cmd+C.
+    press_command_letter('c', terminal && cfg!(target_os = "windows"))
 }
 
-/// Cmd+letter on macOS, Ctrl+letter on Windows.
+/// Cmd+letter on macOS, Ctrl+letter on Windows (plus Shift when requested).
 #[cfg(not(target_os = "linux"))]
-fn press_command_letter(letter: char) -> Result<(), String> {
+fn press_command_letter(letter: char, shift: bool) -> Result<(), String> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
     let mut enigo = Enigo::new(&Settings::default())
         .map_err(|e| format!("failed to init input backend: {e}"))?;
@@ -1384,15 +1432,27 @@ fn press_command_letter(letter: char) -> Result<(), String> {
         .key(modifier, Direction::Press)
         .map_err(|e| e.to_string())?;
     std::thread::sleep(std::time::Duration::from_millis(25));
-    // Release the modifier on every path: a failed key press would
-    // otherwise leave it held and every later keystroke modified.
+    let pressed_shift = if shift {
+        enigo.key(Key::Shift, Direction::Press)
+    } else {
+        Ok(())
+    };
+    // Release the modifiers on every path: a failed key press would
+    // otherwise leave one held and every later keystroke modified.
     let pressed = enigo.key(v_key, Direction::Press);
     std::thread::sleep(std::time::Duration::from_millis(35));
     let released_key = enigo.key(v_key, Direction::Release);
     std::thread::sleep(std::time::Duration::from_millis(25));
+    let released_shift = if shift {
+        enigo.key(Key::Shift, Direction::Release)
+    } else {
+        Ok(())
+    };
     let released_modifier = enigo.key(modifier, Direction::Release);
-    pressed
+    pressed_shift
+        .and(pressed)
         .and(released_key)
+        .and(released_shift)
         .and(released_modifier)
         .map_err(|e| e.to_string())
 }

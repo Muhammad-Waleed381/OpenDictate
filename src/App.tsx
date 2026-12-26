@@ -208,8 +208,23 @@ export function MainApp() {
         lastResult: { ...payload, duration_ms: payload.duration_ms ?? 0 },
       });
     });
+    const unlistenUndone = api.onLastInsertUndone(() => {
+      useStore.setState((state) =>
+        state.lastResult
+          ? {
+              lastResult: {
+                ...state.lastResult,
+                injected: false,
+                copied: false,
+                undone: true,
+              },
+            }
+          : {},
+      );
+    });
     return () => {
       unlistenPromise.then((fn) => fn()).catch(() => {});
+      unlistenUndone.then((fn) => fn()).catch(() => {});
     };
   }, []);
 

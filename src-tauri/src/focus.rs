@@ -103,10 +103,12 @@ fn release_dock_focus(win: &tauri::WebviewWindow) {
         }
         *last = Some(now);
     }
-    let _ = win.hide();
+    crate::dock::hide_if_visible(win);
     std::thread::sleep(Duration::from_millis(60));
     if crate::dock::should_show(win.app_handle()) {
-        let _ = win.show();
+        // Re-arms custom placement and puts the dock back at its saved spot:
+        // showing a hidden window can otherwise reset it to the OS origin.
+        crate::dock::reposition(win.app_handle());
     }
 }
 

@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { AudioLines, Cpu, Gauge, Palette } from "lucide-react";
+import { AudioLines, Cpu, Gauge, GripVertical, Palette, Wrench } from "lucide-react";
 import { create } from "zustand";
 
 /**
@@ -20,6 +20,31 @@ export interface ReleaseHighlights {
 }
 
 export const WHATS_NEW: Record<string, ReleaseHighlights> = {
+  "0.5.2": {
+    summary: "A dock you can drag anywhere, longer recordings that keep going, and a lighter startup.",
+    highlights: [
+      {
+        icon: GripVertical,
+        title: "A dock you can place anywhere",
+        body: "Drag the new grip to any spot on screen and it saves as Custom. The strip now shows a waveform or live caption, an elapsed timer, and stop and cancel controls.",
+      },
+      {
+        icon: AudioLines,
+        title: "Recordings that keep going",
+        body: "Long manual recordings are transcribed in parts while you keep talking. If one part fails, the text already captured is saved in History instead of discarded.",
+      },
+      {
+        icon: Gauge,
+        title: "Lighter startup and updates",
+        body: "The Parakeet speed check waits until Models opens and reuses its result. The model catalog loads on demand, ONNX validation is cached, and history and stats updates are batched.",
+      },
+      {
+        icon: Wrench,
+        title: "Fixes across desktops",
+        body: "Your custom dock position now survives While dictating, macOS double-tap gestures no longer fire after another key or click, Windows app switching no longer flashes a console, and the app follows your system theme by default.",
+      },
+    ],
+  },
   "0.5.1": {
     summary: "Live models type as you speak, Parakeet v3 is twice as fast, and the app has a new look.",
     highlights: [

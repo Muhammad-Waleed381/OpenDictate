@@ -1488,16 +1488,27 @@ fn insert_from_ui(app: &AppHandle, text: &str) -> Result<(), String> {
     crate::inject::with_external_focus(app, || crate::inject::inject_text(app, text, "auto"))?;
     let state = app.state::<AppState>();
     *state.last_inserted.lock().map_err(|e| e.to_string())? = Some(text.to_owned());
+    // History re-insert and snippet testing replace the backend's undo slot
+    // too, so tell the main window what is now the last inserted text.
+    let _ = app.emit(
+        "transcript",
+        serde_json::json!({
+            "text": text,
+            "injected": true,
+            "copied": false,
+            "duration_ms": 0,
+        }),
+    );
     Ok(())
 }
 
 #[tauri::command]
 pub async fn test_snippet(text: String, app: AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        use tauri_plugin_clipboard_manager::ClipboardExt;
         // Read before insertion overwrites the clipboard, exactly like a
-        // spoken snippet. Copy remains a literal-template operation.
-        let clipboard = app.clipboard().read_text().ok();
+        // spoken snippet. Use the same cross-platform reader as dictation so
+        // Wayland gets the wl-paste fallback. Copy remains literal.
+        let clipboard = crate::inject::user_clipboard(&app);
         let expanded = opendictate_core::text::expand_snippet_template(&text, clipboard.as_deref());
         insert_from_ui(&app, &expanded)
     })
@@ -1516,15 +1527,18 @@ pub async fn copy_text(text: String, app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn undo_last_insert(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let mut last = state.last_inserted.lock().map_err(|e| e.to_string())?;
         undo_when_available(&mut last, || {
             crate::inject::with_external_focus(&app, || crate::inject::undo_in_target(&app))
-        })
+        })?;
+        let _ = app.emit("last-insert-undone", serde_json::json!({}));
+        Ok(())
     })
     .await
-    .map_err(|e| format!("undo task failed: {e}"))?
+    .map_err(|e| format!("undo task failed: {e}"))?;
+    result
 }
 
 fn undo_when_available(

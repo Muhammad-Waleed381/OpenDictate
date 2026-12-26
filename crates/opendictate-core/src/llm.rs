@@ -296,6 +296,12 @@ fn start(model_id: &str) -> Result<Server> {
             "the polish model '{model_id}' is not downloaded; download it in the Models tab"
         )));
     }
+    if !is_runtime_ready() {
+        return Err(fail(
+            "the built-in polish runtime is missing; open Models and update the polish model"
+                .into(),
+        ));
+    }
     stop_orphan();
     let model = crate::stt::ggml::model_path(&models::model_dir_for(model_id));
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))

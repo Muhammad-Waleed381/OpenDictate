@@ -200,12 +200,28 @@ const EDIT_OPENINGS: &[&str] = &[
 /// "Make this more formal." Trailing punctuation the recognizer added is
 /// dropped.
 pub fn parse_edit_instruction(text: &str) -> Option<String> {
-    let instruction = text
-        .trim()
-        .trim_end_matches(['.', '!', '?', '。', '…'])
-        .trim();
+    let mut instruction = text.trim();
+    // Drop sentence punctuation outside and inside recognizer-added quotes.
+    loop {
+        let before = instruction;
+        instruction = instruction
+            .trim_end_matches(['.', '!', '?', '。', '…'])
+            .trim();
+        for (open, close) in [('"', '"'), ('\'', '\''), ('“', '”'), ('‘', '’')] {
+            if instruction.starts_with(open)
+                && instruction.ends_with(close)
+                && instruction.len() >= open.len_utf8() + close.len_utf8()
+            {
+                instruction = instruction[open.len_utf8()..instruction.len() - close.len_utf8()]
+                    .trim();
+                break;
+            }
+        }
+        if instruction == before {
+            break;
+        }
+    }
     let lower = instruction.to_lowercase();
-    let lower = lower.trim_start_matches(['"', '\'', '“']);
     let starts = EDIT_OPENINGS.iter().any(|opening| {
         lower
             .strip_prefix(opening)
@@ -328,6 +344,14 @@ mod tests {
         assert_eq!(
             parse_edit_instruction("  Rewrite the selection as bullet points!").as_deref(),
             Some("Rewrite the selection as bullet points")
+        );
+        assert_eq!(
+            parse_edit_instruction("\"Make this more formal.\"").as_deref(),
+            Some("Make this more formal")
+        );
+        assert_eq!(
+            parse_edit_instruction("“Translate this to German.”").as_deref(),
+            Some("Translate this to German")
         );
         assert!(parse_edit_instruction("Fix this").is_some());
     }

@@ -191,6 +191,8 @@ export interface TranscriptResult {
   injected?: boolean;
   copied?: boolean;
   error?: string;
+  /** Set when the last inserted text was undone outside Home. */
+  undone?: boolean;
 }
 
 export interface DayWords {
@@ -556,6 +558,11 @@ export function onTranscript(
   cb: (payload: TranscriptPayload) => void
 ): Promise<UnlistenFn> {
   return listen<TranscriptPayload>("transcript", (event) => cb(event.payload));
+}
+
+/** Emitted when Undo ran from the tray or by voice, clearing the undo slot. */
+export function onLastInsertUndone(cb: () => void): Promise<UnlistenFn> {
+  return listen<unknown>("last-insert-undone", () => cb());
 }
 
 export function onDictationError(

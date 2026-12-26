@@ -477,7 +477,7 @@ fn show_if_hidden(win: &WebviewWindow) {
 
 /// Hides the dock only when it is actually visible, and re-arms custom
 /// placement so the next show restores the saved coordinates.
-fn hide_if_visible(win: &WebviewWindow) {
+pub(crate) fn hide_if_visible(win: &WebviewWindow) {
     PLACE_CUSTOM.on_hidden();
     if let Ok(true) = win.is_visible() {
         let _ = win.hide();

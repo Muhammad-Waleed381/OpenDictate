@@ -27,7 +27,7 @@ pub mod tray_icon;
 use std::sync::{Arc, Mutex};
 
 use state::AppState;
-use tauri::{Manager, WindowEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 
 /// `GDK_BACKEND` as this process received it, recorded before
 /// [`force_gdk_x11_backend`] replaced it. `None` until that runs.
@@ -70,6 +70,21 @@ pub fn run() {
         .init();
 
     tauri::Builder::default()
+        // Must be the first plugin: it claims the instance lock before
+        // anything else runs. Unix keeps its socket-based guard too (it
+        // doubles as the GNOME toggle transport); this closes the gap on
+        // Windows, which previously allowed any number of instances.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if args.iter().any(|arg| arg == "--toggle") {
+                crate::hotkey::toggle_dictation(app);
+                return;
+            }
+            if args.iter().any(|arg| arg == "--cancel") {
+                crate::hotkey::cancel_dictation(app);
+                return;
+            }
+            crate::tray::show_main(app);
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -132,21 +147,6 @@ pub fn run() {
             commands::test_local_polish,
             commands::test_builtin_polish,
         ])
-        // Must be the first plugin: it claims the instance lock before
-        // anything else runs. Unix keeps its socket-based guard too (it
-        // doubles as the GNOME toggle transport); this closes the gap on
-        // Windows, which previously allowed any number of instances.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if args.iter().any(|arg| arg == "--toggle") {
-                crate::hotkey::toggle_dictation(app);
-                return;
-            }
-            if args.iter().any(|arg| arg == "--cancel") {
-                crate::hotkey::cancel_dictation(app);
-                return;
-            }
-            crate::tray::show_main(app);
-        }))
         .setup(|app| {
             notify::init(&app.config().identifier);
 
@@ -283,6 +283,12 @@ pub fn run() {
                     )
                     .is_ok()
                     {
+                        let _ = handle.emit(
+                            "models-ready",
+                            serde_json::json!({
+                                "file": opendictate_core::stt::models::CAPTION_MODEL_ID
+                            }),
+                        );
                         dictation::emit_models_status_changed();
                     }
                 }
