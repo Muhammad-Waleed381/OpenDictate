@@ -585,56 +585,63 @@ impl PendingStop {
             crate::focus::ensure_external_focus(app);
             return result;
         }
-        let audio = match self.audio.take() {
-            Some(Ok(audio)) => audio,
-            Some(Err(error)) => {
-                report_error(app, state, token, &error);
-                return Err(error);
-            }
-            None => return Err("no recording in progress".into()),
-        };
-        let queue = self.queue.take();
-
         // The continuous worker has already reported its own failures.
-        let reported_by_worker = queue.is_some() && !test && !was_streaming;
-        let result = if test {
-            Ok(microphone_test_result(&audio))
-        } else if was_streaming {
-            let pipe = self
-                .pipe
-                .take()
-                .ok_or_else(|| "streaming session is missing".to_string())?;
-            pipe.recognizer.accept(&pipe.session, &audio);
-            pipe.recognizer.finish(&pipe.session);
-            let raw = pipe.recognizer.result(&pipe.session);
-            let duration_ms = pipe.session.started_at.elapsed().as_millis() as u64;
-            let _inference = state.sessions.inference.lock().map_err(|e| e.to_string())?;
-            finalize_transcript(
-                app,
-                state,
-                &raw,
-                duration_ms,
-                token,
-                true,
-                true,
-                &pipe.typed,
-            )
-        } else if let Some(queue) = queue {
-            let (sender, receiver) = mpsc::sync_channel(1);
-            queue
-                .send(QueuedAudio {
-                    audio,
-                    finish: true,
-                    response: Some(sender),
-                })
-                .map_err(|_| "continuous inference worker exited".to_string())?;
-            drop(queue);
-            receiver
-                .recv()
-                .map_err(|_| "continuous inference worker exited".to_string())?
-        } else {
+        let mut reported_by_worker = self.queue.is_some() && !test && !was_streaming;
+        let result = (|| -> Result<TranscriptResult, String> {
+            let audio = match self.audio.take() {
+                Some(Ok(audio)) => audio,
+                Some(Err(error)) => return Err(error),
+                None => return Err("no recording in progress".into()),
+            };
+            let queue = self.queue.take();
+            if test {
+                return Ok(microphone_test_result(&audio));
+            }
+            if was_streaming {
+                let pipe = self
+                    .pipe
+                    .take()
+                    .ok_or_else(|| "streaming session is missing".to_string())?;
+                pipe.recognizer.accept(&pipe.session, &audio);
+                pipe.recognizer.finish(&pipe.session);
+                let raw = pipe.recognizer.result(&pipe.session);
+                let duration_ms = pipe.session.started_at.elapsed().as_millis() as u64;
+                let _inference = state.sessions.inference.lock().map_err(|e| e.to_string())?;
+                return finalize_transcript(
+                    app,
+                    state,
+                    &raw,
+                    duration_ms,
+                    token,
+                    true,
+                    true,
+                    &pipe.typed,
+                );
+            }
+            if let Some(queue) = queue {
+                let (sender, receiver) = mpsc::sync_channel(1);
+                if queue
+                    .send(QueuedAudio {
+                        audio,
+                        finish: true,
+                        response: Some(sender),
+                    })
+                    .is_err()
+                {
+                    reported_by_worker = false;
+                    return Err("continuous inference worker exited".to_string());
+                }
+                drop(queue);
+                return match receiver.recv() {
+                    Ok(result) => result,
+                    Err(_) => {
+                        reported_by_worker = false;
+                        Err("continuous inference worker exited".to_string())
+                    }
+                };
+            }
             process_utterance(app, state, &audio, token, false, true)
-        };
+        })();
         if test && state.sessions.current(token) {
             restore_dock(app, state);
         }
@@ -671,18 +678,23 @@ pub fn cancel(app: &AppHandle, state: &AppState) -> Result<(), String> {
     *state.caption_stream.lock().map_err(|e| e.to_string())? = None;
     *state.continuous_queue.lock().map_err(|e| e.to_string())? = None;
     *state.long_recording.lock().map_err(|e| e.to_string())? = None;
-    if state.handsfree_active.load(Ordering::SeqCst) && state.recorder.is_recording() {
+    let capture_result = if state.handsfree_active.load(Ordering::SeqCst)
+        && state.recorder.is_recording()
+    {
         state.recorder.clear_buffer();
+        Ok(())
     } else {
-        cancel_capture(state)?;
-    }
+        cancel_capture(state)
+    };
+    // State is already cleared; finish the UI/media handoff even if stopping
+    // the capture device failed, or the app would look stuck in recording.
     crate::media::resume_paused();
     let _ = app.emit(
         "recording-changed",
         serde_json::json!({ "recording": false }),
     );
     restore_dock(app, state);
-    Ok(())
+    capture_result
 }
 
 fn microphone_test_result(audio: &[f32]) -> TranscriptResult {
@@ -849,6 +861,11 @@ fn spawn_continuous_loop(
                     }
                     if let Ok(mut q) = state.continuous_queue.lock() {
                         *q = None;
+                    }
+                    crate::media::resume_paused();
+                    if state.sessions.current(token) {
+                        dock::set_state(&app, "transcribing", None);
+                        dock::set_caption(&app, Some("finalizing…"));
                     }
                     let _ = app.emit(
                         "recording-changed",
