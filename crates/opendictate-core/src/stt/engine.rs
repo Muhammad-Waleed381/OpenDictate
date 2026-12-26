@@ -231,26 +231,8 @@ fn ensure_onnx_files_complete(onnx_paths: &[&Path], model_dir: &Path, label: &st
 
 /// `<needle>.int8.onnx`, then `<needle>.onnx`, then any `.onnx` naming it,
 /// preferring int8.
-fn find_onnx_part(model_dir: &Path, needle: &str) -> Option<PathBuf> {
-    for name in [format!("{needle}.int8.onnx"), format!("{needle}.onnx")] {
-        let path = model_dir.join(name);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    let mut hits: Vec<PathBuf> = std::fs::read_dir(model_dir)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                let lower = n.to_lowercase();
-                lower.ends_with(".onnx") && lower.contains(needle)
-            })
-        })
-        .collect();
-    hits.sort_by_key(|p| !p.to_string_lossy().to_lowercase().contains(".int8."));
-    hits.into_iter().next()
+fn find_onnx_part(model_dir: &Path, needle: &str, min: u64) -> Option<PathBuf> {
+    super::models::find_part(model_dir, needle, &[".onnx"], min)
 }
 
 fn require_file(model_dir: &Path, name: &str) -> Result<PathBuf> {
@@ -344,23 +326,12 @@ impl SttEngine {
         let mut config = match kind {
             ModelKind::Whisper => {
                 let find_part = |needle: &str| -> Option<PathBuf> {
-                    let direct = model_dir.join(format!("{needle}.onnx"));
-                    if direct.exists() {
-                        return Some(direct);
-                    }
-                    let mut hits: Vec<PathBuf> = std::fs::read_dir(model_dir)
-                        .ok()?
-                        .flatten()
-                        .map(|e| e.path())
-                        .filter(|p| {
-                            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                                let lower = n.to_lowercase();
-                                lower.ends_with(".onnx") && lower.contains(needle)
-                            })
-                        })
-                        .collect();
-                    hits.sort_by_key(|p| !p.to_string_lossy().to_lowercase().contains(".int8."));
-                    hits.first().cloned()
+                    super::models::find_part(
+                        model_dir,
+                        needle,
+                        &[".onnx"],
+                        super::models::WHISPER_PART_MIN_BYTES,
+                    )
                 };
                 let find_tokens = || -> Option<PathBuf> {
                     let direct = model_dir.join("tokens.txt");
@@ -443,16 +414,12 @@ impl SttEngine {
                 }
             }
             ModelKind::NemoCtc => {
-                let model_file = if model_dir.join("model.int8.onnx").exists() {
-                    model_dir.join("model.int8.onnx")
-                } else if model_dir.join("model.onnx").exists() {
-                    model_dir.join("model.onnx")
-                } else {
-                    return Err(CoreError::Transcription(format!(
+                let model_file = super::models::nemo_ctc_model_file(model_dir).ok_or_else(|| {
+                    CoreError::Transcription(format!(
                         "no ONNX model file found in {}",
                         model_dir.display()
-                    )));
-                };
+                    ))
+                })?;
 
                 let tokens_file = model_dir.join("tokens.txt");
                 if !tokens_file.exists() {
@@ -480,16 +447,12 @@ impl SttEngine {
                 }
             }
             ModelKind::OmnilingualCtc => {
-                let model_file = if model_dir.join("model.int8.onnx").exists() {
-                    model_dir.join("model.int8.onnx")
-                } else if model_dir.join("model.onnx").exists() {
-                    model_dir.join("model.onnx")
-                } else {
-                    return Err(CoreError::Transcription(format!(
+                let model_file = super::models::nemo_ctc_model_file(model_dir).ok_or_else(|| {
+                    CoreError::Transcription(format!(
                         "no ONNX model file found in {}",
                         model_dir.display()
-                    )));
-                };
+                    ))
+                })?;
 
                 let tokens_file = model_dir.join("tokens.txt");
                 if !tokens_file.exists() {
@@ -518,21 +481,12 @@ impl SttEngine {
             }
             ModelKind::CohereTranscribe => {
                 let find_part = |needle: &str| {
-                    if model_dir.join(format!("{needle}.int8.onnx")).exists() {
-                        return Some(model_dir.join(format!("{needle}.int8.onnx")));
-                    }
-                    if model_dir.join(format!("{needle}.onnx")).exists() {
-                        return Some(model_dir.join(format!("{needle}.onnx")));
-                    }
-                    if let Ok(entries) = std::fs::read_dir(model_dir) {
-                        for entry in entries.flatten() {
-                            let n = entry.file_name().to_string_lossy().to_lowercase();
-                            if n.ends_with(".onnx") && n.contains(needle) {
-                                return Some(entry.path());
-                            }
-                        }
-                    }
-                    None
+                    super::models::find_part(
+                        model_dir,
+                        needle,
+                        &[".onnx"],
+                        super::models::MODEL_MIN_BYTES,
+                    )
                 };
                 let (Some(encoder), Some(decoder)) = (find_part("encoder"), find_part("decoder")) else {
                     return Err(CoreError::Transcription(format!(
@@ -586,8 +540,8 @@ impl SttEngine {
             }
             ModelKind::Canary => {
                 let (Some(encoder), Some(decoder)) = (
-                    find_onnx_part(model_dir, "encoder"),
-                    find_onnx_part(model_dir, "decoder"),
+                    find_onnx_part(model_dir, "encoder", super::models::MODEL_MIN_BYTES),
+                    find_onnx_part(model_dir, "decoder", super::models::MODEL_MIN_BYTES),
                 ) else {
                     return Err(CoreError::Transcription(format!(
                         "canary model incomplete in {} (need encoder.onnx, decoder.onnx)",
@@ -618,9 +572,13 @@ impl SttEngine {
             }
             ModelKind::Qwen3Asr => {
                 let (Some(conv_frontend), Some(encoder), Some(decoder)) = (
-                    find_onnx_part(model_dir, "conv_frontend"),
-                    find_onnx_part(model_dir, "encoder"),
-                    find_onnx_part(model_dir, "decoder"),
+                    find_onnx_part(
+                        model_dir,
+                        "conv_frontend",
+                        super::models::STREAMING_PART_MIN_BYTES,
+                    ),
+                    find_onnx_part(model_dir, "encoder", super::models::MODEL_MIN_BYTES),
+                    find_onnx_part(model_dir, "decoder", super::models::MODEL_MIN_BYTES),
                 ) else {
                     return Err(CoreError::Transcription(format!(
                         "qwen3-asr model incomplete in {} (need conv_frontend.onnx, encoder.onnx, decoder.onnx)",
@@ -662,20 +620,12 @@ impl SttEngine {
             }
             ModelKind::Moonshine => {
                 let find = |needle: &str| {
-                    let mut hits: Vec<PathBuf> = std::fs::read_dir(model_dir)
-                        .ok()?
-                        .flatten()
-                        .map(|e| e.path())
-                        .filter(|p| {
-                            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                                let lower = n.to_lowercase();
-                                (lower.ends_with(".ort") || lower.ends_with(".onnx"))
-                                    && lower.contains(needle)
-                            })
-                        })
-                        .collect();
-                    hits.sort();
-                    hits.into_iter().next()
+                    super::models::find_part(
+                        model_dir,
+                        needle,
+                        &[".ort", ".onnx"],
+                        super::models::STREAMING_PART_MIN_BYTES,
+                    )
                 };
                 let (Some(encoder), Some(decoder)) = (find("encoder"), find("decoder")) else {
                     return Err(CoreError::Transcription(format!(
@@ -702,12 +652,13 @@ impl SttEngine {
                 }
             }
             ModelKind::SenseVoice => {
-                let model = find_onnx_part(model_dir, "model").ok_or_else(|| {
-                    CoreError::Transcription(format!(
-                        "no ONNX model file found in {}",
-                        model_dir.display()
-                    ))
-                })?;
+                let model = find_onnx_part(model_dir, "model", super::models::MODEL_MIN_BYTES)
+                    .ok_or_else(|| {
+                        CoreError::Transcription(format!(
+                            "no ONNX model file found in {}",
+                            model_dir.display()
+                        ))
+                    })?;
                 let tokens = require_file(model_dir, "tokens.txt")?;
                 ensure_onnx_files_complete(&[&model], model_dir, "sense_voice")?;
                 OfflineRecognizerConfig {
@@ -1081,11 +1032,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
 
-        let mut encoder = vec![0u8; 1024];
+        let part_size = crate::stt::models::MODEL_MIN_BYTES as usize + 1024;
+        let mut encoder = vec![0u8; part_size];
         let ext_marker = b"\x0a\x08location\x12\x16encoder.int8.onnx.data";
         encoder[64..64 + ext_marker.len()].copy_from_slice(ext_marker);
         std::fs::write(tmp.join("encoder.int8.onnx"), &encoder).unwrap();
-        std::fs::write(tmp.join("decoder.int8.onnx"), vec![0u8; 1024]).unwrap();
+        std::fs::write(tmp.join("decoder.int8.onnx"), vec![0u8; part_size]).unwrap();
         std::fs::write(tmp.join("tokens.txt"), b"<|endoftext|> 3\n").unwrap();
 
         let err = SttEngine::new(&tmp, ModelKind::CohereTranscribe, None)

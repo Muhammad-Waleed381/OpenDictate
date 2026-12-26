@@ -77,15 +77,15 @@ pub const CAPTION_MODEL_ID: &str = "streaming-zipformer-en-20m-2023-02-17";
 pub const KWS_MODEL_ID: &str = "kws-zipformer-gigaspeech-3.3m-2024-01-01";
 const SILERO_VAD_URL: &str = asr_archive!("silero_vad.onnx");
 
-const MODEL_MIN_BYTES: u64 = 1_000_000;
+pub(crate) const MODEL_MIN_BYTES: u64 = 1_000_000;
 /// Zipformer streaming decoders/joiners are genuinely small (a few hundred
 /// KB), so the part minimum must be lower than the encoder's.
-const STREAMING_PART_MIN_BYTES: u64 = 100_000;
+pub(crate) const STREAMING_PART_MIN_BYTES: u64 = 100_000;
 const TOKENS_MIN_BYTES: u64 = 100;
 /// The silero VAD onnx is ~1.7 MB; the old 100 KB threshold accepted
 /// truncated/garbage downloads as "installed".
 const VAD_MIN_BYTES: u64 = 500_000;
-const WHISPER_PART_MIN_BYTES: u64 = 5_000_000;
+pub(crate) const WHISPER_PART_MIN_BYTES: u64 = 5_000_000;
 /// Written into an installed model directory: the archive it came from. A
 /// catalog entry whose archive changed reports the install as outdated.
 const SOURCE_MARKER: &str = ".opendictate-source";
@@ -1201,7 +1201,7 @@ pub(crate) fn missing_onnx_external_data(onnx_path: &Path) -> Option<String> {
 
 /// The model file whose name contains `needle`, at least `min` bytes,
 /// preferring `<needle>.int8.onnx`/`<needle>.onnx` and then int8 builds.
-fn find_part(dir: &Path, needle: &str, extensions: &[&str], min: u64) -> Option<PathBuf> {
+pub(crate) fn find_part(dir: &Path, needle: &str, extensions: &[&str], min: u64) -> Option<PathBuf> {
     for ext in extensions {
         for name in [format!("{needle}.int8{ext}"), format!("{needle}{ext}")] {
             let candidate = dir.join(name);
@@ -1251,13 +1251,18 @@ fn external_data_complete(parts: &[&Path]) -> bool {
         .all(|part| missing_onnx_external_data(part).is_none())
 }
 
+pub(crate) fn nemo_ctc_model_file(dir: &Path) -> Option<PathBuf> {
+    for name in ["model.int8.onnx", "model.onnx"] {
+        let candidate = dir.join(name);
+        if valid_file_size(&candidate, MODEL_MIN_BYTES).is_some() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn is_nemo_ctc_ready_in(dir: &Path) -> bool {
-    let model = valid_file_size(&dir.join("model.int8.onnx"), MODEL_MIN_BYTES)
-        .map(|_| dir.join("model.int8.onnx"))
-        .or_else(|| {
-            valid_file_size(&dir.join("model.onnx"), MODEL_MIN_BYTES).map(|_| dir.join("model.onnx"))
-        });
-    model.is_some_and(|m| external_data_complete(&[&m]))
+    nemo_ctc_model_file(dir).is_some_and(|m| external_data_complete(&[&m]))
         && valid_file_size(&dir.join("tokens.txt"), TOKENS_MIN_BYTES).is_some()
 }
 

@@ -908,7 +908,13 @@ pub fn warmup_streaming(state: &AppState) -> Result<Arc<StreamingRecognizer>, St
     let provider = desired_provider(state);
     let mut cache = state.streaming_engine.lock().map_err(|e| e.to_string())?;
     if let Some(existing) = cache.as_ref().filter(|e| e.model_id == model_id) {
-        return Ok(Arc::clone(&existing.recognizer));
+        let active = existing.recognizer.provider != "cpu";
+        let recognizer = Arc::clone(&existing.recognizer);
+        drop(cache);
+        if state.gpu_active.swap(active, Ordering::SeqCst) != active {
+            emit_models_status_changed();
+        }
+        return Ok(recognizer);
     }
     let recognizer = Arc::new(
         StreamingRecognizer::new_with_provider(
@@ -2006,7 +2012,13 @@ pub fn load_engine(state: &AppState) -> Result<Arc<SttEngine>, String> {
         if let Some(cached) = cache.as_ref() {
             if cached.model_id == model_id && cached.language == language_key {
                 log::debug!("offline engine cache hit for {}", model_id);
-                return Ok(Arc::clone(&cached.engine));
+                let active = cached.engine.provider != "cpu";
+                let engine = Arc::clone(&cached.engine);
+                drop(cache);
+                if state.gpu_active.swap(active, Ordering::SeqCst) != active {
+                    emit_models_status_changed();
+                }
+                return Ok(engine);
             }
         }
     }
@@ -2024,7 +2036,13 @@ pub fn load_engine(state: &AppState) -> Result<Arc<SttEngine>, String> {
         let cache = state.stt_engine.lock().map_err(|e| e.to_string())?;
         if let Some(cached) = cache.as_ref() {
             if cached.model_id == model_id && cached.language == language_key {
-                return Ok(Arc::clone(&cached.engine));
+                let active = cached.engine.provider != "cpu";
+                let engine = Arc::clone(&cached.engine);
+                drop(cache);
+                if state.gpu_active.swap(active, Ordering::SeqCst) != active {
+                    emit_models_status_changed();
+                }
+                return Ok(engine);
             }
         }
     }
@@ -2034,9 +2052,9 @@ pub fn load_engine(state: &AppState) -> Result<Arc<SttEngine>, String> {
         let language = models::effective_language(&model_id, &language);
         let eng = SttEngine::new_with_provider(&dir, kind, Some(language), provider)
             .map_err(|e| e.to_string())?;
-        if eng.provider != "cpu" {
-            state.gpu_active.store(true, Ordering::SeqCst);
-        }
+        state
+            .gpu_active
+            .store(eng.provider != "cpu", Ordering::SeqCst);
         eng
     });
     let mut cache = state.stt_engine.lock().map_err(|e| e.to_string())?;
