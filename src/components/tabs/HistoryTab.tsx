@@ -378,10 +378,13 @@ export function HistoryTab() {
   // would leave a gap between the two, so the older pages start over.
   const newestPageEnd = history.length ? history[history.length - 1].id : 0;
   const lastPageEnd = useRef(newestPageEnd);
+  const olderRequest = useRef(0);
   useEffect(() => {
     if (newestPageEnd > lastPageEnd.current) {
+      olderRequest.current += 1;
       setOlder([]);
       setOlderDone(false);
+      setLoadingOlder(false);
     }
     lastPageEnd.current = newestPageEnd;
   }, [newestPageEnd]);
@@ -424,16 +427,19 @@ export function HistoryTab() {
   const canShowOlder = !trimmedQuery && history.length >= PAGE && !olderDone;
   const showOlder = async () => {
     const oldest = loaded[loaded.length - 1];
-    if (!oldest) return;
+    if (!oldest || loadingOlder) return;
+    const request = ++olderRequest.current;
     setLoadingOlder(true);
     try {
       const page = await api.getHistoryBefore(oldest.id);
+      if (request !== olderRequest.current) return;
       setOlder((prev) => [...prev, ...page]);
       if (page.length < PAGE) setOlderDone(true);
     } catch (e) {
+      if (request !== olderRequest.current) return;
       toast.error(String(e));
     } finally {
-      setLoadingOlder(false);
+      if (request === olderRequest.current) setLoadingOlder(false);
     }
   };
 
@@ -545,7 +551,9 @@ export function HistoryTab() {
 
   const [playingId, setPlayingId] = useState<number | null>(null);
   const player = useRef<{ audio: HTMLAudioElement; url: string } | null>(null);
+  const playRequest = useRef(0);
   const stopPlaying = useCallback(() => {
+    playRequest.current += 1;
     if (player.current) {
       player.current.audio.pause();
       URL.revokeObjectURL(player.current.url);
@@ -560,8 +568,10 @@ export function HistoryTab() {
       const same = playingId === id;
       stopPlaying();
       if (same) return;
+      const request = playRequest.current;
       try {
         const bytes = await api.getHistoryAudio(id);
+        if (playRequest.current !== request) return;
         const url = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
         const audio = new Audio(url);
         player.current = { audio, url };
@@ -569,6 +579,7 @@ export function HistoryTab() {
         setPlayingId(id);
         await audio.play();
       } catch (e) {
+        if (playRequest.current !== request) return;
         stopPlaying();
         toast.error(`Could not play the recording: ${String(e)}`);
       }
@@ -654,8 +665,10 @@ export function HistoryTab() {
     try {
       await api.clearHistory();
       setSelectedIds(new Set());
+      olderRequest.current += 1;
       setOlder([]);
       setOlderDone(false);
+      setLoadingOlder(false);
       setSearchRun((n) => n + 1);
       toast.success("History cleared");
       await useStore.getState().refreshAll();
