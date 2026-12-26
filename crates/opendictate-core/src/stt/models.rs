@@ -1381,7 +1381,9 @@ fn is_family_ready_in(family: Family, dir: &Path) -> bool {
         Family::Qwen3 => is_qwen3_ready_in(dir),
         Family::Moonshine => is_moonshine_ready_in(dir),
         Family::Ggml => is_gguf_ready_in(dir),
-        Family::Llm => is_gguf_ready_in(dir) && crate::llm::is_runtime_ready(),
+        // The GGUF model stays installed even if the shared llama-server
+        // runtime is missing; outdated/ensure handle the runtime separately.
+        Family::Llm => is_gguf_ready_in(dir),
         Family::Vad => false,
     }
 }
@@ -1473,10 +1475,19 @@ pub fn is_model_outdated(id: &str) -> bool {
 }
 
 fn model_outdated(def: &ModelDef, installed: bool) -> bool {
-    let id = def.id;
     if def.family == Family::Vad || !installed {
         return false;
     }
+    if def.family == Family::Llm && !crate::llm::is_runtime_ready() {
+        // Offer an update that installs only the missing runtime.
+        return true;
+    }
+    source_outdated(def)
+}
+
+/// Whether the installed files (if any) came from an older archive/digest.
+fn source_outdated(def: &ModelDef) -> bool {
+    let id = def.id;
     if is_legacy_install(id) {
         // The GGUF replaces it, except on a processor transcribe.cpp cannot
         // run on: there the old install is the only one that works.
@@ -1485,8 +1496,14 @@ fn model_outdated(def: &ModelDef, installed: bool) -> bool {
     match std::fs::read_to_string(model_dir_for(id).join(SOURCE_MARKER)) {
         Ok(source) => {
             let source = source.trim();
-            source != archive_name(def.url)
-                && !(id == STT_MODEL_ID && source == archive_name(PARAKEET_ARCHIVE))
+            // New markers store the full URL so a pinned revision or digest
+            // change with the same file name is noticed. Old markers stored
+            // only the archive file name; keep accepting those.
+            source != def.url
+                && source != archive_name(def.url)
+                && !(id == STT_MODEL_ID
+                    && (source == PARAKEET_ARCHIVE
+                        || source == archive_name(PARAKEET_ARCHIVE)))
         }
         // Installed before markers existed: only entries whose archive
         // changed since then are out of date.
@@ -2394,7 +2411,7 @@ fn download_and_install(
             &extract_dir,
             is_cancelled,
             place,
-            archive_name(url),
+            url,
         )
     })();
     clean_after(&archive_path, &extract_dir);
@@ -2426,8 +2443,9 @@ fn install_catalog_model(
     result
 }
 
-/// Installs llama.cpp's server when it is missing, then the model, with one
-/// progress bar for both.
+/// Installs llama.cpp's server when it is missing, then the model if its
+/// GGUF is absent or from an old archive. A missing runtime alone installs
+/// only the runtime and reuses the existing model file.
 fn install_language_model(
     def: &ModelDef,
     on_progress: &mut dyn FnMut(&str, u64, u64),
@@ -2439,9 +2457,13 @@ fn install_language_model(
     } else {
         crate::llm::runtime_download_size()
     };
-    let total = runtime + def.size_bytes;
+    let model_current = is_gguf_ready_in(&model_dir_for(id)) && !source_outdated(def);
+    let total = runtime + if model_current { 0 } else { def.size_bytes };
     if runtime > 0 {
         crate::llm::install_runtime(&mut |received, _| on_progress(id, received, total), is_cancelled)?;
+    }
+    if model_current {
+        return Ok(());
     }
     install_single_file(
         def,
@@ -2482,7 +2504,7 @@ fn install_single_file(
                 "download of {id} did not produce a usable model"
             )));
         }
-        std::fs::write(staging.join(SOURCE_MARKER), archive_name(def.url)).map_err(CoreError::Io)?;
+        std::fs::write(staging.join(SOURCE_MARKER), def.url).map_err(CoreError::Io)?;
         swap_into_place(id, &staging, &model_dir_for(id))
     })();
     if result.is_err() {
@@ -2653,16 +2675,21 @@ struct ModelOperations {
 }
 static MODEL_OPERATIONS: std::sync::OnceLock<ModelOperations> = std::sync::OnceLock::new();
 struct ModelLease {
-    path: PathBuf,
+    paths: Vec<PathBuf>,
     ownership: &'static ModelOperations,
 }
 impl Drop for ModelLease {
     fn drop(&mut self) {
-        self.ownership
-            .active
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.path);
+        {
+            let mut active = self
+                .ownership
+                .active
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            for path in &self.paths {
+                active.remove(path);
+            }
+        }
         self.ownership.changed.notify_all();
     }
 }
@@ -2718,11 +2745,20 @@ fn with_model_operation<T>(
     if is_cancelled() {
         return Err(CoreError::Download("download cancelled by user".into()));
     }
+    let mut paths = vec![path];
+    if family(id) == Some(Family::Llm) {
+        // All language models share one llama-server runtime directory, so
+        // serialize their installs/removals through a shared ownership key.
+        paths.push(models_dir().join(".llm-runtime-operation"));
+    }
     let ownership = MODEL_OPERATIONS.get_or_init(Default::default);
     let deadline = std::time::Instant::now() + MODEL_OPERATION_WAIT_TIMEOUT;
     loop {
         let mut active = ownership.active.lock().unwrap_or_else(|e| e.into_inner());
-        if active.insert(path.clone()) {
+        if paths.iter().all(|path| !active.contains(path)) {
+            for path in &paths {
+                active.insert(path.clone());
+            }
             drop(active);
             break;
         }
@@ -2742,7 +2778,7 @@ fn with_model_operation<T>(
             )));
         }
     }
-    let _lease = ModelLease { path, ownership };
+    let _lease = ModelLease { paths, ownership };
     // Another operation may have replaced the path while we waited.
     checked_model_path(id)?;
     operation()
@@ -3792,6 +3828,34 @@ mod tests {
         std::fs::write(dir.join(SOURCE_MARKER), source).unwrap();
         assert_eq!(engine_kind(id), ModelKind::Ggml);
         assert!(!is_model_outdated(id));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn llm_model_survives_missing_runtime_and_url_changes_are_outdated() {
+        let tmp = fixture("llm-runtime");
+        let _root = TestModelRoot::new(&tmp);
+        std::fs::create_dir_all(models_dir()).unwrap();
+        let llm_id = QWEN35_08B_MODEL_ID;
+        let llm_dir = model_dir_for(llm_id);
+        std::fs::create_dir_all(&llm_dir).unwrap();
+        let mut gguf = b"GGUF".to_vec();
+        gguf.resize(MODEL_MIN_BYTES as usize + 16, 0);
+        std::fs::write(super::super::ggml::model_path(&llm_dir), &gguf).unwrap();
+        std::fs::write(llm_dir.join(SOURCE_MARKER), model_def(llm_id).unwrap().url).unwrap();
+        assert!(is_model_installed(llm_id));
+        assert!(is_model_outdated(llm_id), "missing runtime needs an update");
+
+        let ggml_id = COHERE_TRANSCRIBE_2_MODEL_ID;
+        let ggml_dir = model_dir_for(ggml_id);
+        std::fs::create_dir_all(&ggml_dir).unwrap();
+        std::fs::write(super::super::ggml::model_path(&ggml_dir), &gguf).unwrap();
+        let def = model_def(ggml_id).unwrap();
+        let old_url = format!("https://example.invalid/old/{}", archive_name(def.url));
+        std::fs::write(ggml_dir.join(SOURCE_MARKER), old_url).unwrap();
+        assert!(is_model_outdated(ggml_id));
+        std::fs::write(ggml_dir.join(SOURCE_MARKER), def.url).unwrap();
+        assert!(!is_model_outdated(ggml_id));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
