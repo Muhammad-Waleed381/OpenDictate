@@ -17,7 +17,8 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             text TEXT NOT NULL,
             created_at TEXT NOT NULL,
             duration_ms INTEGER NOT NULL,
-            source TEXT NOT NULL
+            source TEXT NOT NULL,
+            day TEXT
         );
         CREATE TABLE IF NOT EXISTS dictionary (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -35,6 +36,29 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
             text TEXT NOT NULL,
             created_at TEXT NOT NULL
         );",
+    )?;
+    // Remember the local day each history row was counted under, so a later
+    // timezone change cannot make an edit or delete adjust a different day.
+    let has_day: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(history)")?;
+        let mut rows = stmt.query([])?;
+        let mut found = false;
+        while let Some(row) = rows.next()? {
+            if row.get::<_, String>(1)? == "day" {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !has_day {
+        conn.execute("ALTER TABLE history ADD COLUMN day TEXT", [])?;
+    }
+    conn.execute(
+        "UPDATE history
+         SET day = date(created_at, 'unixepoch', 'localtime')
+         WHERE day IS NULL OR day = ''",
+        [],
     )?;
     // One-time backfill of daily stats from history. Skipped when the user
     // explicitly reset their word stats: an empty `daily_stats` used to look
@@ -80,8 +104,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         let tx = conn.unchecked_transaction()?;
         tx.execute("DELETE FROM daily_stats", [])?;
         {
-            let mut stmt =
-                tx.prepare("SELECT text, date(created_at, 'unixepoch', 'localtime') FROM history")?;
+            let mut stmt = tx.prepare("SELECT text, day FROM history")?;
             let rows =
                 stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             for row in rows {
@@ -131,23 +154,29 @@ pub fn save_settings(conn: &Connection, settings: &Settings) -> rusqlite::Result
 
 pub fn insert_history(conn: &Connection, entry: &HistoryEntry) -> rusqlite::Result<i64> {
     let tx = conn.unchecked_transaction()?;
+    let day: String = tx.query_row(
+        "SELECT date(?1, 'unixepoch', 'localtime')",
+        [entry.created_at.as_str()],
+        |r| r.get(0),
+    )?;
     tx.execute(
-        "INSERT INTO history (text, created_at, duration_ms, source) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO history (text, created_at, duration_ms, source, day) VALUES (?1, ?2, ?3, ?4, ?5)",
         rusqlite::params![
             entry.text,
             entry.created_at,
             entry.duration_ms as i64,
-            entry.source
+            entry.source,
+            day
         ],
     )?;
     let id = tx.last_insert_rowid();
     tx.execute(
         "INSERT INTO daily_stats (day, words, sessions)
-         VALUES (date(?1, 'unixepoch', 'localtime'), ?2, 1)
+         VALUES (?1, ?2, 1)
          ON CONFLICT(day) DO UPDATE SET
              words = words + excluded.words,
              sessions = sessions + excluded.sessions",
-        rusqlite::params![entry.created_at, count_words(&entry.text)],
+        rusqlite::params![day, count_words(&entry.text)],
     )?;
     tx.commit()?;
     Ok(id)
@@ -253,12 +282,13 @@ pub fn delete_history(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     let row: Option<(String, String)> = tx
         .query_row(
-            "SELECT text, created_at FROM history WHERE id = ?1",
+            "SELECT text, COALESCE(day, date(created_at, 'unixepoch', 'localtime'))
+             FROM history WHERE id = ?1",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .ok();
-    if let Some((text, created_at)) = row {
+    if let Some((text, day)) = row {
         tx.execute("DELETE FROM history WHERE id = ?1", [id])?;
         // Rows before the latest reset no longer contribute to these totals.
         if contributes_to_stats(&tx, id)? {
@@ -266,8 +296,8 @@ pub fn delete_history(conn: &Connection, id: i64) -> rusqlite::Result<()> {
                 "UPDATE daily_stats SET
                  words = MAX(words - ?2, 0),
                  sessions = MAX(sessions - 1, 0)
-             WHERE day = date(?1, 'unixepoch', 'localtime')",
-                rusqlite::params![created_at, count_words(&text)],
+             WHERE day = ?1",
+                rusqlite::params![day, count_words(&text)],
             )?;
         }
     }
@@ -278,12 +308,13 @@ pub fn update_history(conn: &Connection, id: i64, text: &str) -> rusqlite::Resul
     let tx = conn.unchecked_transaction()?;
     let row: Option<(String, String)> = tx
         .query_row(
-            "SELECT text, created_at FROM history WHERE id = ?1",
+            "SELECT text, COALESCE(day, date(created_at, 'unixepoch', 'localtime'))
+             FROM history WHERE id = ?1",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .ok();
-    if let Some((old_text, created_at)) = row {
+    if let Some((old_text, day)) = row {
         let trimmed = text.trim();
         tx.execute(
             "UPDATE history SET text = ?1 WHERE id = ?2",
@@ -293,8 +324,8 @@ pub fn update_history(conn: &Connection, id: i64, text: &str) -> rusqlite::Resul
         if delta != 0 && contributes_to_stats(&tx, id)? {
             tx.execute(
                 "UPDATE daily_stats SET words = MAX(words + ?2, 0)
-                 WHERE day = date(?1, 'unixepoch', 'localtime')",
-                rusqlite::params![created_at, delta],
+                 WHERE day = ?1",
+                rusqlite::params![day, delta],
             )?;
         }
     }
@@ -440,7 +471,8 @@ mod tests {
                  text TEXT NOT NULL,
                  created_at TEXT NOT NULL,
                  duration_ms INTEGER NOT NULL,
-                 source TEXT NOT NULL
+                 source TEXT NOT NULL,
+                 day TEXT
              );
              CREATE TABLE daily_stats (
                  day TEXT PRIMARY KEY,
@@ -660,6 +692,37 @@ mod tests {
         // Deleting the entry zeroes the day out (floored, no negatives).
         delete_history(&conn, 1).unwrap();
         assert_eq!(day_words(&conn, &day), (0, 0));
+    }
+
+    #[test]
+    fn stats_adjustments_use_the_stored_history_day() {
+        let conn = Connection::open_in_memory().unwrap();
+        stats_tables(&conn);
+        insert_history(
+            &conn,
+            &HistoryEntry {
+                id: 0,
+                text: "one two three".into(),
+                created_at: "83".into(),
+                duration_ms: 1000,
+                source: "dictate".into(),
+                has_audio: false,
+            },
+        )
+        .unwrap();
+        let original_day = word_stats(&conn).unwrap()[0].0.clone();
+        // Simulate a timezone move after insertion by rewriting the stored
+        // day: adjustments must follow the stored bucket, not today's locale.
+        conn.execute("UPDATE history SET day = '2099-01-01' WHERE id = 1", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO daily_stats (day, words, sessions) VALUES ('2099-01-01', 10, 2)",
+            [],
+        )
+        .unwrap();
+        delete_history(&conn, 1).unwrap();
+        assert_eq!(day_words(&conn, &original_day), (3, 1));
+        assert_eq!(day_words(&conn, "2099-01-01"), (7, 1));
     }
 
     #[test]
