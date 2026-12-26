@@ -1494,10 +1494,10 @@ fn insert_from_ui(app: &AppHandle, text: &str) -> Result<(), String> {
 #[tauri::command]
 pub async fn test_snippet(text: String, app: AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        use tauri_plugin_clipboard_manager::ClipboardExt;
         // Read before insertion overwrites the clipboard, exactly like a
-        // spoken snippet. Copy remains a literal-template operation.
-        let clipboard = app.clipboard().read_text().ok();
+        // spoken snippet. Use the same cross-platform reader as dictation so
+        // Wayland gets the wl-paste fallback. Copy remains literal.
+        let clipboard = crate::inject::user_clipboard(&app);
         let expanded = opendictate_core::text::expand_snippet_template(&text, clipboard.as_deref());
         insert_from_ui(&app, &expanded)
     })

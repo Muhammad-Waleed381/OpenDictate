@@ -310,17 +310,13 @@ fn clipboard_write_result(any_succeeded: bool) -> Result<(), String> {
 
 /// `private` marks the content so clipboard history tools skip it.
 fn write_clipboards(app: &AppHandle, text: &str, private: bool) -> Result<(), String> {
-    #[cfg(not(target_os = "linux"))]
-    if private && write_unrecorded(text).is_ok() {
-        return Ok(());
-    }
-    let native_ok = app.clipboard().write_text(text.to_string()).is_ok();
     #[cfg(target_os = "linux")]
     {
-        // `--sensitive` needs wl-clipboard 2.3 and fails on older ones. When
-        // it works, xclip and xsel are skipped: taking the X selection again
-        // would replace the marked content, and the compositor already
-        // mirrors the Wayland clipboard to Xwayland.
+        // `--sensitive` needs wl-clipboard 2.3 and fails on older ones. Try it
+        // before any unmarked write so a clipboard watcher never sees the
+        // dictated text first. When it works, xclip and xsel are skipped:
+        // taking the X selection again would replace the marked content, and
+        // the compositor already mirrors the Wayland clipboard to Xwayland.
         if private
             && std::env::var_os("WAYLAND_DISPLAY").is_some()
             && write_clipboard_tool(
@@ -331,6 +327,7 @@ fn write_clipboards(app: &AppHandle, text: &str, private: bool) -> Result<(), St
         {
             return Ok(());
         }
+        let native_ok = app.clipboard().write_text(text.to_string()).is_ok();
         // Keep CLIPBOARD synchronized across Wayland and Xwayland. The target
         // profile chooses an explicit clipboard shortcut, never stale PRIMARY.
         let mut clipboard_ok = native_ok;
@@ -345,7 +342,11 @@ fn write_clipboards(app: &AppHandle, text: &str, private: bool) -> Result<(), St
     }
     #[cfg(not(target_os = "linux"))]
     {
+        if private && write_unrecorded(text).is_ok() {
+            return Ok(());
+        }
         let _ = private;
+        let native_ok = app.clipboard().write_text(text.to_string()).is_ok();
         clipboard_write_result(native_ok)
     }
 }
