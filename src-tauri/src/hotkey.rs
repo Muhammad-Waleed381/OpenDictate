@@ -27,8 +27,17 @@ pub fn register(app: &AppHandle, state: &AppState, key: &str) -> Result<(), Stri
         if is_gnome_session() && gnome_schema_available() {
             // A failed re-sync leaves the previous binding in place, which is
             // the same key, so the hotkey keeps working.
-            if let Err(error) = sync_gnome_keybinding(key) {
-                log::warn!("gnome keybinding re-sync failed: {error}");
+            match sync_gnome_keybinding(key) {
+                Ok(()) => {
+                    // If an OS grab was left over from a fallback, drop it so
+                    // one press cannot fire both paths.
+                    if app.global_shortcut().is_registered(key) {
+                        if let Err(error) = app.global_shortcut().unregister(key) {
+                            log::warn!("could not unregister duplicate OS hotkey '{key}': {error}");
+                        }
+                    }
+                }
+                Err(error) => log::warn!("gnome keybinding re-sync failed: {error}"),
             }
             return Ok(());
         }
@@ -427,14 +436,10 @@ pub fn sync_gnome_keybinding(key: &str) -> Result<(), String> {
     let binding =
         gnome_accelerator(key).ok_or_else(|| format!("could not parse hotkey '{key}'"))?;
     let schema = "org.gnome.settings-daemon.plugins.media-keys";
-    // A missing `gsettings` binary or schema must never disable the hotkey.
-    let existing = match gsettings_get(schema, "custom-keybindings") {
-        Ok(existing) => existing,
-        Err(error) => {
-            log::warn!("gnome keybinding: settings-daemon unavailable ({error}); skipping");
-            return Ok(());
-        }
-    };
+    // Report the failure so the caller can fall back to the OS shortcut
+    // instead of assuming the GNOME binding is live.
+    let existing = gsettings_get(schema, "custom-keybindings")
+        .map_err(|error| format!("gnome keybinding settings unavailable: {error}"))?;
     let mut slots = parse_binding_slots(&existing);
     let ours = normalize_slot(KEYBINDING_PATH);
     if !slots.contains(&ours) {
@@ -516,10 +521,9 @@ fn variant_string(value: &str) -> String {
 #[cfg(target_os = "linux")]
 /// Parses the `custom-keybindings` array.
 ///
-/// A path that cannot be used is skipped rather than fatal: another
-/// application may legitimately register a binding whose name contains
-/// characters this implementation does not accept, and that must never
-/// disable the OpenDictate hotkey.
+/// Foreign entries are preserved verbatim so rewriting the list never drops
+/// another application's shortcut, even if its path contains characters this
+/// implementation would not choose itself.
 fn parse_binding_slots(value: &str) -> Vec<String> {
     let value = value
         .trim()
@@ -543,15 +547,14 @@ fn parse_binding_slots(value: &str) -> Vec<String> {
                 // `gsettings` escapes quotes and backslashes in GVariant
                 // string literals.
                 .map(|path| path.replace("\\'", "'").replace("\\\\", "\\"))?;
-            if !path.starts_with('/')
-                || !path
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '/' | '_' | '-'))
-            {
-                log::warn!("skipping unusable GNOME keybinding path: {path}");
+            if path.is_empty() {
                 return None;
             }
-            Some(normalize_slot(&path))
+            Some(if path.starts_with('/') {
+                normalize_slot(&path)
+            } else {
+                path
+            })
         })
         .collect()
 }
@@ -574,7 +577,8 @@ fn gnome_accelerator(key: &str) -> Option<String> {
                 let lower = other.to_lowercase();
                 key_part = Some(match lower.as_str() {
                     "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f10"
-                    | "f11" | "f12" => other.to_uppercase(),
+                    | "f11" | "f12" | "f13" | "f14" | "f15" | "f16" | "f17" | "f18" | "f19"
+                    | "f20" | "f21" | "f22" | "f23" | "f24" => other.to_uppercase(),
                     "up" | "down" | "left" | "right" => other[..1].to_uppercase() + &other[1..],
                     // GTK only accepts X keysym names, and gsettings stores any
                     // string, so a wrong name would be a binding that never fires.
@@ -784,6 +788,8 @@ mod tests {
             ("ctrl+printscreen", "<Control>Print"),
             ("ctrl+k", "<Control>k"),
             ("ctrl+f5", "<Control>F5"),
+            ("ctrl+f13", "<Control>F13"),
+            ("f24", "F24"),
         ] {
             assert_eq!(gnome_accelerator(key).as_deref(), Some(expected), "{key}");
         }
@@ -820,19 +826,16 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn gnome_unusable_foreign_binding_never_disables_the_hotkey() {
-        // A third-party binding whose name contains characters this
-        // implementation does not accept must be skipped, not fatal.
+    fn gnome_foreign_bindings_are_preserved_when_rewriting() {
         assert_eq!(
             parse_binding_slots(
                 "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/com.example.App/']"
             ),
-            Vec::<String>::new()
+            ["/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/com.example.App/"]
         );
-        // The usable bindings around it are still discovered.
         assert_eq!(
             parse_binding_slots("['/org/ok/one/', '/org/bad/with.dots/', '/org/ok/two/']"),
-            ["/org/ok/one/", "/org/ok/two/"]
+            ["/org/ok/one/", "/org/bad/with.dots/", "/org/ok/two/"]
         );
         // A malformed list is skipped instead of aborting the whole sync.
         assert!(parse_binding_slots("[not-a-path]").is_empty());
