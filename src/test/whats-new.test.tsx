@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WhatsNew } from "@/components/WhatsNew";
 import { useStore } from "@/lib/store";
 import { compareVersions, readSeenVersion, shouldShowWhatsNew, useWhatsNew, WHATS_NEW } from "@/lib/whats-new";
+import packageJson from "../../package.json";
 import { settings } from "./fixtures";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
@@ -20,6 +21,10 @@ describe("what's new", () => {
     expect(compareVersions("0.5.10", "0.5.9")).toBe(1);
     expect(compareVersions("0.5", "0.5.0")).toBe(0);
     expect(compareVersions("0.4.4", "0.5.1")).toBe(-1);
+  });
+
+  it("has highlights for the version being shipped", () => {
+    expect(WHATS_NEW[packageJson.version]).toBeDefined();
   });
 
   it("shows only to people who updated to a version with highlights", () => {
