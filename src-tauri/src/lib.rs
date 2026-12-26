@@ -27,7 +27,7 @@ pub mod tray_icon;
 use std::sync::{Arc, Mutex};
 
 use state::AppState;
-use tauri::{Manager, WindowEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 
 /// `GDK_BACKEND` as this process received it, recorded before
 /// [`force_gdk_x11_backend`] replaced it. `None` until that runs.
@@ -283,6 +283,12 @@ pub fn run() {
                     )
                     .is_ok()
                     {
+                        let _ = handle.emit(
+                            "models-ready",
+                            serde_json::json!({
+                                "file": opendictate_core::stt::models::CAPTION_MODEL_ID
+                            }),
+                        );
                         dictation::emit_models_status_changed();
                     }
                 }
