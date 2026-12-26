@@ -1639,10 +1639,13 @@ fn finalize_transcript(
     }
     let active_app = detect_active_app(state);
     if let Some(instruction) = edit_instruction(state, raw, active_app.as_ref()) {
+        let terminal = inject::uses_terminal_shortcuts(app).unwrap_or(false)
+            || active_app.as_ref().is_some_and(is_terminal_app);
         if let Some(text) = edit_selection(
             app,
             state,
             &instruction,
+            terminal,
             duration_ms,
             token,
             continuous,
@@ -1780,12 +1783,7 @@ fn matching_mode(
 /// Copying the selection presses Ctrl+C, which stops the running program in
 /// a terminal.
 fn is_terminal_app(active: &opendictate_core::text::ActiveApp) -> bool {
-    const TERMINALS: [&str; 15] = [
-        "terminal", "konsole", "alacritty", "kitty", "wezterm", "iterm", "warp", "ghostty",
-        "powershell", "cmd", "xterm", "foot", "tilix", "terminator", "rio",
-    ];
-    let name = active.name.to_lowercase();
-    TERMINALS.iter().any(|t| name.contains(t))
+    crate::inject::is_terminal_app_name(&active.name)
 }
 
 /// The spoken instruction when the user asked to change the selected text
@@ -1813,13 +1811,14 @@ fn edit_selection(
     app: &AppHandle,
     state: &AppState,
     instruction: &str,
+    terminal: bool,
     duration_ms: u64,
     token: WorkToken,
     continuous: bool,
     finish: bool,
 ) -> Result<Option<String>, String> {
     ensure_current(state, token)?;
-    let selection = match inject::copy_selection(app) {
+    let selection = match inject::copy_selection(app, terminal) {
         Ok(Some(selection)) => selection,
         Ok(None) => return Ok(None),
         Err(error) => {
@@ -2969,6 +2968,15 @@ pub(crate) fn stop_handsfree_locked(app: &AppHandle, state: &AppState) -> Result
 #[cfg(test)]
 mod session_regressions {
     use super::*;
+
+    #[test]
+    fn terminal_app_names_include_modern_terminal_ids() {
+        for name in ["kgx", "org.gnome.Console", "WindowsTerminal", "pwsh", "Alacritty"] {
+            assert!(inject::is_terminal_app_name(name), "{name}");
+        }
+        assert!(!inject::is_terminal_app_name("Code"));
+        assert!(!inject::is_terminal_app_name("Firefox"));
+    }
 
     #[test]
     fn microphone_test_needs_only_audio_and_does_not_return_recognized_actions() {
