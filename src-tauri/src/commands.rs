@@ -1506,11 +1506,12 @@ pub async fn test_snippet(text: String, app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn copy_text(text: String, app: AppHandle) -> Result<(), String> {
-    use tauri_plugin_clipboard_manager::ClipboardExt;
-    app.clipboard()
-        .write_text(text)
-        .map_err(|e| format!("failed to write clipboard: {e}"))
+pub async fn copy_text(text: String, app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::inject::copy_to_system_clipboard(&app, &text)
+    })
+    .await
+    .map_err(|e| format!("clipboard task failed: {e}"))?
 }
 
 #[tauri::command]

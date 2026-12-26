@@ -924,6 +924,14 @@ describe("interaction regressions", () => {
     await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("test_snippet", { text: "{date}: {clipboard}" }));
   });
 
+  it("copies a history entry through the system clipboard command", async () => {
+    useStore.setState({ history: [{ id: 7, text: "copy this note", created_at: "1", duration_ms: 0, source: "hotkey" }] });
+    render(<HistoryTab />);
+    fireEvent.click(screen.getByTitle("Copy"));
+    await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("copy_text", { text: "copy this note" }));
+    expect(useToastStore.getState().items).toEqual([expect.objectContaining({ kind: "success", message: "Copied" })]);
+  });
+
   it("B025 offers only polish providers that work", async () => {
     render(<SettingsTab />);
     const providers = screen.getByRole("radiogroup", { name: "Polish provider" });
