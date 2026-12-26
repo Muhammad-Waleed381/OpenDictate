@@ -91,28 +91,31 @@ impl Canvas {
                 let sx1 = ((x as f64 + 1.0) * scale).ceil().min(self.w as f64) as u32;
                 let sy0 = (y as f64 * scale).floor() as u32;
                 let sy1 = ((y as f64 + 1.0) * scale).ceil().min(self.h as f64) as u32;
+                let total = (sx1.saturating_sub(sx0) * sy1.saturating_sub(sy0)) as f64;
                 let mut n = 0.0;
                 for yy in sy0..sy1 {
                     for xx in sx0..sx1 {
                         let p = self.buf[(yy * self.w + xx) as usize];
                         if p[3] > 0.0 {
-                            for k in 0..4 {
+                            for k in 0..3 {
                                 acc[k] += p[k] * p[3];
                             }
                             n += p[3];
                         }
                     }
                 }
-                if n > 0.0 {
+                if n > 0.0 && total > 0.0 {
                     acc[0] /= n;
                     acc[1] /= n;
                     acc[2] /= n;
-                    acc[3] /= n;
+                    // Average coverage, not average opacity among covered
+                    // subpixels: the latter forces every touched pixel opaque.
+                    let coverage = (n / total).clamp(0.0, 1.0);
                     let i = ((y * SIZE + x) * 4) as usize;
-                    out[i] = (acc[0] * 255.0) as u8;
-                    out[i + 1] = (acc[1] * 255.0) as u8;
-                    out[i + 2] = (acc[2] * 255.0) as u8;
-                    out[i + 3] = (acc[3] * 255.0) as u8;
+                    out[i] = (acc[0].clamp(0.0, 1.0) * 255.0) as u8;
+                    out[i + 1] = (acc[1].clamp(0.0, 1.0) * 255.0) as u8;
+                    out[i + 2] = (acc[2].clamp(0.0, 1.0) * 255.0) as u8;
+                    out[i + 3] = (coverage * 255.0) as u8;
                 }
             }
         }
@@ -168,6 +171,19 @@ pub fn icon_for_status(status: &str) -> Image<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glyph_keeps_translucent_backdrop_and_antialiased_edges() {
+        let pixels = glyph("listening");
+        assert_eq!(pixels.len(), (SIZE * SIZE * 4) as usize);
+        let alphas: Vec<u8> = pixels.chunks_exact(4).map(|p| p[3]).collect();
+        assert_eq!(alphas[0], 0);
+        assert!(alphas.iter().any(|&a| a == 255));
+        assert!(
+            alphas.iter().any(|&a| a > 0 && a < 255),
+            "expected translucent edge pixels, got {alphas:?}"
+        );
+    }
 
     #[test]
     fn rest_states_fall_back_to_the_app_icon() {
