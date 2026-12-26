@@ -2192,6 +2192,7 @@ fn handle_voice_action_or_snippet(
             // Undo for it, or a second press would remove an earlier
             // insertion.
             *state.last_inserted.lock().map_err(|e| e.to_string())? = None;
+            let _ = app.emit("last-insert-undone", serde_json::json!({}));
             "Undo".to_string()
         }
         Some(VoiceAction::DeleteWord) => {
