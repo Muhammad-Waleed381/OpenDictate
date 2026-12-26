@@ -120,6 +120,21 @@ pub fn to_title_case(input: &str) -> String {
     words.join(" ")
 }
 
+/// The host part of a written URL, without userinfo-less port or sentence
+/// punctuation the recognizer appended.
+fn url_host(value: &str) -> &str {
+    let authority = value.split(['/', '?', '#']).next().unwrap_or(value);
+    let authority = authority.trim_end_matches(['.', ',', ';', '!', '?']);
+    match authority.rsplit_once(':') {
+        Some((host, port))
+            if !port.is_empty() && port.chars().all(|ch| ch.is_ascii_digit()) =>
+        {
+            host
+        }
+        _ => authority,
+    }
+}
+
 /// Whether a spoken target looks like a URL rather than an application name.
 /// Used to route "go to <x>" correctly: "go to example.com" opens a browser,
 /// "go to chrome" focuses an application.
@@ -131,7 +146,10 @@ fn looks_like_url(value: &str) -> bool {
     if value.contains("://") || value.starts_with("www.") {
         return true;
     }
-    let host = value.split(['/', '?', '#']).next().unwrap_or("");
+    let host = url_host(value);
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
     let Some((name, tld)) = host.rsplit_once('.') else {
         return false;
     };
@@ -164,7 +182,7 @@ fn looks_like_bare_url(value: &str) -> bool {
     if value.contains("://") || value.to_ascii_lowercase().starts_with("www.") {
         return true;
     }
-    let host = value.split(['/', '?', '#']).next().unwrap_or("");
+    let host = url_host(value);
     let tld = host.rsplit_once('.').map_or("", |(_, tld)| tld);
     !FILE_EXTENSIONS.contains(&tld.to_ascii_lowercase().as_str())
 }
@@ -398,7 +416,14 @@ pub fn parse_voice_action(raw_text: &str) -> Option<VoiceAction> {
     // otherwise focus an application they know by name.
     if let Some(rest) = payload("go to ").or_else(|| payload("open ")) {
         if let Some(url) = normalize_spoken_url(rest).filter(|url| looks_like_bare_url(url)) {
-            return Some(VoiceAction::OpenUrl(url));
+            let url = if !url.contains("://") && !url.contains('/') && !url.contains('#') {
+                url.trim_end_matches(['!', '?']).to_string()
+            } else {
+                url
+            };
+            if !url.is_empty() {
+                return Some(VoiceAction::OpenUrl(url));
+            }
         }
     }
 
@@ -796,6 +821,14 @@ mod tests {
         assert_eq!(
             parse_voice_action("Open example.com."),
             Some(VoiceAction::OpenUrl("example.com".into()))
+        );
+        assert_eq!(
+            parse_voice_action("Open example.com:8080!"),
+            Some(VoiceAction::OpenUrl("example.com:8080".into()))
+        );
+        assert_eq!(
+            parse_voice_action("Open 192.168.1.1"),
+            Some(VoiceAction::OpenUrl("192.168.1.1".into()))
         );
         assert_eq!(
             parse_voice_action("Open VS Code."),

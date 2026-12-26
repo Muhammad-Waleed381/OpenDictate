@@ -364,7 +364,7 @@ fn keeps_the_words(dictated: &str, polished: &str) -> bool {
         return true;
     }
     let polished = words(polished);
-    if polished.len() > dictated.len() * 2 + 10 {
+    if polished.is_empty() || polished.len() > dictated.len() * 2 + 10 {
         return false;
     }
     let known: std::collections::HashSet<&str> = dictated.iter().map(String::as_str).collect();
@@ -546,6 +546,7 @@ mod tests {
             "move the meeting to tuesday",
             &"move the meeting to tuesday ".repeat(5)
         ));
+        assert!(!keeps_the_words("hello this is a test", "..."));
         // Too short to judge, or written without spaces.
         assert!(keeps_the_words("um yes", "Sure, here you go."));
         assert!(keeps_the_words("我们明天开会吧嗯", "我们明天开会吧。"));

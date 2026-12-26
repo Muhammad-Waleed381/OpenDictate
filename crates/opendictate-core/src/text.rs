@@ -189,12 +189,22 @@ pub fn map_spoken_punctuation(text: &str) -> String {
             .iter()
             .filter_map(|(phrase, symbol)| {
                 let end = index + phrase.len();
-                (end <= tokens.len()
-                    && tokens[index..end]
+                if end > tokens.len()
+                    || !tokens[index..end]
                         .iter()
                         .map(|token| token.lower.as_str())
-                        .eq(phrase.iter().copied()))
-                .then_some((phrase.len(), *symbol))
+                        .eq(phrase.iter().copied())
+                {
+                    return None;
+                }
+                // "question. Mark" is two sentences, not the phrase
+                // "question mark": phrase words must be separated by space.
+                let contiguous = tokens[index..end].windows(2).all(|pair| {
+                    text[pair[0].end..pair[1].start]
+                        .chars()
+                        .all(char::is_whitespace)
+                });
+                contiguous.then_some((phrase.len(), *symbol))
             })
             .max_by_key(|(length, _)| *length);
 
@@ -916,6 +926,23 @@ mod tests {
         assert_eq!(map("the grace period ended"), "the grace period ended");
         assert_eq!(map("after the comma we go"), "after the comma we go");
         assert_eq!(map("hello comma world period"), "hello, world.");
+    }
+
+    #[test]
+    fn spoken_punctuation_phrases_do_not_cross_sentence_punctuation() {
+        use super::map_spoken_punctuation as map;
+        assert_eq!(
+            map("We have a question. Mark will answer."),
+            "We have a question. Mark will answer."
+        );
+        assert_eq!(
+            map("An exclamation. Point taken."),
+            "An exclamation. Point taken."
+        );
+        assert_eq!(
+            map("Is that a question, mark my words?"),
+            "Is that a question, mark my words?"
+        );
     }
 
     #[test]
