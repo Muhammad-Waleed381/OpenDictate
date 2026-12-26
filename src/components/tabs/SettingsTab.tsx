@@ -185,7 +185,15 @@ function HotkeyCapture() {
                 ? "animate-od-blink bg-brand/10 ring-2 ring-brand"
                 : "bg-background ring-1 ring-border hover:ring-foreground/25"
             }`}
-            onClick={() => setCapturing(true)}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setCapturing(true);
+              setError(null);
+              // The input only mounts on the first capture, so the focus
+              // effect handles that render; a second click while capturing
+              // must refocus the already-mounted input explicitly.
+              inputRef.current?.focus();
+            }}
           >
             {capturing ? (
               preview ? (
@@ -448,10 +456,10 @@ export function SettingsTab() {
   useEffect(() => {
     let active = true;
     api.holdToTalkSupported()
-      .then((supported) => { if (active && supported === false) setHoldToTalkSupported(false); })
+      .then((supported) => { if (active) setHoldToTalkSupported(supported !== false); })
       .catch(() => {});
     return () => { active = false; };
-  }, []);
+  }, [settings?.hotkey]);
   const handleHandsfreeChange = (enabled: boolean) => {
     if (enabled && !useStore.getState().models?.kws_ready) {
       setHandsfreeNeedsKws(true);
