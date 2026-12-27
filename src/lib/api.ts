@@ -385,8 +385,8 @@ export function getHistoryBefore(beforeId: number): Promise<HistoryEntry[]> {
 }
 
 /** Searches all history, not only the loaded page. */
-export function searchHistory(query: string): Promise<HistoryEntry[]> {
-  return invoke<HistoryEntry[]>("search_history", { query });
+export function searchHistory(query: string, beforeId?: number): Promise<HistoryEntry[]> {
+  return invoke<HistoryEntry[]>("search_history", { query, beforeId });
 }
 
 export function deleteHistory(id: number): Promise<void> {

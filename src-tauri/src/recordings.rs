@@ -106,31 +106,39 @@ pub fn read_bytes(dir: &Path, id: i64) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("the recording of this dictation was not kept: {e}"))
 }
 
-pub fn remove(dir: &Path, id: i64) {
-    let file = path(dir, id);
-    if let Err(error) = std::fs::remove_file(&file) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            log::warn!("could not delete {}: {error}", file.display());
-        }
+fn remove_if_present(file: &Path) -> io::Result<()> {
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
-/// Deletes every kept recording.
-pub fn remove_all(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+pub fn remove(dir: &Path, id: i64) -> io::Result<()> {
+    remove_if_present(&path(dir, id))
+}
+
+/// Only the names created by `save_with` belong to history.
+pub fn remove_all(dir: &Path) -> io::Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
     };
-    for entry in entries.flatten() {
-        let file = entry.path();
-        let is_recording = file
-            .extension()
-            .is_some_and(|ext| ext == "wav" || ext == "part");
-        if is_recording {
-            if let Err(error) = std::fs::remove_file(&file) {
-                log::warn!("could not delete {}: {error}", file.display());
-            }
+    for entry in entries {
+        let file = entry?.path();
+        let Some(name) = file.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let stem = name
+            .strip_suffix(".wav")
+            .or_else(|| name.strip_suffix(".wav.part"));
+        if stem.is_some_and(|s| {
+            s.parse::<i64>()
+                .is_ok_and(|id| id > 0 && id.to_string() == s)
+        }) {
+            remove_if_present(&file)?;
         }
     }
+    Ok(())
 }
 
 fn encode_wav(samples: &[f32]) -> Vec<u8> {
@@ -250,17 +258,41 @@ mod tests {
     }
 
     #[test]
+    fn clearing_recordings_preserves_unrelated_audio_and_partial_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["sample.wav", "other.part", "1.wav", "2.wav.part"] {
+            std::fs::write(dir.path().join(name), "test").unwrap();
+        }
+        remove_all(dir.path()).unwrap();
+        for name in ["sample.wav", "other.part"] {
+            assert!(dir.path().join(name).exists(), "{name}");
+        }
+        for name in ["1.wav", "2.wav.part"] {
+            assert!(!dir.path().join(name).exists(), "{name}");
+        }
+    }
+
+    #[test]
+    fn recording_cleanup_reports_io_failures_but_tolerates_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        remove_all(&dir.path().join("missing")).unwrap();
+        std::fs::create_dir(path(dir.path(), 1)).unwrap();
+        assert!(remove(dir.path(), 1).is_err());
+        assert!(remove_all(dir.path()).is_err());
+    }
+
+    #[test]
     fn files_are_saved_loaded_and_removed() {
         let dir = std::env::temp_dir().join(format!("opendictate-rec-{}", std::process::id()));
         save(&dir, 7, &[0.25; 320]).unwrap();
         assert!(exists(&dir, 7));
         assert_eq!(load(&dir, 7).unwrap().len(), 320);
-        remove(&dir, 7);
+        remove(&dir, 7).unwrap();
         assert!(!exists(&dir, 7));
-        remove(&dir, 7); // already gone: no error
+        remove(&dir, 7).unwrap(); // already gone: no error
         save(&dir, 8, &[0.0; 10]).unwrap();
         std::fs::write(dir.join("keep.txt"), "x").unwrap();
-        remove_all(&dir);
+        remove_all(&dir).unwrap();
         assert!(!exists(&dir, 8));
         assert!(dir.join("keep.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);

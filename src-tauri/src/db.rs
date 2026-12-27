@@ -104,7 +104,9 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         let tx = conn.unchecked_transaction()?;
         tx.execute("DELETE FROM daily_stats", [])?;
         {
-            let mut stmt = tx.prepare("SELECT text, day FROM history")?;
+            // An invalid legacy timestamp has no local day. Keep the transcript
+            // available without assigning its words to an invented date.
+            let mut stmt = tx.prepare("SELECT text, day FROM history WHERE day IS NOT NULL")?;
             let rows =
                 stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             for row in rows {
@@ -215,24 +217,29 @@ pub fn get_history_before(
     )
 }
 
-/// Searches every entry, not only the page the UI has loaded. Matching ignores
-/// case for ASCII letters, as SQLite's LIKE does.
+/// Match the UI's literal, Unicode lowercase search. SQLite LIKE only
+/// ignores case for ASCII. Stop scanning once a page of matches is full.
 pub fn search_history(
     conn: &Connection,
     query: &str,
-    limit: i64,
+    before_id: Option<i64>,
+    limit: usize,
 ) -> rusqlite::Result<Vec<HistoryEntry>> {
-    let escaped = query
-        .trim()
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_");
-    history_query_with(
-        conn,
+    let needle = query.trim().to_lowercase();
+    let mut stmt = conn.prepare(
         "SELECT id, text, created_at, duration_ms, source FROM history
-         WHERE text LIKE ?1 ESCAPE '\\' ORDER BY id DESC LIMIT ?2",
-        rusqlite::params![format!("%{escaped}%"), limit],
-    )
+         WHERE id <= ?1 ORDER BY id DESC",
+    )?;
+    let mut rows = stmt.query([before_id.map_or(i64::MAX, |id| id.saturating_sub(1))])?;
+    let mut matches = Vec::new();
+    while matches.len() < limit {
+        let Some(row) = rows.next()? else { break };
+        let text: String = row.get(1)?;
+        if text.to_lowercase().contains(&needle) {
+            matches.push(history_entry(row, text)?);
+        }
+    }
+    Ok(matches)
 }
 
 /// Export is intentionally independent of the recent-history UI limit.
@@ -253,17 +260,19 @@ fn history_query_with(
     params: impl rusqlite::Params,
 ) -> rusqlite::Result<Vec<HistoryEntry>> {
     let mut stmt = conn.prepare(query)?;
-    let rows = stmt.query_map(params, |r| {
-        Ok(HistoryEntry {
-            id: r.get(0)?,
-            text: r.get(1)?,
-            created_at: r.get(2)?,
-            duration_ms: r.get::<_, i64>(3)? as u64,
-            source: r.get(4)?,
-            has_audio: false,
-        })
-    })?;
+    let rows = stmt.query_map(params, |row| history_entry(row, row.get(1)?))?;
     rows.collect()
+}
+
+fn history_entry(row: &rusqlite::Row<'_>, text: String) -> rusqlite::Result<HistoryEntry> {
+    Ok(HistoryEntry {
+        id: row.get(0)?,
+        text,
+        created_at: row.get(2)?,
+        duration_ms: row.get::<_, i64>(3)? as u64,
+        source: row.get(4)?,
+        has_audio: false,
+    })
 }
 
 fn count_words(text: &str) -> i64 {
@@ -282,20 +291,21 @@ fn contributes_to_stats(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
     Ok(id > cutoff)
 }
 
+fn history_text_and_day(conn: &Connection, id: i64) -> rusqlite::Result<(String, Option<String>)> {
+    conn.query_row(
+        "SELECT text, COALESCE(day, date(created_at, 'unixepoch', 'localtime'))
+         FROM history WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+}
+
 pub fn delete_history(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
-    let row: Option<(String, String)> = tx
-        .query_row(
-            "SELECT text, COALESCE(day, date(created_at, 'unixepoch', 'localtime'))
-             FROM history WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .ok();
-    if let Some((text, day)) = row {
+    if let Some((text, day)) = history_text_and_day(&tx, id).optional()? {
         tx.execute("DELETE FROM history WHERE id = ?1", [id])?;
         // Rows before the latest reset no longer contribute to these totals.
-        if contributes_to_stats(&tx, id)? {
+        if day.is_some() && contributes_to_stats(&tx, id)? {
             tx.execute(
                 "UPDATE daily_stats SET
                  words = MAX(words - ?2, 0),
@@ -310,28 +320,20 @@ pub fn delete_history(conn: &Connection, id: i64) -> rusqlite::Result<()> {
 
 pub fn update_history(conn: &Connection, id: i64, text: &str) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
-    let row: Option<(String, String)> = tx
-        .query_row(
-            "SELECT text, COALESCE(day, date(created_at, 'unixepoch', 'localtime'))
-             FROM history WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .ok();
-    if let Some((old_text, day)) = row {
-        let trimmed = text.trim();
+    // A recording can be deleted while a long re-transcription is in flight.
+    let (old_text, day) = history_text_and_day(&tx, id)?;
+    let trimmed = text.trim();
+    tx.execute(
+        "UPDATE history SET text = ?1 WHERE id = ?2",
+        rusqlite::params![trimmed, id],
+    )?;
+    let delta = count_words(trimmed) - count_words(&old_text);
+    if day.is_some() && delta != 0 && contributes_to_stats(&tx, id)? {
         tx.execute(
-            "UPDATE history SET text = ?1 WHERE id = ?2",
-            rusqlite::params![trimmed, id],
+            "UPDATE daily_stats SET words = MAX(words + ?2, 0)
+             WHERE day = ?1",
+            rusqlite::params![day, delta],
         )?;
-        let delta = count_words(trimmed) - count_words(&old_text);
-        if delta != 0 && contributes_to_stats(&tx, id)? {
-            tx.execute(
-                "UPDATE daily_stats SET words = MAX(words + ?2, 0)
-                 WHERE day = ?1",
-                rusqlite::params![day, delta],
-            )?;
-        }
     }
     tx.commit()
 }
@@ -534,6 +536,74 @@ mod tests {
     }
 
     #[test]
+    fn updating_a_deleted_transcript_cannot_report_success() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        history_rows(&conn, &["original"]);
+        delete_history(&conn, 1).unwrap();
+        assert!(update_history(&conn, 1, "late reprocessing").is_err());
+    }
+
+    #[test]
+    fn undated_history_remains_editable_and_deletable_after_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("history.db");
+        let conn = Connection::open(&file).unwrap();
+        stats_tables(&conn);
+        conn.execute_batch(
+            "INSERT INTO history (text, created_at, duration_ms, source)
+             VALUES ('unknown day', '', 0, 'hotkey');",
+        )
+        .unwrap();
+        drop(conn);
+        let conn = open(&file).unwrap();
+        update_history(&conn, 1, "updated").unwrap();
+        assert_eq!(get_history(&conn).unwrap()[0].text, "updated");
+        delete_history(&conn, 1).unwrap();
+        assert!(get_history(&conn).unwrap().is_empty());
+        assert!(word_stats(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn saved_speech_model_repairs_a_stale_engine_on_load() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        let legacy = Settings {
+            stt_model: opendictate_core::stt::models::WHISPER_BASE_MODEL_ID.into(),
+            engine: "parakeet".into(),
+            ..Default::default()
+        };
+        save_settings(&conn, &legacy).unwrap();
+        let loaded = load_settings(&conn);
+        assert_eq!(loaded.engine, "whisper");
+        assert_eq!(loaded.stt_model, legacy.stt_model);
+    }
+
+    #[test]
+    fn snippet_import_skips_duplicates_within_the_file_and_database() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        add_snippet(&conn, "École", "First").unwrap();
+        let batch = [("école", "Second"), ("Sig!", "Regards"), ("sig", "Other")];
+        assert_eq!(add_snippets(&conn, batch).unwrap(), 1);
+        assert_eq!(add_snippets(&conn, batch).unwrap(), 0);
+        assert_eq!(list_snippets(&conn).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn indistinguishable_spoken_snippet_names_cannot_shadow_each_other() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        assert!(add_snippet(&conn, "École", "First").unwrap());
+        assert!(!add_snippet(&conn, "école", "Second").unwrap());
+        assert!(!add_snippet(&conn, "École!", "Third").unwrap());
+        assert!(add_snippet(&conn, "signature", "Fourth").unwrap());
+        let sig = list_snippets(&conn)
+            .unwrap()
+            .into_iter()
+            .find(|s| s.trigger == "signature")
+            .unwrap();
+        assert!(!update_snippet(&conn, sig.id, "école.", "Changed").unwrap());
+        assert!(update_snippet(&conn, sig.id, "Signature", "Updated").unwrap());
+    }
+
+    #[test]
     fn history_insert_returns_history_id_when_it_creates_a_stats_row() {
         let conn = open(Path::new(":memory:")).unwrap();
         let mut entry = HistoryEntry {
@@ -580,9 +650,16 @@ mod tests {
             &filler.iter().map(String::as_str).collect::<Vec<_>>(),
         );
         assert!(get_history(&conn).unwrap().iter().all(|e| e.id != 1));
-        let found = search_history(&conn, "kubernetes", 500).unwrap();
+        let found = search_history(&conn, "kubernetes", None, 500).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].id, 1);
+        let first = search_history(&conn, "note", None, 500).unwrap();
+        let last_id = first.last().unwrap().id;
+        let rest = search_history(&conn, "note", Some(last_id), 500).unwrap();
+        assert_eq!(first.len(), 500);
+        assert_eq!(rest.len(), 101);
+        assert_eq!(rest[0].id, last_id - 1);
+        assert_eq!(rest.last().unwrap().id, 1);
     }
 
     #[test]
@@ -591,7 +668,7 @@ mod tests {
         stats_tables(&conn);
         history_rows(&conn, &["50% done", "500 done", "snake_case", "snakeXcase"]);
         let texts = |q| -> Vec<String> {
-            search_history(&conn, q, 500)
+            search_history(&conn, q, None, 500)
                 .unwrap()
                 .into_iter()
                 .map(|e| e.text)
@@ -610,6 +687,20 @@ mod tests {
         let page = get_history_before(&conn, 6, 3).unwrap();
         assert_eq!(page.iter().map(|e| e.id).collect::<Vec<_>>(), vec![5, 4, 3]);
         assert!(get_history_before(&conn, 1, 3).unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_search_agrees_with_the_ui_for_multilingual_text() {
+        let conn = Connection::open_in_memory().unwrap();
+        stats_tables(&conn);
+        history_rows(&conn, &["École", "ПРИВЕТ", "mañana"]);
+        for query in ["éco", "привет", "MAÑANA"] {
+            assert_eq!(
+                search_history(&conn, query, None, 500).unwrap().len(),
+                1,
+                "{query}"
+            );
+        }
     }
 
     #[test]

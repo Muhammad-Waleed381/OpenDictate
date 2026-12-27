@@ -1310,8 +1310,20 @@ pub fn get_history(state: State<AppState>) -> Result<Vec<crate::state::HistoryEn
 
 /// The kept recording of a history entry, as a WAV file.
 #[tauri::command]
-pub fn get_history_audio(id: i64, state: State<AppState>) -> Result<tauri::ipc::Response, String> {
-    crate::recordings::read_bytes(&state.recordings_dir, id).map(tauri::ipc::Response::new)
+pub async fn get_history_audio(id: i64, app: AppHandle) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        crate::recordings::read_bytes(&state.recordings_dir, id).map(tauri::ipc::Response::new)
+    })
+    .await
+    .map_err(|e| format!("recording reader failed: {e}"))?
+}
+
+fn history_update_error(error: rusqlite::Error) -> String {
+    match error {
+        rusqlite::Error::QueryReturnedNoRows => "This dictation was deleted.".into(),
+        other => other.to_string(),
+    }
 }
 
 /// Transcribes a kept recording again and replaces the entry's text.
@@ -1327,7 +1339,7 @@ pub async fn reprocess_history(
         let text = dictation::transcribe_again(&app, &state, &audio, model_id.as_deref())?;
         {
             let conn = state.db.lock().map_err(|e| e.to_string())?;
-            db::update_history(&conn, id, &text).map_err(|e| e.to_string())?;
+            db::update_history(&conn, id, &text).map_err(history_update_error)?;
             let _ = app.emit(
                 "history-updated",
                 HistoryChange::Text {
@@ -1380,14 +1392,21 @@ pub fn get_history_before(
 }
 
 #[tauri::command]
-pub fn search_history(
+pub async fn search_history(
     query: String,
-    state: State<AppState>,
+    before_id: Option<i64>,
+    app: AppHandle,
 ) -> Result<Vec<crate::state::HistoryEntry>, String> {
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let entries = db::search_history(&conn, &query, HISTORY_PAGE).map_err(|e| e.to_string())?;
-    drop(conn);
-    Ok(with_audio(&state, entries))
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let conn = state.db.lock().map_err(|e| e.to_string())?;
+        let entries = db::search_history(&conn, &query, before_id, HISTORY_PAGE as usize)
+            .map_err(|e| e.to_string())?;
+        drop(conn);
+        Ok(with_audio(&state, entries))
+    })
+    .await
+    .map_err(|e| format!("history search worker failed: {e}"))?
 }
 
 /// Matches the newest-entries page that `get_history` returns.
@@ -1396,9 +1415,10 @@ const HISTORY_PAGE: i64 = 500;
 #[tauri::command]
 pub fn delete_history(id: i64, state: State<AppState>) -> Result<(), String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::delete_history(&conn, id).map_err(|e| e.to_string())?;
-    crate::recordings::remove(&state.recordings_dir, id);
-    Ok(())
+    // Keep the entry available for a retry when the recording is locked.
+    crate::recordings::remove(&state.recordings_dir, id)
+        .map_err(|e| format!("Could not delete the recording: {e}"))?;
+    db::delete_history(&conn, id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1408,15 +1428,15 @@ pub fn update_history(id: i64, text: String, state: State<AppState>) -> Result<(
         return Err("history text cannot be empty".to_string());
     }
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::update_history(&conn, id, text).map_err(|e| e.to_string())
+    db::update_history(&conn, id, text).map_err(history_update_error)
 }
 
 #[tauri::command]
 pub fn clear_history(state: State<AppState>) -> Result<(), String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    db::clear_history(&conn).map_err(|e| e.to_string())?;
-    crate::recordings::remove_all(&state.recordings_dir);
-    Ok(())
+    crate::recordings::remove_all(&state.recordings_dir)
+        .map_err(|e| format!("Could not clear all recordings: {e}"))?;
+    db::clear_history(&conn).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
