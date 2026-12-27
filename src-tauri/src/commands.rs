@@ -1426,7 +1426,7 @@ pub fn get_dictionary(state: State<AppState>) -> Result<Vec<crate::state::DictEn
 }
 
 #[tauri::command]
-pub fn add_dictionary_word(word: String, state: State<AppState>) -> Result<(), String> {
+pub fn add_dictionary_word(word: String, state: State<AppState>) -> Result<bool, String> {
     let word = word.trim().to_string();
     if word.is_empty() {
         return Err("word cannot be empty".to_string());
@@ -1504,21 +1504,13 @@ pub fn import_snippets(contents: String, state: State<AppState>) -> Result<usize
     let entries: Vec<SnippetImport> =
         serde_json::from_str(&contents).map_err(|e| format!("invalid snippets JSON: {e}"))?;
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let mut imported = 0;
-    for entry in entries {
-        let trigger = entry.trigger.trim().to_string();
-        let text = entry.text.trim().to_string();
-        if trigger.is_empty() || text.is_empty() {
-            continue;
-        }
-        if !opendictate_core::text::is_single_word(&trigger) {
-            continue;
-        }
-        if db::add_snippet(&conn, &trigger, &text).map_err(|e| e.to_string())? {
-            imported += 1;
-        }
-    }
-    Ok(imported)
+    let valid = entries.iter().filter_map(|entry| {
+        let trigger = entry.trigger.trim();
+        let text = entry.text.trim();
+        (!text.is_empty() && opendictate_core::text::is_single_word(trigger))
+            .then_some((trigger, text))
+    });
+    db::add_snippets(&conn, valid).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

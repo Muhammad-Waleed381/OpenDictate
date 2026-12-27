@@ -23,9 +23,10 @@ export function DictionaryTab() {
     const trimmed = word.trim();
     if (!trimmed) return;
     try {
-      await api.addDictionaryWord(trimmed);
+      const added = await api.addDictionaryWord(trimmed);
       setWord("");
-      toast.success(`Added “${trimmed}”`);
+      if (added) toast.success(`Added “${trimmed}”`);
+      else toast.info(`“${trimmed}” is already in your dictionary`);
       await useStore.getState().refreshAll();
     } catch (e) {
       toast.error(String(e));
@@ -39,9 +40,9 @@ export function DictionaryTab() {
       .filter(Boolean);
     if (words.length === 0) return;
     try {
-      for (const value of words) await api.addDictionaryWord(value);
+      const added = await api.addDictionaryWords(words);
       setBulkWords("");
-      toast.success(`Added ${words.length} term${words.length === 1 ? "" : "s"}`);
+      toast.success(`Added ${added} term${added === 1 ? "" : "s"}`);
       await useStore.getState().refreshAll();
     } catch (e) {
       toast.error(String(e));
@@ -58,20 +59,21 @@ export function DictionaryTab() {
   };
 
   const handleImport = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
+    const input = event.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
-    const words = (await file.text())
-      .split(/[\n,]/)
-      .map((value) => value.trim())
-      .filter(Boolean);
     try {
-      for (const value of words) await api.addDictionaryWord(value);
-      toast.success(`Imported ${words.length} term${words.length === 1 ? "" : "s"}`);
+      // The app exports one term per line. A comma can be part of a name.
+      const separator = file.name.toLowerCase().endsWith(".csv") ? /[\r\n,]/ : /[\r\n]/;
+      const words = (await file.text()).split(separator).map((term) => term.trim()).filter(Boolean);
+      const added = await api.addDictionaryWords(words);
+      toast.success(`Imported ${added} term${added === 1 ? "" : "s"}`);
       await useStore.getState().refreshAll();
     } catch (e) {
       toast.error(String(e));
+    } finally {
+      input.value = "";
     }
-    event.target.value = "";
   };
 
   const handleRemove = async (w: string) => {

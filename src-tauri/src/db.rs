@@ -356,8 +356,8 @@ pub fn get_dictionary(conn: &Connection) -> rusqlite::Result<Vec<DictEntry>> {
     rows.collect()
 }
 
-pub fn add_dictionary_word(conn: &Connection, word: &str) -> rusqlite::Result<()> {
-    conn.execute(
+pub fn add_dictionary_word(conn: &Connection, word: &str) -> rusqlite::Result<bool> {
+    let inserted = conn.execute(
         "INSERT INTO dictionary (word, created_at)
          SELECT ?1, ?2
          WHERE NOT EXISTS (
@@ -365,7 +365,7 @@ pub fn add_dictionary_word(conn: &Connection, word: &str) -> rusqlite::Result<()
          )",
         rusqlite::params![word.trim(), now_timestamp()],
     )?;
-    Ok(())
+    Ok(inserted == 1)
 }
 
 pub fn remove_dictionary_word(conn: &Connection, word: &str) -> rusqlite::Result<()> {
@@ -391,18 +391,52 @@ pub fn list_snippets(conn: &Connection) -> rusqlite::Result<Vec<SnippetEntry>> {
     rows.collect()
 }
 
-/// Inserts a snippet unless the trigger is already taken (case-insensitively).
-/// Returns whether the row was inserted.
+/// SQLite NOCASE only folds ASCII. Compare the tokens the voice matcher
+/// actually hears, including its treatment of quotes and punctuation.
+fn trigger_keys(
+    conn: &Connection,
+    except: Option<i64>,
+) -> rusqlite::Result<std::collections::HashSet<String>> {
+    let mut stmt = conn.prepare("SELECT trigger FROM snippets WHERE id IS NOT ?1")?;
+    let rows = stmt.query_map([except], |row| row.get::<_, String>(0))?;
+    rows.map(|trigger| trigger.map(|t| trigger_key(&t)))
+        .collect()
+}
+
+fn trigger_key(trigger: &str) -> String {
+    // Also tolerate multi-word names from older databases.
+    opendictate_core::text::snippet_trigger_key(trigger)
+        .unwrap_or_else(|| trigger.trim().to_lowercase())
+}
+
+/// Read the existing triggers once per import and include earlier rows of
+/// this batch in the same duplicate check.
+pub fn add_snippets<'a>(
+    conn: &Connection,
+    entries: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> rusqlite::Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let mut keys = trigger_keys(&tx, None)?;
+    let mut added = 0;
+    {
+        let mut insert =
+            tx.prepare("INSERT INTO snippets (trigger, text, created_at) VALUES (?1, ?2, ?3)")?;
+        for (trigger, text) in entries {
+            if keys.insert(trigger_key(trigger)) {
+                added += insert.execute(rusqlite::params![
+                    trigger.trim(),
+                    text.trim(),
+                    now_timestamp()
+                ])?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(added)
+}
+
 pub fn add_snippet(conn: &Connection, trigger: &str, text: &str) -> rusqlite::Result<bool> {
-    let inserted = conn.execute(
-        "INSERT INTO snippets (trigger, text, created_at)
-         SELECT ?1, ?2, ?3
-         WHERE NOT EXISTS (
-             SELECT 1 FROM snippets WHERE trigger COLLATE NOCASE = ?1
-         )",
-        rusqlite::params![trigger.trim(), text.trim(), now_timestamp()],
-    )?;
-    Ok(inserted == 1)
+    Ok(add_snippets(conn, [(trigger, text)])? == 1)
 }
 
 /// Updates a snippet's trigger and text unless the id is missing or the new
@@ -413,6 +447,9 @@ pub fn update_snippet(
     trigger: &str,
     text: &str,
 ) -> rusqlite::Result<bool> {
+    if trigger_keys(conn, Some(id))?.contains(&trigger_key(trigger)) {
+        return Ok(false);
+    }
     let updated = conn.execute(
         "UPDATE snippets SET trigger = ?1, text = ?2
          WHERE id = ?3
@@ -854,8 +891,8 @@ mod tests {
         )
         .unwrap();
 
-        add_dictionary_word(&conn, "iPhone").unwrap();
-        add_dictionary_word(&conn, "iphone").unwrap();
+        assert!(add_dictionary_word(&conn, "iPhone").unwrap());
+        assert!(!add_dictionary_word(&conn, "iphone").unwrap());
 
         let words = get_dictionary(&conn).unwrap();
         assert_eq!(words.len(), 1);
