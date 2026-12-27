@@ -6,7 +6,7 @@
 
 <p align="center"><strong>Free, open-source voice typing that runs on your own computer.</strong></p>
 
-<p align="center">Press a shortcut, speak, and your words are typed into whatever app you're using.<br>Offline speech-to-text for Windows, macOS and Linux, with no account, no cloud and no subscription.<br>An open-source alternative to Wispr Flow and Superwhisper.</p>
+<p align="center">Press a shortcut, speak, and your words are typed into whatever app you're using.<br>Offline speech-to-text for Windows, macOS and Linux, with no account, cloud service or subscription required.<br>An open-source alternative to Wispr Flow and Superwhisper.</p>
 
 <p align="center">
   <a href="https://github.com/Muhammad-Waleed381/OpenDictate/releases/latest"><img src="https://img.shields.io/github/v/release/Muhammad-Waleed381/OpenDictate?color=562ff7&label=release" alt="Latest release"></a>
@@ -57,7 +57,7 @@ Get the installer for your system from the [latest release](https://github.com/M
 
 The `-cuda` installer runs speech models on an NVIDIA GPU. It needs the NVIDIA driver, CUDA 12 and cuDNN 9, and falls back to the CPU without them. It is published from v0.4.2 onward, for Linux only: there is no Windows CUDA build until sherpa-onnx publishes one again. See [GPU acceleration](#gpu-acceleration).
 
-On first launch a three-step setup picks your microphone, downloads a speech model (about 104 MB for the default) and sets your shortcut.
+On first launch, setup lets you pick a microphone, download a speech model (about 104 MB for the default) and see the default shortcut. You can change the shortcut in Settings. The app also downloads a live caption model (about 128 MB) in the background if it’s missing.
 
 The installers are not code-signed yet, so Windows SmartScreen and macOS Gatekeeper may warn you the first time you open the app.
 
@@ -114,7 +114,7 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 | Open things | "search for …", "google for …", "open website …", "switch to Slack", "open app Figma" |
 | Snippets | "insert snippet sig", "paste snippet standup" |
 
-`git push`, `git pull` and other risky commands are only ever typed, never run. Say "send" to run them yourself. The full list is under **Settings → Voice commands → View voice commands**.
+`git push`, `git pull` and other risky commands are only ever typed, never run. Say "send" to run them yourself. The full list is under **Settings → Voice commands → See all commands**.
 
 ### Words
 - **Dictionary.** Add names, jargon and acronyms. Your spelling and capitalization are applied to every transcript, and streaming models that support it are also biased toward your terms. Import and export as a text file.
@@ -135,7 +135,7 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 - **Dock visibility and position.** Show the dock always, only while dictating, or never. "Only while dictating" or "Never" is a good choice on OLED screens. Drag the grip to move the dock anywhere on screen, or pick a preset corner or edge in Settings; dragging from a preset switches it to Custom and remembers the spot.
 - **Terminal mode.** Set the input target to "Shell (Bash, Zsh)" and editing commands use terminal-friendly keys. Undo is turned off there, because Ctrl+Z would suspend the running program.
 - **Light, dark or system theme**, a collapsible sidebar (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>B</kbd>), optional sounds, start with your computer, and a tray menu.
-- **Private and offline.** No account, no subscription and no telemetry. After model downloads, the only automatic network call is a version check against GitHub when the app opens, which you can turn off in Settings.
+- **Private and offline.** Dictation works offline after the models download. You can turn off automatic update checks in **Settings → Updates**.
 
 <p align="center">
   <img src="docs/screenshots/dock.png" alt="The floating dock showing a live caption" width="260">
@@ -161,7 +161,16 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 
 Pick and download models in the **Models** tab: 27 speech models from NVIDIA, OpenAI, Cohere, Alibaba, Meta and Useful Sensors. Most come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) model releases; Cohere Transcribe 2 and Parakeet TDT 0.6B v3 run on [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). They run on your CPU (the transcribe.cpp models can use the GPU; see [GPU acceleration](#gpu-acceleration)).
 
-Speeds were measured on a 4-core laptop CPU (Intel Core i5-8350U, no GPU) with real speech, as time spent per second of audio. **0.1× means 10 seconds of speech takes about 1 second.** Newer CPUs are faster. To time models on your own machine, run `cargo run --release -p opendictate-core --example bench_inference -- <16 kHz wav>`.
+Speeds were measured on a 4-core laptop CPU (Intel Core i5-8350U, no GPU) with real speech, as time spent per second of audio. **0.1× means 10 seconds of speech takes about 1 second.** Newer CPUs are faster.
+
+To time the default model on Linux, download it in **Models**, then run this from the repository root with a 16 kHz mono WAV file. Adjust the model path if you use a different data directory. The command prints the transcript and real-time factor (RTF) for two runs.
+
+```bash
+cargo run --release --locked -p opendictate-core --bin smoke -- file \
+  "$HOME/.local/share/opendictate/models/parakeet-tdt-ctc-110m" nemo-ctc sample.wav
+```
+
+On x86, the transcribe.cpp models require AVX2, FMA, F16C and BMI2.
 
 **Not sure which to pick?** Start with the default. For languages other than English, try Parakeet TDT 0.6B v3. To see words appear as you speak, use FastConformer 80ms.
 
@@ -172,7 +181,7 @@ Speeds were measured on a 4-core laptop CPU (Intel Core i5-8350U, no GPU) with r
 | **Parakeet TDT 110M (int8)** | NVIDIA | ~104 MB | English | ~0.03× | **Default.** Fast and accurate on modest CPUs. |
 | Parakeet TDT 110M Transducer (int8) | NVIDIA | ~108 MB | English | Not measured | |
 | Parakeet TDT 0.6B v2 | NVIDIA | ~482 MB | English | Not measured | |
-| Parakeet TDT 0.6B v3 | NVIDIA | ~485 MB | 25 European languages | ~0.05× | Higher accuracy, detects the language. Runs on transcribe.cpp. Needs AVX2 on x86 (2013 or later); an older install keeps working and offers an update. |
+| Parakeet TDT 0.6B v3 | NVIDIA | ~485 MB | 25 European languages | ~0.05× | Higher accuracy, detects the language. Runs on transcribe.cpp. Older ONNX installs still work. |
 | Parakeet TDT 0.6B Ultra | NVIDIA | ~487 MB | 25 European languages | Not measured | |
 | Parakeet Unified En 0.6B | NVIDIA | ~501 MB | English | ~0.12× | Punctuation and casing built in. |
 | Canary 180M Flash | NVIDIA | ~154 MB | English, German, Spanish, French | Not measured | |
@@ -191,7 +200,7 @@ Speeds were measured on a 4-core laptop CPU (Intel Core i5-8350U, no GPU) with r
 | Omnilingual ASR 300M v2 | Meta | ~292 MB | 1600+ languages | Not measured | For languages other models don't cover. |
 | Cohere Transcribe 2B (int8) | Cohere | ~1.7 GB | 14 languages | Not measured | Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Vietnamese. |
 | Cohere Transcribe 2 Nano | Cohere | ~335 MB | 14 languages | ~0.24× | The second generation, small. Detects the language by itself. |
-| Cohere Transcribe 2 | Cohere | ~1.4 GB | 14 languages | Not measured | The second generation at full size. On x86 computers, both need a processor with AVX2 (2013 or later). |
+| Cohere Transcribe 2 | Cohere | ~1.4 GB | 14 languages | Not measured | The second generation at full size. |
 
 The language picker in Settings applies to the models that accept a chosen language: Whisper (except the English-only ones), Canary, SenseVoice, Qwen3-ASR, Cohere and Nemotron 3.5. The other models work out the language themselves or only support English.
 
@@ -217,7 +226,7 @@ For **Settings → AI voice polish → Built-in**. The first download also fetch
 
 ### Helper models
 
-These download on their own when needed.
+The app fetches the caption model on startup if it’s missing and Silero VAD with speech models. Settings offers the wake phrase model when you set up hands-free mode.
 
 | Model | Download | Used for |
 | :--- | :---: | :--- |
@@ -227,7 +236,7 @@ These download on their own when needed.
 
 ### GPU acceleration
 
-The standard installers run models on the CPU, which is fast enough for the default model on any recent machine. The models run by transcribe.cpp (Cohere Transcribe 2, 2 Nano and Parakeet TDT 0.6B v3) are the exception: they can use the GPU in every installer, through Metal on macOS and Vulkan on Linux and Windows. Vulkan works with the usual graphics drivers from NVIDIA, AMD and Intel. **Settings → GPU acceleration → Auto** (where new installs start) uses a graphics card but not the graphics built into the processor, which were no faster than the CPU: on an Intel UHD 620 with an i5-8350U, Cohere Transcribe 2 Nano ran at the same speed on both, and Parakeet and Whisper Turbo ran slower on the GPU. To use built-in graphics anyway, pick **Vulkan**. The first load on a GPU takes longer (40 seconds on that laptop) while the driver compiles the shaders.
+The standard installers run models on the CPU, which is fast enough for the default model on any recent machine. The models run by transcribe.cpp (Cohere Transcribe 2, 2 Nano and Parakeet TDT 0.6B v3) are the exception: they can use the GPU in every installer, through Metal on macOS and Vulkan on Linux and Windows. Vulkan works with the usual graphics drivers from NVIDIA, AMD and Intel. On Linux and Windows, **Settings → GPU acceleration → Auto** (the default for new installs) uses a graphics card but not the graphics built into the processor, which were no faster than the CPU: on an Intel UHD 620 with an i5-8350U, Cohere Transcribe 2 Nano ran at the same speed on both, and Parakeet and Whisper Turbo ran slower on the GPU. To use built-in graphics anyway, pick **Vulkan**. The first load on a GPU takes longer (40 seconds on that laptop) while the driver compiles the shaders.
 
 For the other models, the **CUDA installer** (`_amd64-cuda.deb`, Linux only for now) runs them on an NVIDIA GPU:
 
@@ -235,7 +244,7 @@ For the other models, the **CUDA installer** (`_amd64-cuda.deb`, Linux only for 
 2. Install the `-cuda` package from the [releases page](https://github.com/Muhammad-Waleed381/OpenDictate/releases). CUDA builds are published from v0.4.2 onward.
 3. Leave **Settings → GPU acceleration** on **Auto**, or pick **CUDA**.
 
-The Models tab shows `Running on: CUDA` or `Running on: Vulkan` while a model runs on the GPU. If the GPU can't be used, the app falls back to the CPU. Details are in [docs/GPU.md](docs/GPU.md).
+Check **Models → Runs on** to see which provider the loaded speech model uses. If the GPU can't be used, the app falls back to the CPU. Details are in [docs/GPU.md](docs/GPU.md).
 
 ---
 
@@ -252,13 +261,13 @@ The Models tab shows `Running on: CUDA` or `Running on: Vulkan` while a model ru
 - To send keystrokes, OpenDictate tries a virtual keyboard on `/dev/uinput` first, then `ydotool`, `wtype` and `xdotool`. At least one of them has to work on your system. See the [troubleshooting guide](https://opendictate.dev/docs#troubleshooting) for `/dev/uinput` access.
 - It copies text with `wl-copy`, `xclip` or `xsel`, whichever is installed.
 - On GNOME the shortcut is registered as a GNOME custom keyboard shortcut, and it toggles dictation.
-- "switch to <app>" uses `wmctrl`, `xdotool`, `swaymsg` or `gtk-launch`.
+- `switch to <app>` uses `wmctrl`, `xdotool`, `swaymsg` or `gtk-launch`.
 
 **macOS**
 - Allow microphone access when asked, and give OpenDictate Accessibility access (System Settings → Privacy & Security → Accessibility) so it can paste into other apps and use double-tap shortcuts.
 
 **Windows**
-- "switch to <app>" can only switch to apps that are already open. It doesn't launch them.
+- `switch to <app>` can only switch to apps that are already open. It doesn't launch them.
 - An `.msi` install can't update itself. Use the `-setup.exe` installer if you want one-click updates.
 
 ---
@@ -267,17 +276,18 @@ The Models tab shows `Running on: CUDA` or `Running on: Vulkan` while a model ru
 
 When a new version is out, OpenDictate shows a prompt. If your copy can update itself, **Update now** downloads the installer for your system, checks it against the SHA-256 checksum published with the GitHub release, installs it and restarts. On Linux `.deb` and `.rpm` installs you'll be asked for your password. The CUDA version always updates to the next CUDA version. If your copy can't update itself, the button opens the download page.
 
-The app checks for updates when it opens and every 12 hours while it runs. You can turn that off under **Settings → Updates**.
+After setup, the app checks GitHub for updates when it opens and every 12 hours while it runs. You can turn that off under **Settings → Updates**.
 
 ---
 
 ## Privacy
 
 OpenDictate is local-first:
-- **Your audio stays on your computer.** Your voice is processed on your CPU or GPU and never leaves your device. The optional AI polish sends the transcribed text to the server you choose: Groq is a cloud service.
+- **Your audio stays on your computer.** Speech recognition runs on your CPU or GPU.
 - **No telemetry.** No analytics, tracking or remote logging.
 - **Local storage.** Dictionary words, snippets, and dictation history are kept in a local SQLite file in your user data directory. Recordings, when you choose to keep them, are WAV files in a `recordings` folder next to it.
-- **Context stays with your polish choice.** Modes send the name of the app you are in, and the copied text if you turn that on, to the same polish model as your dictation. With the built-in model nothing leaves your computer.
+- **AI voice polish is optional.** The built-in model runs locally. If you choose Groq or configure a remote OpenAI-compatible server, it receives the text you ask it to polish. Voice edits send the selected text and your spoken instruction as text.
+- **Custom modes** can include the app name and window title with the instructions sent to the polish model. They include clipboard text only when you enable **Use copied text**.
 
 ---
 
@@ -331,7 +341,7 @@ sudo apt install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patc
 ```bash
 git clone https://github.com/Muhammad-Waleed381/OpenDictate.git
 cd OpenDictate
-npm install
+npm ci
 
 npm run tauri dev     # run the app in development mode
 npm test              # frontend tests (Vitest)
@@ -341,14 +351,14 @@ npm run tauri build   # build installers for your platform
 
 Release installers for all three platforms are built by GitHub Actions when a `v*` tag is pushed.
 
-To refresh the screenshots in this README, run `npm run build`, serve the build with `npx vite preview --port 4173`, and run `node scripts/take-screenshots.mjs`. The script uses a mocked backend with the real model catalog, so no install is needed.
+To refresh the screenshots, run `npm run build`, start `npm run preview -- --port 4173 --strictPort`, then run `node scripts/take-screenshots.mjs` in a second terminal. The script uses a mock backend and a snapshot of the model catalog. Set `CHROMIUM_PATH` if your Chromium executable is somewhere other than `/snap/bin/chromium`.
 
 ---
 
 ## FAQ
 
 **Does OpenDictate work offline?**
-Yes. Once a model is downloaded, dictation needs no internet connection. The only automatic network call is a version check against GitHub when the app opens, which you can turn off. The optional Groq polish is the one feature that uses the cloud, and only if you choose it.
+Yes. Once the models are installed, dictation and built-in AI polish work offline. The app fetches missing caption files at startup and periodically checks GitHub for [updates](#updates) unless you disable those checks. Groq and remote polish servers need a connection.
 
 **Is it really free?**
 Yes. It's MIT-licensed, with no paid tier, no account and no usage limits.

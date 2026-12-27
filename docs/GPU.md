@@ -42,9 +42,8 @@ uses Metal there, as before.
 - Engine construction **always falls back to CPU** when a GPU provider cannot
   be created (no drivers, missing libraries, unsupported model).
 - The Models page shows the provider the loaded engine actually runs on
-  (`Running on: CUDA`, `Vulkan` or `CPU`, from `active_provider` in the models status,
-  refreshed after each dictation), so `auto` falling back to the CPU is
-  visible. The model list adds a `GPU: <provider>` chip while it runs off-CPU.
+  under **Runs on**. The value comes from `active_provider` in the models
+  status, so you can see when `auto` falls back to the CPU.
 - Changing the setting drops cached engines, so it applies from the next
   dictation, with no restart. The live-caption zipformer stays on CPU.
 - The in-app updater keeps each build on its own kind: the CUDA build only
