@@ -290,7 +290,8 @@ fn normalize_spoken_url(rest: &str) -> Option<String> {
         return None;
     }
     if !value.contains(char::is_whitespace) {
-        return Some(value.to_string());
+        let url = clean_url(value.to_string());
+        return (!url.is_empty()).then_some(url);
     }
     // A spoken URL is words joined by spoken operators: "docs dot rs slash
     // tokio". Two plain words side by side are a sentence ("it. It is done",
@@ -312,7 +313,26 @@ fn normalize_spoken_url(rest: &str) -> Option<String> {
         .iter()
         .map(|word| operator(word).unwrap_or(word))
         .collect();
-    looks_like_url(&joined).then_some(joined)
+    looks_like_url(&joined).then(|| clean_url(joined))
+}
+
+/// Normalize just the scheme. Keep punctuation in paths, queries and fragments.
+fn clean_url(mut url: String) -> String {
+    let start = match url.split_once("://") {
+        Some((scheme, _))
+            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+        {
+            let len = scheme.len();
+            url[..len].make_ascii_lowercase();
+            len + 3
+        }
+        _ => 0,
+    };
+    let host = url[start..].trim_end_matches(['!', '?']);
+    if !host.contains(['/', '#', '?']) {
+        url.truncate(start + host.len());
+    }
+    url
 }
 
 /// The form of a transcript used to compare it with whole-utterance commands
@@ -436,11 +456,6 @@ pub fn parse_voice_action(raw_text: &str) -> Option<VoiceAction> {
     // otherwise focus an application they know by name.
     if let Some(rest) = payload("go to ").or_else(|| payload("open ")) {
         if let Some(url) = normalize_spoken_url(rest).filter(|url| looks_like_bare_url(url)) {
-            let url = if !url.contains("://") && !url.contains('/') && !url.contains('#') {
-                url.trim_end_matches(['!', '?']).to_string()
-            } else {
-                url
-            };
             if !url.is_empty() {
                 return Some(VoiceAction::OpenUrl(url));
             }
@@ -754,6 +769,25 @@ mod tests {
             Some(VoiceAction::OpenUrl("docs.rs/tokio".into()))
         );
         assert_eq!(parse_voice_action("open website my favorite place"), None);
+    }
+
+    #[test]
+    fn url_commands_strip_sentence_marks_only_on_plain_hosts() {
+        for (spoken, url) in [
+            ("open website example.com!", "example.com"),
+            ("Open URL https://example.com?", "https://example.com"),
+            ("go to example.com?q=wow!", "example.com?q=wow!"),
+            ("open website Example.com/Hello!", "Example.com/Hello!"),
+            (
+                "open url HTTPS://Example.com/Case",
+                "https://Example.com/Case",
+            ),
+        ] {
+            assert_eq!(
+                parse_voice_action(spoken),
+                Some(VoiceAction::OpenUrl(url.into()))
+            );
+        }
     }
 
     #[test]

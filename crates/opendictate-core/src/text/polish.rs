@@ -164,7 +164,7 @@ pub fn polish_text(text: &str, config: &PolishConfig) -> Result<String> {
         None => return Ok(text.to_string()),
     };
     if prompt.keep_words && !keeps_the_words(trimmed, &output) {
-        log::warn!("discarding polish that does not keep the dictated words: {output:?}");
+        log::warn!("discarding polish that does not keep the dictated words");
         return Ok(text.to_string());
     }
     Ok(output)
@@ -360,11 +360,14 @@ fn keeps_the_words(dictated: &str, polished: &str) -> bool {
             .collect()
     }
     let dictated = words(dictated);
+    let polished = words(polished);
+    if polished.is_empty() {
+        return dictated.is_empty();
+    }
     if dictated.len() < 4 {
         return true;
     }
-    let polished = words(polished);
-    if polished.is_empty() || polished.len() > dictated.len() * 2 + 10 {
+    if polished.len() > dictated.len() * 2 + 10 {
         return false;
     }
     let known: std::collections::HashSet<&str> = dictated.iter().map(String::as_str).collect();
@@ -531,6 +534,14 @@ mod tests {
         let request = server.join().unwrap();
         assert!(request.starts_with("POST /v1/chat/completions "));
         assert!(!request.to_lowercase().contains("authorization:"));
+    }
+
+    #[test]
+    fn punctuation_only_polish_cannot_erase_short_or_unspaced_speech() {
+        for words in ["Call Sam", "我们明天开会吧"] {
+            assert!(!keeps_the_words(words, "..."));
+        }
+        assert!(keeps_the_words("Hello", "Hello!"));
     }
 
     #[test]

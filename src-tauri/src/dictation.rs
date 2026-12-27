@@ -1533,26 +1533,6 @@ fn split_snippet_payload(payload: &str) -> Option<SnippetCommand> {
     })
 }
 
-fn parse_snippet_command(text: &str, aliases_enabled: bool) -> Option<SnippetCommand> {
-    let original = text.trim();
-    let prefixes = if aliases_enabled {
-        &["insert snippet ", "paste snippet "][..]
-    } else {
-        &["insert snippet "][..]
-    };
-    for prefix in prefixes {
-        if original
-            .get(..prefix.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-        {
-            // Prefix matching may ignore case, but the payload is always sliced
-            // from the original input; URL/code/prompt suffixes are opaque data.
-            return split_snippet_payload(original.get(prefix.len()..)?);
-        }
-    }
-    None
-}
-
 fn prepare_transcript(
     raw: &str,
     punctuation: bool,
@@ -1565,7 +1545,12 @@ fn prepare_transcript(
     } else {
         None
     };
-    let snippet = parse_snippet_command(original, actions_enabled);
+    let snippet = match &action {
+        Some(opendictate_core::text::VoiceAction::InsertSnippet(payload)) => {
+            split_snippet_payload(payload)
+        }
+        _ => None,
+    };
     // Punctuation mapping, sentence capitalization and dictionary correction
     // apply only to prose. Running them before command matching can mutate a
     // case-sensitive URL/path or turn literal payload words into punctuation.
@@ -1815,7 +1800,7 @@ fn matching_mode(
 ) -> Option<opendictate_core::text::Mode> {
     let settings = state.settings.lock().ok()?;
     let mode = opendictate_core::text::match_mode(&settings.modes, active)?.clone();
-    log::info!("mode \"{}\" for {}", mode.name, active.label());
+    log::debug!("matched dictation mode");
     Some(mode)
 }
 
@@ -2323,12 +2308,8 @@ fn handle_voice_action_or_snippet(
             inject::open_browser_url(&url)?;
             format!("Opened {url}")
         }
-        Some(VoiceAction::InsertSnippet(name)) => {
-            return match split_snippet_payload(&name) {
-                Some(command) => handle_snippet_command_locked(app, state, &command, token),
-                None => Ok(None),
-            };
-        }
+        // Valid snippet payloads were handled above.
+        Some(VoiceAction::InsertSnippet(_)) => return Ok(None),
         Some(VoiceAction::Sleep) => {
             state.handsfree_awake.store(false, Ordering::SeqCst);
             state.handsfree_speaking.store(false, Ordering::SeqCst);
@@ -3102,6 +3083,15 @@ mod session_regressions {
                 tail: "KeepCase Café period?".into()
             })
         );
+    }
+
+    #[test]
+    fn disabling_voice_commands_also_disables_snippet_expansion() {
+        for raw in ["Insert snippet sig.", "Paste snippet sig."] {
+            let prepared = prepare_transcript(raw, false, &[], false);
+            assert!(prepared.action.is_none() && prepared.snippet.is_none());
+            assert_eq!(prepared.text, raw);
+        }
     }
 
     #[test]
