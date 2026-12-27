@@ -117,7 +117,7 @@ pub async fn models_status(app: AppHandle) -> Result<ModelsStatus, String> {
         .map_err(|error| format!("model status worker failed: {error}"))
 }
 
-fn read_models_status(state: &AppState) -> ModelsStatus {
+pub(crate) fn read_models_status(state: &AppState) -> ModelsStatus {
     let selected = state
         .settings
         .lock()
@@ -130,8 +130,13 @@ fn read_models_status(state: &AppState) -> ModelsStatus {
             id
         })
     });
+    let active_provider = selected_model
+        .as_ref()
+        .and_then(|model| dictation::active_provider(state, &model.id));
     ModelsStatus {
-        stt_ready: selected_model.as_ref().is_some_and(|model| model.installed),
+        stt_ready: selected_model
+            .as_ref()
+            .is_some_and(|model| model.kind == "stt" && model.installed && model.available),
         selected_model,
         vad_ready: models::is_vad_ready(),
         caption_ready: models::is_caption_model_ready(),
@@ -140,10 +145,12 @@ fn read_models_status(state: &AppState) -> ModelsStatus {
             .streaming_rtf_x100
             .load(std::sync::atomic::Ordering::SeqCst),
         gpu_mode: current_gpu_mode(state),
-        gpu_active: state.gpu_active.load(std::sync::atomic::Ordering::SeqCst),
+        gpu_active: active_provider
+            .as_deref()
+            .is_some_and(|provider| provider != "cpu"),
         gpu_build: crate::state::GPU_BUILD,
         vulkan_build: crate::state::VULKAN_BUILD,
-        active_provider: dictation::active_provider(state),
+        active_provider,
     }
 }
 
@@ -270,10 +277,13 @@ pub async fn ensure_model(
         };
         models::ensure_model_with_cancel(&worker_id, &mut progress, &cancelled)
             .map_err(|e| e.to_string())?;
+        // The primary files may already have changed even if the follow-up
+        // VAD download fails or the user cancels at this point.
+        dictation::invalidate_model_cache(&worker_app.state::<AppState>(), &worker_id);
         if cancelled() {
             return Err("model download cancelled".to_string());
         }
-        if worker_id != models::VAD_MODEL_ID {
+        if models::speech_engine_key(&worker_id).is_some() || worker_id == models::KWS_MODEL_ID {
             models::ensure_model_with_cancel(models::VAD_MODEL_ID, &mut progress, &cancelled)
                 .map_err(|e| e.to_string())?;
         }
@@ -368,6 +378,16 @@ fn reset_settings_from(current: &crate::state::Settings) -> crate::state::Settin
     }
 }
 
+fn remove_model_files(
+    state: &AppState,
+    id: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    models::remove_model_with_cancel(id, cancelled).map_err(|e| e.to_string())?;
+    dictation::invalidate_model_cache(state, id);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn remove_model(id: String, app: AppHandle) -> Result<(), String> {
     use std::sync::{
@@ -391,7 +411,7 @@ pub async fn remove_model(id: String, app: AppHandle) -> Result<(), String> {
         // The removal waits for any in-flight operation on the same model.
         // A cancellation must abort that wait instead of blocking forever.
         let cancelled = || worker_cancel.load(Ordering::SeqCst);
-        models::remove_model_with_cancel(&worker_id, &cancelled).map_err(|e| e.to_string())
+        remove_model_files(&app.state::<AppState>(), &worker_id, &cancelled)
     })
     .await
     .map_err(|e| format!("remove model worker failed: {e}"))
@@ -517,23 +537,21 @@ fn patched_settings(
             current.gpu = gpu;
         }
     }
-    if let Some(engine) = settings.engine {
-        if !engine.is_empty() {
-            current.engine = engine;
-        }
-    }
     if let Some(language) = settings.language {
         if !language.is_empty() {
             current.language = language;
         }
     }
-    if let Some(model) = settings.stt_model {
-        if models::is_language_model(&model) {
-            return Err(format!("'{model}' is a polish model, not a speech model"));
+    if let Some(model) = settings.stt_model.filter(|id| !id.is_empty()) {
+        current.engine = models::speech_engine_key(&model)
+            .ok_or_else(|| format!("'{model}' is not a speech model"))?
+            .to_string();
+        current.stt_model = model;
+    } else if let Some(engine) = settings.engine.filter(|key| !key.is_empty()) {
+        if models::speech_engine_key(&current.stt_model) != Some(engine.as_str()) {
+            return Err("The engine must match the selected speech model".into());
         }
-        if !model.is_empty() {
-            current.stt_model = model;
-        }
+        current.engine = engine;
     }
     if let Some(mode) = settings.insert_mode {
         if matches!(mode.as_str(), "auto" | "type" | "clipboard") {
@@ -908,9 +926,9 @@ fn apply_settings_with(
         });
     }
     if previous.gpu != next.gpu {
+        let _loading = state.stt_engine_load.lock().map_err(|e| e.to_string())?;
         *state.stt_engine.lock().map_err(|e| e.to_string())? = None;
         *state.streaming_engine.lock().map_err(|e| e.to_string())? = None;
-        state.gpu_active.store(false, Ordering::SeqCst);
         dictation::emit_models_status_changed();
     }
     if previous.wake_words != next.wake_words && !next.handsfree_mode {
@@ -1006,6 +1024,40 @@ mod settings_session_tests {
                 input_target: Some("unknown".into()),
                 ..Default::default()
             }
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn only_speech_models_can_be_selected_and_their_engine_follows_the_catalog() {
+        let choose = |id: &str| {
+            patched_settings(
+                Default::default(),
+                crate::state::SettingsPatch {
+                    stt_model: Some(id.to_string()),
+                    ..Default::default()
+                },
+            )
+        };
+        for id in [
+            models::KWS_MODEL_ID,
+            models::VAD_MODEL_ID,
+            models::CAPTION_MODEL_ID,
+            models::DEFAULT_POLISH_MODEL_ID,
+            "unknown",
+        ] {
+            assert!(choose(id).is_err(), "{id}");
+        }
+        assert_eq!(
+            choose(models::WHISPER_BASE_MODEL_ID).unwrap().engine,
+            "whisper"
+        );
+        assert!(patched_settings(
+            Default::default(),
+            crate::state::SettingsPatch {
+                engine: Some("whisper".into()),
+                ..Default::default()
+            },
         )
         .is_err());
     }

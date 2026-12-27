@@ -134,6 +134,10 @@ pub fn load_settings(conn: &Connection) -> Settings {
     let mut settings: Settings = row
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
+    // Older settings stored the engine and model independently.
+    if let Some(engine) = opendictate_core::stt::models::speech_engine_key(&settings.stt_model) {
+        settings.engine = engine.into();
+    }
     // Earlier versions allowed this placeholder. Normalize its saved value
     // without opting anyone into cloud processing or blocking unrelated edits.
     if settings.polish_provider == "local_slm" {

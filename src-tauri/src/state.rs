@@ -326,13 +326,13 @@ pub struct ModelsStatus {
     pub streaming_rtf_x100: u32,
     /// Requested gpu mode ("off" | "auto" | "cuda" | "coreml" | "vulkan").
     pub gpu_mode: String,
-    /// True when an STT engine is actually running on a non-CPU provider.
+    /// True when the selected STT engine is actually running on a non-CPU provider.
     pub gpu_active: bool,
     /// Execution provider of the loaded engine for the selected model:
     /// "cpu", "cuda", "coreml", "vulkan" or "metal", after any fallback. `None` until that
     /// model has been loaded (a `models-status-changed` event follows).
     pub active_provider: Option<String>,
-    /// True in the CUDA build; the standard build can only use the CPU.
+    /// True in the CUDA build. Vulkan support is reported separately.
     pub gpu_build: bool,
     /// True when the GGUF models can run on a Vulkan GPU.
     pub vulkan_build: bool,
@@ -396,8 +396,6 @@ pub struct AppState {
     /// Measured decode speed of the selectable streaming STT model, x100
     /// (e.g. 1500 = RTF 15.0). 0 = not benchmarked yet.
     pub streaming_rtf_x100: Arc<AtomicU32>,
-    /// True when any STT engine is currently running on a non-CPU provider.
-    pub gpu_active: Arc<std::sync::atomic::AtomicBool>,
     pub last_inserted: Arc<Mutex<Option<String>>>,
     pub stt_engine: Arc<Mutex<Option<CachedSttEngine>>>,
     /// Held while a model loads, so concurrent callers share one load.

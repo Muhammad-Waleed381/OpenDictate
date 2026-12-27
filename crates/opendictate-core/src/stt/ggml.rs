@@ -148,7 +148,7 @@ impl GgmlEngine {
     pub fn load(model_dir: &Path, language: Option<String>, gpu: GpuPolicy) -> Result<Self> {
         if !cpu_supported() {
             return Err(CoreError::Transcription(
-                "this model needs a processor with AVX2 (2013 or newer)".to_string(),
+                "this model needs AVX2, FMA, F16C and BMI2 on x86 processors".to_string(),
             ));
         }
         let path = model_path(model_dir);

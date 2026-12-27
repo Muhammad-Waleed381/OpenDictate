@@ -906,6 +906,12 @@ pub fn is_caption_model_ready() -> bool {
     is_model_installed(CAPTION_MODEL_ID)
 }
 
+/// Only speech models have an engine key. Helpers and polish models cannot
+/// be selected for dictation or reprocessing.
+pub fn speech_engine_key(id: &str) -> Option<&'static str> {
+    model_def(id).filter(|def| def.kind == "stt")?.engine_key
+}
+
 /// Selectable models decoded by the online (streaming) recognizer.
 pub fn is_streaming_model(id: &str) -> bool {
     model_def(id).is_some_and(|def| def.streaming)
@@ -1585,7 +1591,7 @@ fn model_info(def: &ModelDef, disk_bytes: u64) -> ModelInfo {
         size_bytes: def.size_bytes,
         disk_bytes,
         installed,
-        // transcribe.cpp needs AVX2 on x86 (see `ggml::cpu_supported`),
+        // transcribe.cpp requires specific x86 CPU features (see `ggml::cpu_supported`),
         // and llama.cpp publishes servers for some platforms only.
         available: def.available
             && match def.family {
@@ -2337,6 +2343,10 @@ fn swap_into_place(id: &str, staging: &Path, live: &Path) -> Result<()> {
     let _ = std::fs::remove_dir_all(&retired);
     let had_live = live.exists();
     if had_live {
+        if is_language_model(id) {
+            // Release the old GGUF before replacing it, just as on removal.
+            crate::llm::stop_serving(id);
+        }
         std::fs::rename(live, &retired).map_err(CoreError::Io)?;
     }
     if let Err(error) = std::fs::rename(staging, live) {
@@ -3153,6 +3163,10 @@ mod tests {
         for headers in [false, true] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}/model", listener.local_addr().unwrap());
+            // Keep the socket open until the client has already failed. A
+            // wall-clock assertion around all retries also timed initialization
+            // and scheduling delays on busy builders.
+            let (finished, wait) = std::sync::mpsc::channel();
             let server = std::thread::spawn(move || {
                 let mut stream = accept_fixture(listener);
                 stream
@@ -3162,11 +3176,10 @@ mod tests {
                 if headers {
                     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n");
                 }
-                std::thread::sleep(std::time::Duration::from_millis(700));
+                wait.recv_timeout(std::time::Duration::from_secs(2)).is_ok()
             });
             let tmp = fixture("stall-download");
             let dest = tmp.join("model");
-            let start = std::time::Instant::now();
             let result = download_with_timeout(
                 &url,
                 &dest,
@@ -3174,13 +3187,13 @@ mod tests {
                 &|| false,
                 std::time::Duration::from_millis(100),
             );
-            let elapsed = start.elapsed();
-            server.join().unwrap();
+            let _ = finished.send(());
+            let timed_out_while_open = server.join().unwrap();
             let _ = std::fs::remove_dir_all(tmp);
             assert!(result.is_err());
             assert!(
-                elapsed < std::time::Duration::from_millis(500),
-                "headers={headers}, elapsed={elapsed:?}"
+                timed_out_while_open,
+                "client waited for EOF, headers={headers}"
             );
         }
     }

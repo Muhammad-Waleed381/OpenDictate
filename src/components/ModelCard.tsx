@@ -9,16 +9,8 @@ import { Progress } from "@/components/ui/progress";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { AudioLines, Box, Captions, Check, Download, Loader2, RefreshCw, Search, Trash2, WandSparkles, X } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { formatBytes, cn } from "@/lib/utils";
 import { DEFAULT_POLISH_MODEL } from "@/components/BuiltInPolish";
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "—";
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
 
 function modelSize(model: { installed: boolean; disk_bytes: number; size_bytes: number }): number | null {
   if (model.installed && Number.isFinite(model.disk_bytes) && model.disk_bytes > 0) {
@@ -356,6 +348,25 @@ export function ModelCard() {
     </Button>
   ) : null;
 
+  const updateAction = (model: api.ModelInfo) => {
+    if (isModelDownloading(model.id)) {
+      return <CancelButton cancelling={isModelCancelling(model.id)} onClick={() => handleCancelDownload(model.id)} />;
+    }
+    if (!model.outdated || !model.available) return null;
+    return (
+      <Button
+        size="sm"
+        variant="outline"
+        title="Update this model and install any missing runtime"
+        onClick={() => handleDownload(model.id)}
+        disabled={recording || anyDownloading}
+      >
+        <RefreshCw aria-hidden />
+        Update
+      </Button>
+    );
+  };
+
   const listRows: ReactNode[] = [];
   sortedModels.forEach((model, i) => {
     if (i === 0 && hasInstalled) {
@@ -398,20 +409,11 @@ export function ModelCard() {
         actions={
           model.installed ? (
             <>
-              {model.outdated && !busy && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  title="A newer build of this model is available"
-                  onClick={() => handleDownload(model.id)}
-                  disabled={recording || anyDownloading}
-                >
-                  <RefreshCw aria-hidden />
-                  Update
-                </Button>
-              )}
+              {updateAction(model)}
               <DeleteButton onClick={() => handleDelete(model.id)} disabled={recording || busy} />
-              {model.engine_key != null && isActive ? (
+              {!model.available ? (
+                <StatusPill>Not available on this computer</StatusPill>
+              ) : model.engine_key != null && isActive ? (
                 <InUse />
               ) : (
                 <Button
@@ -435,7 +437,7 @@ export function ModelCard() {
               </Button>
             )
           ) : (
-            <StatusPill>Coming soon</StatusPill>
+            <StatusPill>Not available on this computer</StatusPill>
           )
         }
       >
@@ -558,7 +560,7 @@ export function ModelCard() {
           id="captions"
           title="Live captions"
           icon={Captions}
-          description="Powers live captions during dictation and works with every model. Fetched in the background; safe to delete, as it downloads again when needed."
+          description="Powers live captions during dictation and works with every model. Downloaded automatically at startup when missing."
         >
           <div className="@container panel flex flex-col overflow-hidden">
             <ModelRow
@@ -569,10 +571,12 @@ export function ModelCard() {
               installed={captionModel.installed}
               actions={
                 captionModel.installed ? (
-                  <StatusPill tone="positive">
-                    <Check className="size-3.5" strokeWidth={2.5} aria-hidden />
-                    Ready
-                  </StatusPill>
+                  updateAction(captionModel) ?? (
+                    <StatusPill tone="positive">
+                      <Check className="size-3.5" strokeWidth={2.5} aria-hidden />
+                      Ready
+                    </StatusPill>
+                  )
                 ) : captionBusy ? (
                   <CancelButton
                     cancelling={captionCancelling}
@@ -624,8 +628,11 @@ export function ModelCard() {
                   actions={
                     model.installed ? (
                       <>
-                        <DeleteButton onClick={() => handleDelete(model.id)} disabled={busy} />
-                        {inUse ? (
+                        {updateAction(model)}
+                        <DeleteButton onClick={() => handleDelete(model.id)} disabled={recording || busy} />
+                        {!model.available ? (
+                          <StatusPill>Not available on this computer</StatusPill>
+                        ) : inUse ? (
                           <InUse />
                         ) : (
                           <Button size="sm" variant="outline" onClick={() => handleUseForPolish(model.id)} disabled={busy}>

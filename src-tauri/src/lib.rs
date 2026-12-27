@@ -195,7 +195,6 @@ pub fn run() {
                 handsfree_speaking: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 user_dictation_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 streaming_rtf_x100: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-                gpu_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 vad: Arc::new(Mutex::new(None)),
                 active_downloads: Arc::new(Mutex::new(std::collections::HashMap::new())),
                 continuous_tail: Arc::new(Mutex::new(None)),
