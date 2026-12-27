@@ -1,7 +1,9 @@
 pub mod actions;
-pub mod polish;
 pub mod modes;
-pub use actions::{command_key, parse_voice_action, to_camel_case, to_snake_case, to_title_case, VoiceAction};
+pub mod polish;
+pub use actions::{
+    command_key, parse_voice_action, to_camel_case, to_snake_case, to_title_case, VoiceAction,
+};
 pub use modes::{match_mode, parse_edit_instruction, preset_modes, ActiveApp, Mode, ModeStyle};
 pub use polish::{edit_text, polish_text, PolishConfig, PolishContext, PolishMode, PolishProvider};
 
@@ -73,10 +75,9 @@ fn raw_tokenize(value: &str) -> Vec<Token> {
 /// A source that already carries the symbols keeps them: `.net` becomes
 /// `.NET` and `c++` becomes `C++`.
 pub fn correct_dictionary_terms(text: &str, terms: &[String]) -> String {
-    #[derive(Clone)]
     struct Term {
         canonical: String,
-        tokens: Vec<String>,
+        tokens: Vec<Token>,
         leading: String,
         trailing: String,
     }
@@ -92,7 +93,7 @@ pub fn correct_dictionary_terms(text: &str, terms: &[String]) -> String {
                 canonical: canonical.to_string(),
                 leading: canonical[..first.start].to_string(),
                 trailing: canonical[last.end..].to_string(),
-                tokens: spans.into_iter().map(|token| token.lower).collect(),
+                tokens: spans,
             })
         })
         .collect();
@@ -112,27 +113,32 @@ pub fn correct_dictionary_terms(text: &str, terms: &[String]) -> String {
                     return None;
                 }
                 let mut possessive = false;
-                let same = tokens[index..end]
-                    .iter()
-                    .zip(&term.tokens)
-                    .enumerate()
-                    .all(|(offset, (token, expected))| {
-                        if token.lower == *expected {
+                let same = tokens[index..end].iter().zip(&term.tokens).enumerate().all(
+                    |(offset, (token, expected))| {
+                        if token.lower == expected.lower {
                             return true;
                         }
                         // "iphone's" is the term "iPhone" plus a possessive.
                         let last = index + offset + 1 == end;
-                        possessive = last
-                            && token.lower.strip_suffix("'s") == Some(expected.as_str());
+                        possessive =
+                            last && token.lower.strip_suffix("'s") == Some(expected.lower.as_str());
                         possessive
+                    },
+                );
+                // "node js" and "node.js" can both mean Node.js. "node. JS"
+                // crosses a sentence boundary, even though the term has a dot.
+                if !same {
+                    return None;
+                }
+                let same_clause = tokens[index..end]
+                    .windows(2)
+                    .zip(term.tokens.windows(2))
+                    .all(|(pair, expected)| {
+                        let gap = &text[pair[0].end..pair[1].start];
+                        !gap.contains(['.', ',', ';', ':', '!', '?', '。', '！', '？'])
+                            || gap == &term.canonical[expected[0].end..expected[1].start]
                     });
-                // Words in different clauses are not a phrase: "new. York".
-                let same_clause = tokens[index..end].windows(2).all(|pair| {
-                    text[pair[0].end..pair[1].start]
-                        .chars()
-                        .all(|c| !".,;:!?".contains(c) || term.canonical.contains(c))
-                });
-                (same && same_clause).then_some((term.tokens.len(), term, possessive))
+                same_clause.then_some((term.tokens.len(), term, possessive))
             })
             .max_by_key(|(length, _, _)| *length);
 
@@ -219,8 +225,22 @@ pub fn map_spoken_punctuation(text: &str) -> String {
                     .contains(|c: char| ".,;:!?".contains(c))
                 && matches!(
                     tokens[index - 1].lower.as_str(),
-                    "a" | "an" | "the" | "this" | "that" | "each" | "every" | "my" | "your"
-                        | "our" | "their" | "his" | "her" | "its" | "grace" | "trial" | "time"
+                    "a" | "an"
+                        | "the"
+                        | "this"
+                        | "that"
+                        | "each"
+                        | "every"
+                        | "my"
+                        | "your"
+                        | "our"
+                        | "their"
+                        | "his"
+                        | "her"
+                        | "its"
+                        | "grace"
+                        | "trial"
+                        | "time"
                 )
         };
         if let Some((length, symbol)) = matched.filter(|(_, symbol)| !names_the_word(*symbol)) {
@@ -261,12 +281,15 @@ pub fn map_spoken_punctuation(text: &str) -> String {
         }
         out.push(symbol);
         cursor = end;
-        // The model may already have emitted the symbol after the spoken
-        // word (e.g. Whisper outputs "period.") — drop the duplicate.
+        // The recognizer may have guessed a different sentence ending
+        // after the spoken mark, e.g. "question mark.".
         let rest = &text[cursor..];
         let skipped = rest.trim_start();
-        if skipped.starts_with(symbol) {
-            cursor += (rest.len() - skipped.len()) + symbol.len_utf8();
+        // A leading dot can belong to the next value, as in "comma .5".
+        if skipped.starts_with(['.', ',', '?', '!'])
+            && !skipped[1..].starts_with(char::is_alphanumeric)
+        {
+            cursor += (rest.len() - skipped.len()) + 1;
         }
     }
     out.push_str(&text[cursor..]);
@@ -413,8 +436,18 @@ fn is_number_word(word: &str) -> bool {
     !word.is_empty() && word.chars().all(|c| c.is_ascii_digit())
         || matches!(
             word,
-            "zero" | "oh" | "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight"
-                | "nine" | "ten"
+            "zero"
+                | "oh"
+                | "one"
+                | "two"
+                | "three"
+                | "four"
+                | "five"
+                | "six"
+                | "seven"
+                | "eight"
+                | "nine"
+                | "ten"
         )
 }
 
@@ -538,7 +571,16 @@ fn char_dice(a: &str, b: &str) -> f32 {
 /// (alphanumerics, apostrophes, `+` and `#`). Used to restrict snippet
 /// triggers to single spoken words.
 pub fn is_single_word(value: &str) -> bool {
-    tokenize(value).len() == 1
+    snippet_trigger_key(value).is_some()
+}
+
+/// The exact token used by `fuzzy_match_trigger` for a one-word snippet.
+pub fn snippet_trigger_key(value: &str) -> Option<String> {
+    let mut tokens = tokenize(value);
+    if tokens.len() != 1 {
+        return None;
+    }
+    tokens.pop().map(|token| token.lower)
 }
 
 /// Best-effort match of a spoken snippet name against known triggers.
@@ -912,11 +954,53 @@ mod tests {
     }
 
     #[test]
+    fn dictionary_symbols_only_match_the_corresponding_gap() {
+        let terms = terms(&["Node.js", "Next.js SDK"]);
+        assert_eq!(
+            correct_dictionary_terms("node js and node.js", &terms),
+            "Node.js and Node.js"
+        );
+        let prose = "That is a node. JS runs here.";
+        assert_eq!(correct_dictionary_terms(prose, &terms), prose);
+        assert_eq!(
+            correct_dictionary_terms("next js. SDK", &terms),
+            "next js. SDK"
+        );
+    }
+
+    #[test]
+    fn recognizer_period_after_a_spoken_mark_does_not_duplicate_it() {
+        assert_eq!(
+            map_spoken_punctuation("Are we ready question mark."),
+            "Are we ready?"
+        );
+        assert_eq!(map_spoken_punctuation("Yes exclamation point."), "Yes!");
+        assert_eq!(
+            map_spoken_punctuation("Values comma .5 and .7"),
+            "Values, .5 and .7"
+        );
+        assert_eq!(
+            map_spoken_punctuation("Hello comma. Welcome."),
+            "Hello, Welcome."
+        );
+    }
+
+    #[test]
     fn dictionary_terms_respect_clauses_quotes_and_possessives() {
-        let terms = vec!["New York".to_string(), "iPhone".to_string(), "Node.js".to_string()];
+        let terms = vec![
+            "New York".to_string(),
+            "iPhone".to_string(),
+            "Node.js".to_string(),
+        ];
         let fix = |text: &str| super::correct_dictionary_terms(text, &terms);
-        assert_eq!(fix("I went to new. York is nice."), "I went to new. York is nice.");
-        assert_eq!(fix("the iphone's battery and 'iphone' here"), "the iPhone's battery and 'iPhone' here");
+        assert_eq!(
+            fix("I went to new. York is nice."),
+            "I went to new. York is nice."
+        );
+        assert_eq!(
+            fix("the iphone's battery and 'iphone' here"),
+            "the iPhone's battery and 'iPhone' here"
+        );
         assert_eq!(fix("use node.js here"), "use Node.js here");
     }
 
@@ -965,7 +1049,10 @@ mod tests {
         assert_eq!(map("What is this, question mark?"), "What is this?");
         assert_eq!(map("Look at this exclamation mark"), "Look at this!");
         assert_eq!(map("I said that, period."), "I said that.");
-        assert_eq!(map("I said this. Comma, then more"), "I said this, then more");
+        assert_eq!(
+            map("I said this. Comma, then more"),
+            "I said this, then more"
+        );
         // A determiner right before the word still names it.
         assert_eq!(map("the period ended"), "the period ended");
         assert_eq!(map("add a comma here"), "add a comma here");

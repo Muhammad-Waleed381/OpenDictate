@@ -12,17 +12,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useRecording } from "@/lib/useRecording";
-import { cn, DEFAULT_HOTKEY, formatHotkey, meterValue, tailForDisplay } from "@/lib/utils";
+import { formatBytes, cn, DEFAULT_HOTKEY, formatHotkey, meterValue, tailForDisplay } from "@/lib/utils";
 import { Check, Mic, Sparkles, Square, Undo2 } from "lucide-react";
 import { milestoneCopy, nextMilestone, formatSpan, secondsSaved, wordCount } from "@/lib/delight";
 import { toast } from "@/components/ui/toast";
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "—";
-  if (bytes < 1024) return `${Math.round(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function progressPercent(received: number, total: number): number {
   if (!Number.isFinite(received) || !Number.isFinite(total) || total <= 0) return 0;
@@ -95,7 +88,7 @@ function ReadyStrip() {
   // The backend always lists a "System default" entry (id "default"), even
   // with no input device at all; only a real device makes the mic ready.
   const micReady = mics.some((m) => m.id !== "default");
-  const modelReady = !!activeModel?.installed;
+  const modelReady = !!activeModel?.installed && activeModel.available;
 
   const handleMicChange = async (name: string | null) => {
     if (!name || useStore.getState().recording || useStore.getState().recordingBusy) return;
@@ -204,7 +197,7 @@ function ReadyStrip() {
           <CardContent className="flex flex-col gap-3 p-4">
           <div className="flex items-center justify-between">
             <span className="font-wide text-sm font-bold">Model</span>
-            <StatusChip ok={modelReady}>{modelReady ? "Ready" : "Needs download"}</StatusChip>
+            <StatusChip ok={modelReady}>{modelReady ? "Ready" : activeModel?.available === false ? "Unavailable" : "Needs download"}</StatusChip>
           </div>
           <div className="flex items-center gap-2">
             <span className="flex-1 truncate text-sm font-medium">
@@ -337,7 +330,7 @@ function DictationStage() {
   const feedback = useStore((s) => s.recordingFeedback);
   const live = recording && recordingMode !== "test";
   const bars = useLevelHistory(recording);
-  const needsModel = !!activeModel && !activeModel.installed;
+  const needsModel = !!activeModel && (!activeModel.installed || !activeModel.available);
   const hotkey = formatHotkey(settings?.hotkey ?? DEFAULT_HOTKEY);
 
   // After a dictation lands, the stage says what arrived for a moment while the
@@ -423,9 +416,11 @@ function DictationStage() {
               ? recordingMessage
               : partial
                 ? `“${tailForDisplay(partial, 110)}”`
-                : needsModel
-                  ? "Download a speech model below to start."
-                  : "Speak in any app. Nothing leaves this device."}
+                : activeModel?.available === false
+                  ? "Choose a supported speech model in Models."
+                  : needsModel
+                    ? "Download a speech model below to start."
+                    : "Speak in any app. Your audio stays on this device."}
         </p>
         {live && partial && (
           <p className="truncate text-[15px] font-medium" aria-live="polite">

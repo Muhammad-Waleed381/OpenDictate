@@ -14,7 +14,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::recording_queue::RecordingQueue;
 use crate::session::{submit_after_insert, NoiseGate, SpeechBuffer, WorkToken};
-use crate::state::{AppState, HistoryChange, HistoryEntry, KeptAudio, StreamingPipe, TranscriptResult};
+use crate::state::{
+    AppState, HistoryChange, HistoryEntry, KeptAudio, StreamingPipe, TranscriptResult,
+};
 use crate::{db, dock, inject, notify};
 
 const MAX_OFFLINE_SAMPLES: usize = 110 * 16_000;
@@ -166,7 +168,9 @@ fn hand_off_long_part(app: &AppHandle, state: &AppState, token: WorkToken) -> Re
     if recording.worker.is_finished() {
         return Err("the transcription worker stopped".into());
     }
-    let part = state.recorder.take_front_at_quiet(LONG_RECORDING_PART_SAMPLES);
+    let part = state
+        .recorder
+        .take_front_at_quiet(LONG_RECORDING_PART_SAMPLES);
     if part.is_empty() {
         return Ok(());
     }
@@ -358,7 +362,7 @@ pub fn start(app: &AppHandle, state: &AppState, test: bool) -> Result<(), String
     let model_id = selected_model_id(state);
     if !test && !models::is_model_installed(&model_id) {
         return Err(format!(
-            "STT model '{model_id}' is not installed — download it in Settings → Models"
+            "Download '{model_id}' from the Models tab before dictating."
         ));
     }
     let token = state.sessions.invalidate();
@@ -424,7 +428,12 @@ pub fn start(app: &AppHandle, state: &AppState, test: bool) -> Result<(), String
     if !test {
         notify::notify("Dictation on", "Recording — use your hotkey to stop");
         play_sound(state, crate::audio::SoundEvent::Listening);
-        if state.settings.lock().map(|s| s.pause_media).unwrap_or(false) {
+        if state
+            .settings
+            .lock()
+            .map(|s| s.pause_media)
+            .unwrap_or(false)
+        {
             crate::media::pause();
         }
         let worker_app = app.clone();
@@ -532,7 +541,11 @@ fn begin_stop_session(
         .lock()
         .map_err(|e| e.to_string())?
         .take();
-    pending.long = state.long_recording.lock().map_err(|e| e.to_string())?.take();
+    pending.long = state
+        .long_recording
+        .lock()
+        .map_err(|e| e.to_string())?
+        .take();
     let handsfree = state.handsfree_active.load(Ordering::SeqCst);
     pending.audio = Some(if let Some(pipe) = pending.pipe.as_mut() {
         // Join the capture producer before its final unread tail. Handsfree
@@ -678,14 +691,13 @@ pub fn cancel(app: &AppHandle, state: &AppState) -> Result<(), String> {
     *state.caption_stream.lock().map_err(|e| e.to_string())? = None;
     *state.continuous_queue.lock().map_err(|e| e.to_string())? = None;
     *state.long_recording.lock().map_err(|e| e.to_string())? = None;
-    let capture_result = if state.handsfree_active.load(Ordering::SeqCst)
-        && state.recorder.is_recording()
-    {
-        state.recorder.clear_buffer();
-        Ok(())
-    } else {
-        cancel_capture(state)
-    };
+    let capture_result =
+        if state.handsfree_active.load(Ordering::SeqCst) && state.recorder.is_recording() {
+            state.recorder.clear_buffer();
+            Ok(())
+        } else {
+            cancel_capture(state)
+        };
     // State is already cleared; finish the UI/media handoff even if stopping
     // the capture device failed, or the app would look stuck in recording.
     crate::media::resume_paused();
@@ -925,13 +937,7 @@ pub fn warmup_streaming(state: &AppState) -> Result<Arc<StreamingRecognizer>, St
     let provider = desired_provider(state);
     let mut cache = state.streaming_engine.lock().map_err(|e| e.to_string())?;
     if let Some(existing) = cache.as_ref().filter(|e| e.model_id == model_id) {
-        let active = existing.recognizer.provider != "cpu";
-        let recognizer = Arc::clone(&existing.recognizer);
-        drop(cache);
-        if state.gpu_active.swap(active, Ordering::SeqCst) != active {
-            emit_models_status_changed();
-        }
-        return Ok(recognizer);
+        return Ok(Arc::clone(&existing.recognizer));
     }
     let recognizer = Arc::new(
         StreamingRecognizer::new_with_provider(
@@ -941,9 +947,6 @@ pub fn warmup_streaming(state: &AppState) -> Result<Arc<StreamingRecognizer>, St
         )
         .map_err(|e| e.to_string())?,
     );
-    state
-        .gpu_active
-        .store(recognizer.provider != "cpu", Ordering::SeqCst);
     *cache = Some(crate::state::CachedStreamingEngine {
         model_id,
         recognizer: Arc::clone(&recognizer),
@@ -1382,14 +1385,18 @@ fn finish_long_recording(
         // A transcript with gaps may change the meaning of a voice command.
         // Keep it in History for review without inserting or executing it.
         let recovered_text = !parts.text.is_empty();
-        let history_id = insert_history_entry(app, state, HistoryEntry {
-            id: 0,
-            text: parts.text,
-            created_at: db::now_timestamp(),
-            duration_ms: parts.duration_ms,
-            source: "hotkey".into(),
-            has_audio: false,
-        })?;
+        let history_id = insert_history_entry(
+            app,
+            state,
+            HistoryEntry {
+                id: 0,
+                text: parts.text,
+                created_at: db::now_timestamp(),
+                duration_ms: parts.duration_ms,
+                source: "hotkey".into(),
+                has_audio: false,
+            },
+        )?;
         let kept_audio = parts.audio.is_some_and(|audio| {
             match save_history_audio(app, state, history_id, KeptAudio::Long(audio)) {
                 Ok(kept) => kept,
@@ -1517,26 +1524,6 @@ fn split_snippet_payload(payload: &str) -> Option<SnippetCommand> {
     })
 }
 
-fn parse_snippet_command(text: &str, aliases_enabled: bool) -> Option<SnippetCommand> {
-    let original = text.trim();
-    let prefixes = if aliases_enabled {
-        &["insert snippet ", "paste snippet "][..]
-    } else {
-        &["insert snippet "][..]
-    };
-    for prefix in prefixes {
-        if original
-            .get(..prefix.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-        {
-            // Prefix matching may ignore case, but the payload is always sliced
-            // from the original input; URL/code/prompt suffixes are opaque data.
-            return split_snippet_payload(original.get(prefix.len()..)?);
-        }
-    }
-    None
-}
-
 fn prepare_transcript(
     raw: &str,
     punctuation: bool,
@@ -1549,7 +1536,12 @@ fn prepare_transcript(
     } else {
         None
     };
-    let snippet = parse_snippet_command(original, actions_enabled);
+    let snippet = match &action {
+        Some(opendictate_core::text::VoiceAction::InsertSnippet(payload)) => {
+            split_snippet_payload(payload)
+        }
+        _ => None,
+    };
     // Punctuation mapping, sentence capitalization and dictionary correction
     // apply only to prose. Running them before command matching can mutate a
     // case-sensitive URL/path or turn literal payload words into punctuation.
@@ -1731,8 +1723,8 @@ pub fn transcribe_again(
         .filter(|m| !m.is_empty())
         .unwrap_or(&selected)
         .to_string();
-    if models::is_language_model(&model) {
-        return Err(format!("'{model}' is a polish model, not a speech model"));
+    if models::speech_engine_key(&model).is_none() {
+        return Err(format!("'{model}' is not a speech model"));
     }
     if !models::is_model_installed(&model) {
         return Err(format!("'{model}' is not downloaded"));
@@ -1799,7 +1791,7 @@ fn matching_mode(
 ) -> Option<opendictate_core::text::Mode> {
     let settings = state.settings.lock().ok()?;
     let mode = opendictate_core::text::match_mode(&settings.modes, active)?.clone();
-    log::info!("mode \"{}\" for {}", mode.name, active.label());
+    log::debug!("matched dictation mode");
     Some(mode)
 }
 
@@ -1851,18 +1843,19 @@ fn edit_selection(
     };
     dock::set_caption(app, Some("Editing the selection…"));
     let config = polish_config(state, None, None, None);
-    let edited = match config.map(|c| opendictate_core::text::edit_text(&selection, instruction, &c)) {
-        Some(Ok(edited)) => edited,
-        Some(Err(error)) => {
-            let _commit = state.sessions.commit_guard(token)?;
-            notify::notify("Selection not changed", &error.to_string());
-            if finish {
-                restore_dock(app, state);
+    let edited =
+        match config.map(|c| opendictate_core::text::edit_text(&selection, instruction, &c)) {
+            Some(Ok(edited)) => edited,
+            Some(Err(error)) => {
+                let _commit = state.sessions.commit_guard(token)?;
+                notify::notify("Selection not changed", &error.to_string());
+                if finish {
+                    restore_dock(app, state);
+                }
+                return Ok(Some(String::new()));
             }
-            return Ok(Some(String::new()));
-        }
-        None => return Ok(None),
-    };
+            None => return Ok(None),
+        };
     ensure_current(state, token)?;
     // The selection is still selected: the paste replaces it.
     commit_text(app, state, &edited, duration_ms, token, continuous, finish)?;
@@ -2029,19 +2022,13 @@ pub fn load_engine(state: &AppState) -> Result<Arc<SttEngine>, String> {
         if let Some(cached) = cache.as_ref() {
             if cached.model_id == model_id && cached.language == language_key {
                 log::debug!("offline engine cache hit for {}", model_id);
-                let active = cached.engine.provider != "cpu";
-                let engine = Arc::clone(&cached.engine);
-                drop(cache);
-                if state.gpu_active.swap(active, Ordering::SeqCst) != active {
-                    emit_models_status_changed();
-                }
-                return Ok(engine);
+                return Ok(Arc::clone(&cached.engine));
             }
         }
     }
     if !models::is_model_installed(&model_id) {
         return Err(format!(
-            "STT model '{model_id}' is not installed — download it in Settings → Models"
+            "Download '{model_id}' from the Models tab before dictating."
         ));
     }
     let dir = models::model_dir_for(&model_id);
@@ -2053,13 +2040,7 @@ pub fn load_engine(state: &AppState) -> Result<Arc<SttEngine>, String> {
         let cache = state.stt_engine.lock().map_err(|e| e.to_string())?;
         if let Some(cached) = cache.as_ref() {
             if cached.model_id == model_id && cached.language == language_key {
-                let active = cached.engine.provider != "cpu";
-                let engine = Arc::clone(&cached.engine);
-                drop(cache);
-                if state.gpu_active.swap(active, Ordering::SeqCst) != active {
-                    emit_models_status_changed();
-                }
-                return Ok(engine);
+                return Ok(Arc::clone(&cached.engine));
             }
         }
     }
@@ -2067,12 +2048,8 @@ pub fn load_engine(state: &AppState) -> Result<Arc<SttEngine>, String> {
     let provider = desired_provider(state);
     let engine = Arc::new({
         let language = models::effective_language(&model_id, &language);
-        let eng = SttEngine::new_with_provider(&dir, kind, Some(language), provider)
-            .map_err(|e| e.to_string())?;
-        state
-            .gpu_active
-            .store(eng.provider != "cpu", Ordering::SeqCst);
-        eng
+        SttEngine::new_with_provider(&dir, kind, Some(language), provider)
+            .map_err(|e| e.to_string())?
     });
     let mut cache = state.stt_engine.lock().map_err(|e| e.to_string())?;
     *cache = Some(crate::state::CachedSttEngine {
@@ -2104,12 +2081,51 @@ pub fn emit_models_status_changed() {
     }
 }
 
-/// The execution provider the selected model's loaded engine really runs on
-/// ("cpu", "cuda" or "coreml"; GPU requests that fell back report "cpu"), or
+/// An install can replace files under the same ID. Existing sessions keep
+/// their Arc, but the next recording must open the new files. Wait for a
+/// concurrent load so it cannot repopulate the cache after invalidation.
+pub fn invalidate_model_cache(state: &AppState, id: &str) {
+    match id {
+        models::CAPTION_MODEL_ID => {
+            *state
+                .caption_engine
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        models::KWS_MODEL_ID => {
+            *state.kws_engine.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        models::VAD_MODEL_ID => {
+            *state.vad.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        _ if models::is_streaming_model(id) => {
+            let mut cache = state
+                .streaming_engine
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if cache.as_ref().is_some_and(|c| c.model_id == id) {
+                *cache = None;
+            }
+        }
+        _ if models::speech_engine_key(id).is_some() => {
+            let _loading = state
+                .stt_engine_load
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut cache = state.stt_engine.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.as_ref().is_some_and(|c| c.model_id == id) {
+                *cache = None;
+            }
+        }
+        _ => return,
+    }
+    emit_models_status_changed();
+}
+
+/// The provider the requested model actually uses after fallback, or
 /// `None` while that model is not loaded.
-pub fn active_provider(state: &AppState) -> Option<String> {
-    let model_id = selected_model_id(state);
-    if models::is_streaming_model(&model_id) {
+pub fn active_provider(state: &AppState, model_id: &str) -> Option<String> {
+    if models::is_streaming_model(model_id) {
         let cache = state.streaming_engine.lock().ok()?;
         cache
             .as_ref()
@@ -2174,7 +2190,10 @@ fn handle_voice_action_or_snippet(
         if result.is_none() {
             notify::notify(
                 "Snippet not found",
-                &format!("No snippet named \"{}\". Inserted your words as text.", snippet.name),
+                &format!(
+                    "No snippet named \"{}\". Inserted your words as text.",
+                    snippet.name
+                ),
             );
         }
         return Ok(result);
@@ -2303,12 +2322,8 @@ fn handle_voice_action_or_snippet(
             inject::open_browser_url(&url)?;
             format!("Opened {url}")
         }
-        Some(VoiceAction::InsertSnippet(name)) => {
-            return match split_snippet_payload(&name) {
-                Some(command) => handle_snippet_command_locked(app, state, &command, token),
-                None => Ok(None),
-            };
-        }
+        // Valid snippet payloads were handled above.
+        Some(VoiceAction::InsertSnippet(_)) => return Ok(None),
         Some(VoiceAction::Sleep) => {
             state.handsfree_awake.store(false, Ordering::SeqCst);
             state.handsfree_speaking.store(false, Ordering::SeqCst);
@@ -2690,7 +2705,7 @@ pub fn ensure_kws_spotter(
         return Ok(Arc::clone(&existing.spotter));
     }
     if !models::is_kws_ready() {
-        return Err("KWS model is not downloaded yet — download it in Settings → Models".into());
+        return Err("Download the wake word model in Settings → Handsfree.".into());
     }
     let keywords = wake_words
         .split(',')
@@ -3007,7 +3022,13 @@ mod session_regressions {
 
     #[test]
     fn terminal_app_names_include_modern_terminal_ids() {
-        for name in ["kgx", "org.gnome.Console", "WindowsTerminal", "pwsh", "Alacritty"] {
+        for name in [
+            "kgx",
+            "org.gnome.Console",
+            "WindowsTerminal",
+            "pwsh",
+            "Alacritty",
+        ] {
             assert!(inject::is_terminal_app_name(name), "{name}");
         }
         assert!(!inject::is_terminal_app_name("Code"));
@@ -3076,6 +3097,15 @@ mod session_regressions {
                 tail: "KeepCase Café period?".into()
             })
         );
+    }
+
+    #[test]
+    fn disabling_voice_commands_also_disables_snippet_expansion() {
+        for raw in ["Insert snippet sig.", "Paste snippet sig."] {
+            let prepared = prepare_transcript(raw, false, &[], false);
+            assert!(prepared.action.is_none() && prepared.snippet.is_none());
+            assert_eq!(prepared.text, raw);
+        }
     }
 
     #[test]
@@ -3195,16 +3225,17 @@ mod session_regressions {
         assert_eq!(parts.failure.as_deref(), Some("decoder failed"));
     }
 
-    #[test]
-    fn warmup_current_model_handles_missing_safely() {
-        let state = AppState {
+    fn test_state() -> AppState {
+        AppState {
             sessions: Arc::new(crate::session::SessionControl::default()),
             recording_token: Arc::new(std::sync::Mutex::new(None)),
             continuous_queue: Arc::new(std::sync::Mutex::new(None)),
             long_recording: Arc::new(std::sync::Mutex::new(None)),
             recorder: Arc::new(opendictate_core::audio::capture::AudioRecorder::new()),
             test_mode: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            db: Arc::new(std::sync::Mutex::new(rusqlite::Connection::open_in_memory().unwrap())),
+            db: Arc::new(std::sync::Mutex::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            )),
             settings: Arc::new(std::sync::Mutex::new(crate::state::Settings {
                 stt_model: "nonexistent-model-id".into(),
                 ..Default::default()
@@ -3226,15 +3257,52 @@ mod session_regressions {
             handsfree_speaking: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             user_dictation_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             streaming_rtf_x100: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-            gpu_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             vad: Arc::new(std::sync::Mutex::new(None)),
             active_downloads: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             continuous_tail: Arc::new(std::sync::Mutex::new(None)),
             last_active_app: Arc::new(std::sync::Mutex::new(None)),
             pending_audio: Arc::new(std::sync::Mutex::new(None)),
             recordings_dir: std::env::temp_dir().join("opendictate-test-recordings"),
-        };
+        }
+    }
+
+    #[test]
+    fn warmup_current_model_handles_missing_safely() {
+        let state = test_state();
         warmup_current_model(&state);
+        assert!(state.stt_engine.lock().unwrap().is_none());
+    }
+
+    #[test]
+    #[ignore = "requires the default speech model"]
+    fn switching_models_does_not_report_the_previous_gpu() {
+        let state = test_state();
+        state.settings.lock().unwrap().stt_model = models::STT_MODEL_ID.into();
+        drop(load_engine(&state).unwrap());
+        // Simulate a GPU provider without requiring accelerator hardware.
+        {
+            let mut cache = state.stt_engine.lock().unwrap();
+            Arc::get_mut(&mut cache.as_mut().unwrap().engine)
+                .unwrap()
+                .provider = "cuda";
+        }
+        drop(load_engine(&state).unwrap());
+        assert!(crate::commands::read_models_status(&state).gpu_active);
+        state.settings.lock().unwrap().stt_model = "whisper-base".into();
+        let status = crate::commands::read_models_status(&state);
+        assert!(status.active_provider.is_none());
+        assert!(!status.gpu_active);
+    }
+
+    #[test]
+    #[ignore = "requires the default speech model"]
+    fn model_file_changes_only_evict_the_affected_cached_engine() {
+        let state = test_state();
+        state.settings.lock().unwrap().stt_model = models::STT_MODEL_ID.into();
+        let engine = load_engine(&state).unwrap();
+        invalidate_model_cache(&state, models::WHISPER_BASE_MODEL_ID);
+        assert!(Arc::ptr_eq(&engine, &load_engine(&state).unwrap()));
+        invalidate_model_cache(&state, models::STT_MODEL_ID);
         assert!(state.stt_engine.lock().unwrap().is_none());
     }
 

@@ -192,7 +192,7 @@ function ModeEditor({
             className="text-xs"
           />
           <p className="text-[11px] text-muted-foreground">
-            The model also learns which app you are in.
+            The polish model also receives the app name and window title when available.
           </p>
         </div>
       )}

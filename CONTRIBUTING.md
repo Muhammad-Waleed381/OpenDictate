@@ -2,7 +2,7 @@
 
 Thank you for your interest in contributing to OpenDictate! 🎙️
 
-OpenDictate is a free, open-source, local-first voice dictation application for desktop operating systems. Our goal is to provide instantaneous, private, and fully customizable speech-to-text with zero cloud dependency and zero telemetry.
+OpenDictate is a free, open-source desktop dictation app. Speech recognition works offline after the models download.
 
 We welcome contributions of all kinds: bug fixes, performance improvements, new speech models, voice actions, UI/UX polish, platform compatibility enhancements, and documentation updates.
 
@@ -37,7 +37,7 @@ We welcome contributions of all kinds: bug fixes, performance improvements, new 
 
 OpenDictate is guided by three non-negotiable principles:
 
-1. **100% Local-First & Private**: Raw microphone audio and user text must never be sent to external cloud servers. All inference, dictionary storage, and transcription history stay on the user's machine.
+1. **Local-first and private.** Keep microphone audio, speech recognition and storage on the user’s computer. Remote text processing requires an explicit choice of polish provider. Explain what text and context it receives in the UI and [privacy notes](README.md#privacy).
 2. **Zero Telemetry**: No remote analytics, tracking pixels, or diagnostic phone-homes.
 3. **Inclusive & Respectful Community**: We welcome contributors of all experience levels and backgrounds. Be considerate, constructive, and kind in code reviews and issue discussions.
 
@@ -53,10 +53,10 @@ OpenDictate/
 ├── package.json                  # Node.js dependencies and scripts
 │
 ├── crates/
-│   └── opendictate-core/         # Pure Rust core speech & text library
+│   └── opendictate-core/         # Rust speech and text library with native bindings
 │       └── src/
-│           ├── audio/            # Audio capture (cpal, pulseaudio) & VAD (Silero)
-│           ├── stt/              # Sherpa-ONNX engines, model catalog, downloaders
+│           ├── audio/            # Audio capture (cpal, PulseAudio, ALSA) & VAD (Silero)
+│           ├── stt/              # sherpa-onnx, transcribe.cpp, models and downloads
 │           └── text/             # Text normalization, actions, casing, templates
 │
 ├── src-tauri/                    # Tauri 2 native desktop backend
@@ -81,26 +81,26 @@ OpenDictate/
 ### The Dictation Pipeline
 
 ```text
-[ Microphone Audio ] 
+[ Microphone Audio ]
         │
-        ▼ (cpal / PulseAudio ring buffer)
+        ▼ (cpal / PulseAudio / ALSA)
 [ Voice Activity Detection (Silero VAD / Energy) ]
         │
         ▼ (Speech detected)
-[ STT Engine (sherpa-onnx: FastConformer CTC / Parakeet TDT / Whisper) ]
+[ STT Engine (sherpa-onnx or transcribe.cpp) ]
         │
         ▼ (Raw text tokens)
 [ Text Post-Processing & Normalization ]
   ├─ Dictionary / Hotword replacement
   ├─ Smart punctuation & formatting
-  ├─ Voice action commands (e.g., "new line", "select all", "camel case")
-  └─ Dynamic snippet expansion ({date}, {time}, {clipboard})
+  ├─ Voice action commands (e.g., "new line", "delete word", "camel case")
+  └─ Dynamic snippet expansion ({date}, {time}, {datetime}, {clipboard})
         │
         ▼ (Processed text or action keycode)
 [ Synthetic Keyboard Injection ]
-  ├─ Linux: /dev/uinput or enigo
-  ├─ macOS: CGEvent
-  └─ Windows: SendInput
+  ├─ Linux: /dev/uinput, ydotool, wtype or xdotool
+  ├─ macOS: enigo (CGEvent)
+  └─ Windows: enigo (SendInput)
 ```
 
 ---
@@ -108,12 +108,13 @@ OpenDictate/
 ## Prerequisites & System Setup
 
 Before building OpenDictate, ensure you have the following installed:
-- **Rust (1.80+)**: Install via [rustup](https://rustup.rs/):
+- **Rust (stable)**: Install via [rustup](https://rustup.rs/):
   ```bash
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
   ```
-- **Node.js (v20+) & npm**: Install via [Node.js](https://nodejs.org/) or `nvm`.
-- **CMake (3.20+)** and a C/C++ compiler: Required for compiling native `sherpa-onnx` and ONNX Runtime bindings.
+- **Node.js (CI uses v24) & npm**: Install via [Node.js](https://nodejs.org/) or `nvm`.
+- **CMake** and a C/C++ compiler for the native speech engines.
+- **Python 3.11+** to run the packaging checks.
 
 ### Linux (Ubuntu / Debian / Fedora / Arch)
 
@@ -129,6 +130,7 @@ Before building OpenDictate, ensure you have the following installed:
      libpulse-dev \
      libudev-dev \
      libgtk-3-dev \
+     pkg-config \
      cmake \
      build-essential
    ```
@@ -185,7 +187,7 @@ Before building OpenDictate, ensure you have the following installed:
 ### Windows
 
 1. Install [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) (select "Desktop development with C++" and ensure CMake is checked).
-2. Install Node.js (v20+) and Rust using `rustup-init.exe` targeting `x86_64-pc-windows-msvc`.
+2. Install Node.js (CI uses v24) and Rust using `rustup-init.exe` targeting `x86_64-pc-windows-msvc`.
 
 ---
 
@@ -199,7 +201,7 @@ git clone https://github.com/Muhammad-Waleed381/OpenDictate.git
 cd OpenDictate
 
 # Install frontend dependencies
-npm install
+npm ci
 ```
 
 ### Running in Development Mode
@@ -260,8 +262,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 ### 3. Frontend Type Checking & Build Verification
 
 ```bash
-# Verify TypeScript compile & Vite production build
+npm test
 npm run build
+```
+
+### 4. Packaging and Version Checks
+
+```bash
+python3 -m unittest discover -s scripts -p 'test_*.py' -v
 ```
 
 ---
@@ -272,23 +280,17 @@ npm run build
 
 Models supported by OpenDictate are defined in [`crates/opendictate-core/src/stt/models.rs`](crates/opendictate-core/src/stt/models.rs).
 
-To introduce a new model (e.g. from Hugging Face / sherpa-onnx):
-1. Add an entry to the `ModelCatalog::built_in()` list in `crates/opendictate-core/src/stt/models.rs`.
-2. Specify:
-   - `id`: Unique identifier (e.g., `whisper-base-en`).
-   - `name`: Human-readable label.
-   - `engine`: Engine family (`StreamingCtc`, `StreamingTdt`, `OfflineWhisper`, etc.).
-   - `download_urls`: Array of mirror URLs (usually GitHub releases or Hugging Face).
-   - Expected unpacked file structure and checksum/size.
-3. Configure the engine initialization in [`crates/opendictate-core/src/stt/engine.rs`](crates/opendictate-core/src/stt/engine.rs) to map model paths to the corresponding `sherpa-onnx` configuration.
-4. Run `cargo test -p opendictate-core` to verify catalog consistency.
+1. Add a `ModelDef` to `MODELS` with a unique `id`, `kind: "stt"`, `name`, `company`, `engine_key`, `family`, language support and streaming and availability flags. The `catalog()` function builds the list the UI displays.
+2. Record the download `url`, exact archive `size_bytes` and `sha256`. Check `placer_for` and `is_family_ready_in` against the extracted files.
+3. Check the `engine_kind` mapping. For a new architecture, update [offline recognition](crates/opendictate-core/src/stt/engine.rs) or [streaming recognition](crates/opendictate-core/src/stt/streaming.rs) as needed.
+4. Run `cargo test -p opendictate-core` and try a recording with the new model. Update the [speech model table](README.md#speech-models).
 
 ### 2. Adding or Modifying Voice Actions
 
-Voice actions allow users to format text or control the OS by voice (e.g., saying *"capitalize that"*, *"new paragraph"*, *"press enter"*).
+Voice actions allow users to format text or control the OS by voice (e.g., saying *"delete word"*, *"new paragraph"*, *"press enter"*).
 
 1. Voice action parsing lives in [`crates/opendictate-core/src/text/actions.rs`](crates/opendictate-core/src/text/actions.rs).
-2. Add or update regex / token patterns in the `ActionParser`.
+2. Update `parse_voice_action` and the `VoiceAction` enum. Handle the action in `src-tauri/src/dictation.rs`.
 3. If the action produces text casing or punctuation, update `crates/opendictate-core/src/text.rs`.
 4. If the action sends special key combinations, handle the action keycode in `src-tauri/src/inject.rs`.
 5. Add unit tests in `crates/opendictate-core/src/text/actions.rs` validating spoken variations.
@@ -311,9 +313,9 @@ Text cleanup and dynamic snippet expansions are located in `crates/opendictate-c
 ### 5. Platform Input Injection & Hotkeys
 
 - Keystroke injection is handled in `src-tauri/src/inject.rs`:
-  - Linux: uses `/dev/uinput` device simulation with fallback.
-  - macOS: uses `core-graphics` (`CGEventCreateKeyboardEvent`).
-  - Windows: uses Win32 `SendInput`.
+  - Linux: uses `/dev/uinput`, `ydotool`, `wtype` or `xdotool`.
+  - macOS: uses `enigo` with CGEvent.
+  - Windows: uses `enigo` with Win32 `SendInput`.
 - Hotkey handling is located in `src-tauri/src/hotkey.rs` and `src-tauri/src/doubletap.rs`.
 - When modifying platform-specific code, use `#[cfg(target_os = "...")]` attributes and ensure conditional compilation succeeds across targets.
 
@@ -340,7 +342,7 @@ Text cleanup and dynamic snippet expansions are located in `crates/opendictate-c
 3. **Check Your Work**:
    - [ ] `cargo test --workspace` passes without errors.
    - [ ] `cargo fmt --all --check` reports no issues.
-   - [ ] `npm run build` succeeds without TypeScript or Vite errors.
+   - [ ] `npm test` passes and `npm run build` succeeds without TypeScript or Vite errors.
    - [ ] No unapproved dependencies or external network calls added.
 
 4. **Open a PR**:

@@ -249,9 +249,9 @@ export function UpdateSettings() {
         )}
       </SettingRow>
       <SettingRow
-        label="Check for updates when the app opens"
+        label="Check for updates automatically"
         htmlFor="check-updates"
-        description="Asks GitHub for the newest version number. Nothing else is sent."
+        description="Checks GitHub when the app opens and every 12 hours while it runs."
         control={
           <Switch
             id="check-updates"

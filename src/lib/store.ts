@@ -74,12 +74,12 @@ interface OpenDictateStore {
   refreshAll: () => Promise<void>;
 }
 
-type RefreshGroup = "settings" | "data" | "mics";
+type RefreshGroup = "settings" | "data" | "mic" | "mics";
 
 /** Orders overlapping `refreshAll` calls; see there. */
 const refreshSequence: { issued: number; applied: Record<RefreshGroup, number> } = {
   issued: 0,
-  applied: { settings: 0, data: 0, mics: 0 },
+  applied: { settings: 0, data: 0, mic: 0, mics: 0 },
 };
 
 let catalogRequest: Promise<void> | undefined;
@@ -248,8 +248,14 @@ export const useStore = create<OpenDictateStore>()((set, get) => ({
       if (get().recordingOperation === operation) set({ recordingBusy: false });
     }
   },
-  setMic: (mic) => set({ mic }),
-  setMics: (mics) => set({ mics }),
+  setMic: (mic) => {
+    refreshSequence.applied.mic = ++refreshSequence.issued;
+    set({ mic });
+  },
+  setMics: (mics) => {
+    refreshSequence.applied.mics = ++refreshSequence.issued;
+    set({ mics });
+  },
   setModelProgress: (modelProgress) => set({ modelProgress }),
   removeModelProgress: (file) =>
     set((state) => ({
@@ -423,16 +429,18 @@ export const useStore = create<OpenDictateStore>()((set, get) => ({
     // Microphones come from the audio server, which can hang: they are
     // fetched on their own so a slow listing never holds back the rest.
     const micsDone = Promise.all([
-      api.listMics().catch(() => []),
-      api.getMic().catch(() => null),
-    ]).then(([mics, mic]) => {
-      if (isNewest("mics")) set({ mics, mic });
-    });
+      api.listMics().then((mics) => {
+        if (isNewest("mics")) set({ mics });
+      }).catch(() => {}),
+      api.getMic().then((mic) => {
+        if (isNewest("mic")) set({ mic });
+      }).catch(() => {}),
+    ]);
     const settings = await api.getSettings().catch(() => null);
     if (settings && get().settingsRevision === revision && isNewest("settings")) set({ settings });
     const [dictionary, snippets, recordingStatus] = await Promise.all([
-      api.getDictionary().catch(() => []),
-      api.listSnippets().catch(() => []),
+      api.getDictionary().catch(() => null),
+      api.listSnippets().catch(() => null),
       api.getRecordingStatus().catch(() => null),
       get().refreshModels().catch(() => {}),
       get().refreshHistory().catch(() => {}),
@@ -445,8 +453,11 @@ export const useStore = create<OpenDictateStore>()((set, get) => ({
           get().setRecording(recording, feedback);
         }
       }
-      set({ dictionary, snippets });
-      set({ hydrated: true });
+      set({
+        ...(dictionary && { dictionary }),
+        ...(snippets && { snippets }),
+        hydrated: true,
+      });
     }
     await micsDone;
   },

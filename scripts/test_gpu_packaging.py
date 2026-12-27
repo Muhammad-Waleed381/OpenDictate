@@ -111,6 +111,8 @@ class ReleaseScriptTests(unittest.TestCase):
         }))
         (root / 'src-tauri/tauri.conf.json').write_text(json.dumps({'version': tauri}))
         (root / 'src-tauri/Cargo.toml').write_text('[package]\nname = "app"\nversion.workspace = true\n')
+        (root / 'crates/opendictate-core').mkdir(parents=True)
+        (root / 'crates/opendictate-core/Cargo.toml').write_text('[package]\nname = "opendictate-core"\nversion.workspace = true\n')
         (root / 'Cargo.toml').write_text(f'[workspace.package]\nversion = "{workspace}"\n')
         locked = cargo_lock or workspace
         (root / 'Cargo.lock').write_text(
@@ -140,6 +142,19 @@ class ReleaseScriptTests(unittest.TestCase):
                 result = self.check_version(root, 'v1.2.3')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('1.2.4', result.stderr)
+
+    def test_tag_must_match_direct_and_inherited_crate_versions(self):
+        for manifest in ('crates/opendictate-core/Cargo.toml', 'Cargo.toml'):
+            with self.subTest(manifest=manifest), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.write_versions(root, '1.2.3', '1.2.3', '1.2.3')
+                for crate in ('src-tauri', 'crates/opendictate-core'):
+                    (root / crate / 'Cargo.toml').write_text('[package]\nversion = "1.2.3"\n')
+                path = root / manifest
+                path.write_text(path.read_text().replace('1.2.3', '1.2.4'))
+                result = self.check_version(root, 'v1.2.3')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(manifest, result.stderr)
 
     def test_repository_versions_agree(self):
         package = json.loads((SCRIPTS.parent / 'package.json').read_text())['version']

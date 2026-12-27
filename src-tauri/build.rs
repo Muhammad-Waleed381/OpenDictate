@@ -41,7 +41,10 @@ fn stage_gguf_runtime() {
     println!("cargo:rerun-if-env-changed=DEP_TRANSCRIBE_CPP_RUNTIME_DIR");
     println!("cargo:rerun-if-env-changed=DEP_TRANSCRIBE_CPP_MODULE_DIR");
     let mut dirs = Vec::new();
-    for var in ["DEP_TRANSCRIBE_CPP_RUNTIME_DIR", "DEP_TRANSCRIBE_CPP_MODULE_DIR"] {
+    for var in [
+        "DEP_TRANSCRIBE_CPP_RUNTIME_DIR",
+        "DEP_TRANSCRIBE_CPP_MODULE_DIR",
+    ] {
         if let Some(dir) = std::env::var_os(var) {
             let dir = PathBuf::from(dir);
             println!("cargo:rerun-if-changed={}", dir.display());
@@ -62,7 +65,10 @@ fn stage_gguf_runtime() {
 
     // Remove what this build does not ship, so a library from an earlier
     // build never reaches an installer.
-    for entry in std::fs::read_dir(&stage).expect("read gguf-runtime").flatten() {
+    for entry in std::fs::read_dir(&stage)
+        .expect("read gguf-runtime")
+        .flatten()
+    {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !wanted.contains_key(&name) {
             let _ = std::fs::remove_file(entry.path());
@@ -75,7 +81,9 @@ fn stage_gguf_runtime() {
         // newer than the last run, so a fresh time would rebuild every time.
         let source = std::fs::metadata(path).expect("read a transcribe.cpp library");
         let current = std::fs::metadata(&dest).ok();
-        if current.is_some_and(|c| c.len() == source.len() && c.modified().ok() == source.modified().ok()) {
+        if current
+            .is_some_and(|c| c.len() == source.len() && c.modified().ok() == source.modified().ok())
+        {
             continue;
         }
         std::fs::copy(path, &dest)
@@ -130,7 +138,11 @@ fn runtime_files(dir: &Path, windows: bool) -> Vec<(String, PathBuf)> {
         match std::fs::read_link(path) {
             // A link to a real file: the SONAME.
             Ok(target) => {
-                if dir.join(&target).symlink_metadata().is_ok_and(|m| m.is_file()) {
+                if dir
+                    .join(&target)
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file())
+                {
                     files.push((name.clone(), path.clone()));
                     linked.push(target.to_string_lossy().into_owned());
                 }

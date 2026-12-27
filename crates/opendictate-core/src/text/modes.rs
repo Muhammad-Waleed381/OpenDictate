@@ -212,8 +212,8 @@ pub fn parse_edit_instruction(text: &str) -> Option<String> {
                 && instruction.ends_with(close)
                 && instruction.len() >= open.len_utf8() + close.len_utf8()
             {
-                instruction = instruction[open.len_utf8()..instruction.len() - close.len_utf8()]
-                    .trim();
+                instruction =
+                    instruction[open.len_utf8()..instruction.len() - close.len_utf8()].trim();
                 break;
             }
         }

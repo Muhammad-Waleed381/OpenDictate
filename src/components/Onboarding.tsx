@@ -27,7 +27,7 @@ export function Onboarding() {
   const modelProgress = useStore((s) => s.modelProgress);
 
   const selectedModel = catalog.find((model) => model.kind === "stt" && model.id === settings?.stt_model);
-  const sttReady = !!(selectedModel?.installed && selectedModel.engine_key === settings?.engine &&
+  const sttReady = !!(selectedModel?.installed && selectedModel.available && selectedModel.engine_key === settings?.engine &&
     models?.vad_ready && !modelDownloads.includes(selectedModel.id) &&
     !modelProgress.some((progress) => progress.file === selectedModel.id));
 

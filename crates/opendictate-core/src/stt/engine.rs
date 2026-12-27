@@ -114,7 +114,12 @@ fn qwen3_language(language: Option<&str>) -> Option<&'static str> {
 fn qwen3_hotwords(phrases: &str) -> Option<String> {
     let list: Vec<String> = phrases
         .lines()
-        .map(|p| p.replace(',', " ").split_whitespace().collect::<Vec<_>>().join(" "))
+        .map(|p| {
+            p.replace(',', " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
         .filter(|p| !p.is_empty() && !p.chars().any(char::is_control))
         .take(64)
         .collect();
@@ -414,12 +419,13 @@ impl SttEngine {
                 }
             }
             ModelKind::NemoCtc => {
-                let model_file = super::models::nemo_ctc_model_file(model_dir).ok_or_else(|| {
-                    CoreError::Transcription(format!(
-                        "no ONNX model file found in {}",
-                        model_dir.display()
-                    ))
-                })?;
+                let model_file =
+                    super::models::nemo_ctc_model_file(model_dir).ok_or_else(|| {
+                        CoreError::Transcription(format!(
+                            "no ONNX model file found in {}",
+                            model_dir.display()
+                        ))
+                    })?;
 
                 let tokens_file = model_dir.join("tokens.txt");
                 if !tokens_file.exists() {
@@ -447,12 +453,13 @@ impl SttEngine {
                 }
             }
             ModelKind::OmnilingualCtc => {
-                let model_file = super::models::nemo_ctc_model_file(model_dir).ok_or_else(|| {
-                    CoreError::Transcription(format!(
-                        "no ONNX model file found in {}",
-                        model_dir.display()
-                    ))
-                })?;
+                let model_file =
+                    super::models::nemo_ctc_model_file(model_dir).ok_or_else(|| {
+                        CoreError::Transcription(format!(
+                            "no ONNX model file found in {}",
+                            model_dir.display()
+                        ))
+                    })?;
 
                 let tokens_file = model_dir.join("tokens.txt");
                 if !tokens_file.exists() {
@@ -488,7 +495,8 @@ impl SttEngine {
                         super::models::MODEL_MIN_BYTES,
                     )
                 };
-                let (Some(encoder), Some(decoder)) = (find_part("encoder"), find_part("decoder")) else {
+                let (Some(encoder), Some(decoder)) = (find_part("encoder"), find_part("decoder"))
+                else {
                     return Err(CoreError::Transcription(format!(
                         "cohere model incomplete in {} (need encoder.onnx, decoder.onnx)",
                         model_dir.display()
@@ -810,7 +818,11 @@ impl SttEngine {
         // empirically; sherpa-onnx only *advises* <=30s for offline models), and
         // splitting 120 s of speech at 60 s did not make them faster.
         // Streaming models feed samples incrementally and are unaffected too.
-        if let Some(limit) = self.kind.chunk_samples().filter(|limit| audio.len() > *limit) {
+        if let Some(limit) = self
+            .kind
+            .chunk_samples()
+            .filter(|limit| audio.len() > *limit)
+        {
             let chunks: Vec<&[f32]> = split_at_quiet_points(audio, limit)
                 .into_iter()
                 .filter(|c| c.len() >= MIN_AUDIO_SAMPLES)
@@ -935,11 +947,14 @@ mod tests {
         let mut audio = vec![0.5f32; 30_000];
         audio[9_000..9_480].fill(0.0);
         let chunks = split_at_quiet_points(&audio, 10_000);
-        assert!((9_000..=9_480).contains(&chunks[0].len()), "{}", chunks[0].len());
+        assert!(
+            (9_000..=9_480).contains(&chunks[0].len()),
+            "{}",
+            chunks[0].len()
+        );
         assert_eq!(chunks.iter().map(|c| c.len()).sum::<usize>(), audio.len());
         assert!(chunks.iter().all(|c| c.len() <= 10_000));
     }
-
 
     #[test]
     #[ignore = "requires installed NeMo model assets"]
@@ -1016,7 +1031,10 @@ mod tests {
 
     #[test]
     fn only_bounded_context_models_are_chunked() {
-        assert_eq!(ModelKind::Whisper.chunk_samples(), Some(WHISPER_CHUNK_SAMPLES));
+        assert_eq!(
+            ModelKind::Whisper.chunk_samples(),
+            Some(WHISPER_CHUNK_SAMPLES)
+        );
         assert!(ModelKind::Qwen3Asr.chunk_samples().is_some());
         assert!(ModelKind::Canary.chunk_samples().is_some());
         assert_eq!(ModelKind::NemoTransducer.chunk_samples(), None);
@@ -1085,7 +1103,13 @@ mod tests {
             let engine = SttEngine::new(&dir, ModelKind::Whisper, None).unwrap();
             // 31 seconds of audio triggers chunking (> WHISPER_CHUNK_SAMPLES)
             let multi_chunk = vec![0.0f32; WHISPER_CHUNK_SAMPLES + 16000];
-            let res = engine.transcribe_batch_chunks(&[&multi_chunk[..WHISPER_CHUNK_SAMPLES], &multi_chunk[WHISPER_CHUNK_SAMPLES..]], None);
+            let res = engine.transcribe_batch_chunks(
+                &[
+                    &multi_chunk[..WHISPER_CHUNK_SAMPLES],
+                    &multi_chunk[WHISPER_CHUNK_SAMPLES..],
+                ],
+                None,
+            );
             assert!(res.is_ok(), "transcribe batch error: {:?}", res.err());
         }
     }

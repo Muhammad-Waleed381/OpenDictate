@@ -168,7 +168,12 @@ impl SpeechBuffer {
         // keeps the remainder in order instead of dropping the overrun.
         let mut completed = Vec::new();
         while self.samples.len() >= self.limit {
-            let remainder = self.samples.split_off(opendictate_core::audio::vad::quietest_split(&self.samples, self.limit));
+            let remainder = self
+                .samples
+                .split_off(opendictate_core::audio::vad::quietest_split(
+                    &self.samples,
+                    self.limit,
+                ));
             completed.push(std::mem::replace(&mut self.samples, remainder));
         }
         completed
@@ -204,8 +209,7 @@ impl NoiseGate {
         } else {
             (self.floor * 2.0).max(base * 0.9)
         };
-        let speech = rms >= threshold
-            && (peak / rms.max(1e-5) >= 2.0 || rms >= self.floor * 2.0);
+        let speech = rms >= threshold && (peak / rms.max(1e-5) >= 2.0 || rms >= self.floor * 2.0);
         let rate = match (speech, rms < self.floor) {
             (true, _) => 0.002,
             (false, true) => 0.3,

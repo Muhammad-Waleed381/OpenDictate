@@ -385,8 +385,8 @@ export function getHistoryBefore(beforeId: number): Promise<HistoryEntry[]> {
 }
 
 /** Searches all history, not only the loaded page. */
-export function searchHistory(query: string): Promise<HistoryEntry[]> {
-  return invoke<HistoryEntry[]>("search_history", { query });
+export function searchHistory(query: string, beforeId?: number): Promise<HistoryEntry[]> {
+  return invoke<HistoryEntry[]>("search_history", { query, beforeId });
 }
 
 export function deleteHistory(id: number): Promise<void> {
@@ -424,8 +424,17 @@ export function getDictionary(): Promise<DictEntry[]> {
   return invoke<DictEntry[]>("get_dictionary");
 }
 
-export function addDictionaryWord(word: string): Promise<void> {
-  return invoke<void>("add_dictionary_word", { word });
+/** False if the term was already in the dictionary. */
+export function addDictionaryWord(word: string): Promise<boolean> {
+  return invoke<boolean>("add_dictionary_word", { word });
+}
+
+export async function addDictionaryWords(words: Iterable<string>): Promise<number> {
+  let added = 0;
+  for (const word of words) {
+    if (await addDictionaryWord(word)) added++;
+  }
+  return added;
 }
 
 export function removeDictionaryWord(word: string): Promise<void> {

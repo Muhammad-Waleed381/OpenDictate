@@ -45,7 +45,10 @@ fn init_backends() -> Result<()> {
         }
         let mut result = transcribe_cpp::init_backends_default().map_err(|e| e.to_string());
         if let (Err(e), Some(dir)) = (&result, BACKEND_DIR.get()) {
-            log::info!("no backend modules next to the transcribe library ({e}); trying {}", dir.display());
+            log::info!(
+                "no backend modules next to the transcribe library ({e}); trying {}",
+                dir.display()
+            );
             result = transcribe_cpp::init_backends(dir).map_err(|e| e.to_string());
         }
         let devices: Vec<String> = transcribe_cpp::devices()
@@ -56,7 +59,9 @@ fn init_backends() -> Result<()> {
         result
     })
     .clone()
-    .map_err(|e| CoreError::Transcription(format!("could not load the speech engine backends: {e}")))
+    .map_err(|e| {
+        CoreError::Transcription(format!("could not load the speech engine backends: {e}"))
+    })
 }
 
 /// The kind of device a model landed on ("cpu", "vulkan", ...), as the
@@ -143,7 +148,7 @@ impl GgmlEngine {
     pub fn load(model_dir: &Path, language: Option<String>, gpu: GpuPolicy) -> Result<Self> {
         if !cpu_supported() {
             return Err(CoreError::Transcription(
-                "this model needs a processor with AVX2 (2013 or newer)".to_string(),
+                "this model needs AVX2, FMA, F16C and BMI2 on x86 processors".to_string(),
             ));
         }
         let path = model_path(model_dir);
@@ -184,7 +189,10 @@ impl GgmlEngine {
                 Ok(engine)
             }) {
                 Ok(engine) => return Ok(engine),
-                Err(e) => log::warn!("GPU unavailable for {} ({e}); using the CPU", path.display()),
+                Err(e) => log::warn!(
+                    "GPU unavailable for {} ({e}); using the CPU",
+                    path.display()
+                ),
             }
         }
         let model = load_model(&path, Backend::Cpu)?;
@@ -214,7 +222,9 @@ impl GgmlEngine {
         match session.run(&[0.0; 16_000], &RunOptions::default()) {
             Ok(_) => Ok(()),
             Err(error) if error.partial().is_some() => Ok(()),
-            Err(error) => Err(CoreError::Transcription(format!("warm-up run failed: {error}"))),
+            Err(error) => Err(CoreError::Transcription(format!(
+                "warm-up run failed: {error}"
+            ))),
         }
     }
 
@@ -255,7 +265,9 @@ impl GgmlEngine {
                     log::warn!("transcription stopped early ({error}); keeping what was decoded");
                     Ok(partial.text.trim().to_string())
                 }
-                _ => Err(CoreError::Transcription(format!("transcription failed: {error}"))),
+                _ => Err(CoreError::Transcription(format!(
+                    "transcription failed: {error}"
+                ))),
             },
         }
     }

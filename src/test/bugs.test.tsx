@@ -3,12 +3,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "@/lib/store";
 import { useTheme } from "@/lib/theme";
 import { useRecording } from "@/lib/useRecording";
+import { ConfirmDialogHost } from "@/components/ui/confirm-dialog";
 import { useToastStore } from "@/components/ui/toast";
 import { ModelCard } from "@/components/ModelCard";
 import { Onboarding } from "@/components/Onboarding";
 import { DockButton } from "@/components/DockButton";
 import { MicTest } from "@/components/MicTest";
 import { HomeTab } from "@/components/tabs/HomeTab";
+import { DictionaryTab } from "@/components/tabs/DictionaryTab";
 import { HistoryTab } from "@/components/tabs/HistoryTab";
 import { SnippetsTab } from "@/components/tabs/SnippetsTab";
 import { SettingsTab } from "@/components/tabs/SettingsTab";
@@ -44,6 +46,7 @@ function defaultInvoke(command: string, args?: Record<string, unknown>) {
     case "get_settings": return Promise.resolve({ ...settings });
     case "models_status": return Promise.resolve({ ...status });
     case "models_catalog": return Promise.resolve(useStore.getState().catalog);
+    case "add_dictionary_word": return Promise.resolve(true);
     case "get_mic": return Promise.resolve("mic");
     case "is_recording": return Promise.resolve({ recording: false });
     case "word_stats": return Promise.resolve(null);
@@ -72,7 +75,56 @@ beforeEach(() => {
   });
 });
 
+describe("dictionary imports", () => {
+  it("preserves commas in exported text files and counts only newly inserted terms", async () => {
+    ipc.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+      cmd === "add_dictionary_word" ? Promise.resolve(args?.word !== "Existing") : defaultInvoke(cmd, args));
+    render(<DictionaryTab />);
+    const file = { name: "dictionary.txt", text: async () => "Acme, Inc.\r\nExisting\n" };
+    await act(async () => { fireEvent.change(screen.getByLabelText("Import"), { target: { files: [file] } }); });
+    expect(ipc.invoke).toHaveBeenCalledWith("add_dictionary_word", { word: "Acme, Inc." });
+    expect(ipc.invoke).not.toHaveBeenCalledWith("add_dictionary_word", { word: "Acme" });
+    expect(useToastStore.getState().items[0]?.message).toBe("Imported 1 term");
+  });
+
+  it("reports a read failure and lets the user retry", async () => {
+    render(<DictionaryTab />);
+    const file = { name: "dictionary.txt", text: async () => { throw new Error("Unreadable file"); } };
+    const input = screen.getByLabelText("Import");
+    await act(async () => { fireEvent.change(input, { target: { files: [file] } }); });
+    expect(useToastStore.getState().items[0]?.message).toContain("Unreadable file");
+    expect(ipc.invoke).not.toHaveBeenCalledWith("add_dictionary_word", expect.anything());
+  });
+});
+
 describe("model lifecycle regressions", () => {
+  it("uses decimal units for catalog download sizes", () => {
+    useStore.setState({ catalog: [model("default", { size_bytes: 104_337_827 })] });
+    render(<ModelCard />);
+    expect(screen.getByText("104.3 MB")).toBeInTheDocument();
+  });
+
+  it("keeps an installed but unsupported speech model out of use", () => {
+    useStore.setState({ catalog: [model("unsupported", { installed: true, available: false })] });
+    render(<ModelCard />);
+    expect(screen.queryByRole("button", { name: "Use" })).toBeNull();
+    expect(screen.getByText("Not available on this computer")).toBeInTheDocument();
+  });
+
+  it.each(["stt", "llm"] as const)("can update and cancel an installed %s model", async (kind) => {
+    const id = kind === "llm" ? "qwen3.5-0.8b" : "whisper-base";
+    const install = deferred<void>();
+    useStore.setState({ catalog: [model(id, { kind, installed: true, outdated: true })] });
+    ipc.invoke.mockImplementation((command: string) => command === "ensure_model" ? install.promise : defaultInvoke(command));
+    render(<ModelCard />);
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+    expect(ipc.invoke).toHaveBeenCalledWith("ensure_model", { id });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(ipc.invoke).toHaveBeenCalledWith("cancel_model_download", { id });
+    await act(async () => install.reject("cancelled"));
+    expect(screen.getByRole("button", { name: "Update" })).toBeEnabled();
+  });
+
   it("cleans up silero-vad-v4 progress when a model finishes installation", () => {
     useStore.setState({ catalog: [model("a")] });
     useStore.getState().addModelProgress({ file: "a", received: 100, total: 100 });
@@ -414,6 +466,7 @@ describe("model lifecycle regressions", () => {
 
   it("offers the KWS download instead of failing when Handsfree is enabled without it", async () => {
     let ready = false;
+    useStore.setState({ catalog: [model("kws-zipformer-gigaspeech-3.3m-2024-01-01", { kind: "kws", size_bytes: 17_626_723 })] });
     ipc.invoke.mockImplementation((command: string) => {
       if (command === "ensure_model") { ready = true; return Promise.resolve(); }
       if (command === "models_status") return Promise.resolve({ ...status, kws_ready: ready });
@@ -422,7 +475,7 @@ describe("model lifecycle regressions", () => {
     render(<SettingsTab />);
     fireEvent.click(document.getElementById("handsfree-mode")!);
     expect(ipc.invoke).not.toHaveBeenCalledWith("set_settings", expect.anything());
-    const download = await screen.findByRole("button", { name: "Download Model (15MB)" });
+    const download = await screen.findByRole("button", { name: "Download model (17.6 MB)" });
     await act(async () => { fireEvent.click(download); });
     await waitFor(() =>
       expect(ipc.invoke).toHaveBeenCalledWith(
@@ -486,7 +539,7 @@ describe("model lifecycle regressions", () => {
       return defaultInvoke(command);
     });
     render(<SettingsTab />);
-    fireEvent.click(screen.getByRole("button", { name: "Download Model (15MB)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Download model" }));
     act(() => useStore.getState().addModelProgress({ file: "kws-zipformer-gigaspeech-3.3m-2024-01-01", received: 100, total: 100 }));
     expect(screen.getByRole("button", { name: "Downloading..." })).toBeDisabled();
     expect(useToastStore.getState().items.some((item) => item.kind === "success")).toBe(false);
@@ -751,6 +804,69 @@ describe("interaction regressions", () => {
   describe("history beyond the newest page", () => {
     const entry = (id: number, text = `note ${id}`) => ({ id, text, created_at: "1", duration_ms: 0, source: "dictate" });
     const newestPage = Array.from({ length: 500 }, (_, i) => entry(1000 - i));
+
+    it("rounds durations across the minute boundary", () => {
+      useStore.setState({ history: [{ ...entry(1), duration_ms: 119900 }] });
+      render(<HistoryTab />);
+      expect(screen.getByText(/2m 0s/)).toBeInTheDocument();
+    });
+
+    it("loads older matches without mixing them into unfiltered history", async () => {
+      useStore.setState({ history: [entry(1001, "recent")] });
+      ipc.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) =>
+        cmd === "search_history" ? Promise.resolve(args?.beforeId ? [entry(3, "old note")] : newestPage)
+          : defaultInvoke(cmd, args));
+      const { container } = render(<HistoryTab />);
+      fireEvent.change(screen.getByPlaceholderText(/Search/), { target: { value: "note" } });
+      await screen.findByText("note 1000");
+      const scroll = (globalThis as unknown as { scrollListEnd: () => void }).scrollListEnd;
+      act(() => { for (let i = 0; i < 9; i++) scroll(); });
+      const more = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Show older matches");
+      expect(more).toBeDefined();
+      await act(async () => { fireEvent.click(more!); });
+      expect(ipc.invoke).toHaveBeenCalledWith("search_history", { query: "note", beforeId: 501 });
+      act(() => scroll());
+      expect(container.textContent).toContain("old note");
+      fireEvent.change(screen.getByPlaceholderText(/Search/), { target: { value: "" } });
+      expect(container.textContent).not.toContain("old note");
+    }, 15000);
+
+    it("stops pending playback when the recording is deleted", async () => {
+      useStore.setState({ history: [{ ...entry(1), has_audio: true }] });
+      const pending = deferred<ArrayBuffer>();
+      ipc.invoke.mockImplementation((cmd: string) => cmd === "get_history_audio" ? pending.promise : defaultInvoke(cmd));
+      render(<><HistoryTab /><ConfirmDialogHost /></>);
+      fireEvent.click(screen.getByTitle("Play the recording"));
+      fireEvent.click(screen.getByTitle("Delete"));
+      await act(async () => {
+        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+      });
+      const blob = vi.spyOn(window, "Blob");
+      try {
+        await act(async () => pending.resolve(new ArrayBuffer(10)));
+        expect(blob).not.toHaveBeenCalled();
+      } finally {
+        blob.mockRestore();
+      }
+      expect(useToastStore.getState().items.map((t) => t.kind)).toEqual(["success"]);
+    });
+
+    it("keeps only the remaining selection after a partial bulk deletion", async () => {
+      useStore.setState({ history: [entry(2), entry(1)] });
+      ipc.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "delete_history" && args?.id === 1) return Promise.reject("failed to delete");
+        if (cmd === "get_history") return Promise.resolve([entry(1)]);
+        return defaultInvoke(cmd, args);
+      });
+      render(<><HistoryTab /><ConfirmDialogHost /></>);
+      fireEvent.click(screen.getByLabelText("Select all dictations"));
+      fireEvent.click(screen.getByText("Delete selected (2)"));
+      await act(async () => {
+        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete (2)" }));
+      });
+      expect(screen.queryByText("note 2")).toBeNull();
+      expect(screen.getByText("1 selected")).toBeInTheDocument();
+    });
 
     it("searches the whole database, not only the loaded entries", async () => {
       useStore.setState({ history: newestPage });
@@ -1131,6 +1247,28 @@ describe("review 2026-12 regressions", () => {
 
   describe("refreshAll", () => {
     const entry = { id: 7, text: "deleted since", created_at: "1", duration_ms: 0, source: "dictate" };
+
+    it("keeps a newly selected microphone when a slow device list arrives", async () => {
+      const devices = deferred<unknown[]>();
+      ipc.invoke.mockImplementation((cmd: string) => cmd === "list_mics" ? devices.promise : defaultInvoke(cmd));
+      const refresh = useStore.getState().refreshAll();
+      useStore.getState().setMic("usb");
+      devices.resolve([{ id: "usb", label: "USB" }]);
+      await refresh;
+      expect(useStore.getState().mic).toBe("usb");
+      expect(useStore.getState().mics).toEqual([{ id: "usb", label: "USB" }]);
+    });
+
+    it("retains known data when a refresh fails", async () => {
+      const dictionary = [{ id: 1, word: "OpenDictate", created_at: "1" }];
+      const snippets = [{ id: 2, trigger: "sig", text: "Regards", created_at: "1" }];
+      useStore.setState({ dictionary, snippets });
+      ipc.invoke.mockImplementation((cmd: string) =>
+        ["get_dictionary", "list_snippets", "list_mics", "get_mic"].includes(cmd)
+          ? Promise.reject("unavailable") : defaultInvoke(cmd));
+      await useStore.getState().refreshAll();
+      expect(useStore.getState()).toMatchObject({ dictionary, snippets, mic: "mic", mics: [{ id: "mic" }] });
+    });
 
     it("never applies an older snapshot over a newer one", async () => {
       const slowHistory = deferred<unknown[]>();

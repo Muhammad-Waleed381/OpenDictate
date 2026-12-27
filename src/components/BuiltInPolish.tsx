@@ -56,9 +56,9 @@ export function BuiltInPolishSettings() {
             </SelectTrigger>
             <SelectContent>
               {models.map((m) => (
-                <SelectItem key={m.id} value={m.id}>
+                <SelectItem key={m.id} value={m.id} disabled={!m.available}>
                   {m.name}
-                  {m.installed ? "" : " (not downloaded)"}
+                  {!m.available ? " (unavailable)" : m.installed ? "" : " (not downloaded)"}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -67,7 +67,7 @@ export function BuiltInPolishSettings() {
             size="sm"
             variant="outline"
             onClick={handleTest}
-            disabled={testing || !selected?.installed}
+            disabled={testing || !selected?.installed || !selected.available}
           >
             {testing ? "Testing..." : "Test"}
           </Button>
@@ -82,6 +82,10 @@ export function BuiltInPolishSettings() {
             Models tab
           </a>{" "}
           first. Until then your words are inserted unchanged.
+        </p>
+      ) : selected?.outdated ? (
+        <p className="text-xs text-notice">
+          Update {selected.name} in the <a href="#models" className="underline">Models tab</a> to install the latest model and any missing runtime.
         </p>
       ) : (
         <p className="text-xs text-muted-foreground">

@@ -3,7 +3,7 @@ import type { KeyboardEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useModelCatalog, useStore } from "@/lib/store";
 import * as api from "@/lib/api";
-import { formatHotkey, hotkeyRejection, DEFAULT_HOTKEY, DOUBLE_TAP_OPTIONS, IS_MAC, IS_LINUX, languageChoices } from "@/lib/utils";
+import { formatBytes, formatHotkey, hotkeyRejection, DEFAULT_HOTKEY, DOUBLE_TAP_OPTIONS, IS_MAC, IS_LINUX, languageChoices } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Slider } from "@/components/ui/slider";
@@ -473,7 +473,10 @@ export function SettingsTab() {
     persistToggle("voice_actions_enabled", enabled);
 
   const modelProgress = useStore((s) => s.modelProgress);
-  const downloadingKws = useStore((s) => s.modelDownloads.includes("kws-zipformer-gigaspeech-3.3m-2024-01-01"));
+  const kws = catalog.find((model) => model.kind === "kws");
+  const kwsId = kws?.id ?? "kws-zipformer-gigaspeech-3.3m-2024-01-01";
+  const kwsSize = kws?.size_bytes ? ` (${formatBytes(kws.size_bytes)})` : "";
+  const downloadingKws = useStore((s) => s.modelDownloads.includes(kwsId));
   const [wakeWordsInput, setWakeWordsInput] = useState(settings?.wake_words ?? "hey dictate, computer");
   const [groqKeyInput, setGroqKeyInput] = useState(settings?.groq_api_key ?? "");
   const [testingGroq, setTestingGroq] = useState(false);
@@ -484,12 +487,12 @@ export function SettingsTab() {
   const [testLocalResult, setTestLocalResult] = useState<string | null>(null);
   const [showVoiceActionsHelp, setShowVoiceActionsHelp] = useState(false);
 
-  const kwsProgress = modelProgress.find((p) => p.file.includes("kws"));
+  const kwsProgress = modelProgress.find((p) => p.file === kwsId);
 
   const handleDownloadKws = async () => {
     try {
-      toast.info("Downloading Keyword Spotting model (15MB)...");
-      const installed = await useStore.getState().downloadModel("kws-zipformer-gigaspeech-3.3m-2024-01-01");
+      toast.info(`Downloading wake word model${kwsSize}…`);
+      const installed = await useStore.getState().downloadModel(kwsId);
       if (!installed) return;
       toast.success("Keyword spotting model downloaded and ready!");
       if (handsfreeNeedsKws) {
@@ -979,14 +982,14 @@ export function SettingsTab() {
             {!models?.kws_ready && (
               <div className="flex flex-col gap-2 rounded-xl bg-notice-soft p-3 text-xs text-notice">
                 <div className="flex items-center justify-between gap-2">
-                  <span>Handsfree needs the wake word model (15 MB).</span>
+                  <span>Handsfree needs the wake word model{kwsSize}.</span>
                   <Button
                     size="sm"
                     variant="outline"
                     disabled={downloadingKws || !!kwsProgress}
                     onClick={handleDownloadKws}
                   >
-                    {downloadingKws || !!kwsProgress ? "Downloading..." : "Download Model (15MB)"}
+                    {downloadingKws || !!kwsProgress ? "Downloading..." : `Download model${kwsSize}`}
                   </Button>
                 </div>
                 {kwsProgress && kwsProgress.total > 0 && (
@@ -1458,7 +1461,8 @@ const VOICE_COMMANDS: { group: string; items: [string, string?][] }[] = [
       ["“camel case <phrase>”", "camelCase"],
       ["“snake case <phrase>”", "snake_case"],
       ["“all caps <phrase>”", "ALL CAPS"],
-      ["“new line” / “new paragraph” / “bullet point”"],
+      ["“title case <phrase>”", "Title Case"],
+      ["“new line” / “new paragraph” / “bullet point” / “tab”"],
     ],
   },
   {
@@ -1481,7 +1485,8 @@ const VOICE_COMMANDS: { group: string; items: [string, string?][] }[] = [
     group: "Search and tabs",
     items: [
       ["“search for <query>” / “google for <query>”"],
-      ["“next tab” / “prev tab” / “close tab”"],
+      ["“open website <url>”"],
+      ["“new tab” / “next tab” / “prev tab” / “close tab”"],
       ["“scroll down” / “scroll up”", "scrolls the page"],
     ],
   },
@@ -1489,8 +1494,8 @@ const VOICE_COMMANDS: { group: string; items: [string, string?][] }[] = [
     group: "Handsfree and snippets",
     items: [
       ["“go to sleep” / “stop listening”"],
-      ["“insert snippet <name>”", "expands a saved snippet"],
-      ["“git status” / “clear terminal”", "run at once in the Shell input target"],
+      ["“insert snippet <name>” / “paste snippet <name>”", "expands a saved snippet"],
+      ["“git status” / “git diff” / “git log” / “clear terminal”", "run at once in the Shell input target"],
       ["“git push” / “git pull”", "typed only; say “send” to run"],
     ],
   },

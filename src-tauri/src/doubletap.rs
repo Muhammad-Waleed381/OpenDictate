@@ -125,7 +125,10 @@ fn spawn_tap(app: AppHandle) {
             };
             let run_loop = CFRunLoop::get_current();
             unsafe { run_loop.add_source(&source, kCFRunLoopCommonModes) };
-            TAP_PORT.store(tap.mach_port.as_concrete_TypeRef() as *mut c_void, Ordering::SeqCst);
+            TAP_PORT.store(
+                tap.mach_port.as_concrete_TypeRef() as *mut c_void,
+                Ordering::SeqCst,
+            );
             tap.enable();
             log::info!("double-tap listener started");
             CFRunLoop::run_current();

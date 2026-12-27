@@ -30,7 +30,11 @@ impl Rmlvo {
         let (layout, variant) = split_layout_variant(layout, variant);
         valid_name(&layout).then(|| Rmlvo {
             layout,
-            variant: if valid_name(&variant) { variant } else { String::new() },
+            variant: if valid_name(&variant) {
+                variant
+            } else {
+                String::new()
+            },
             ..Default::default()
         })
     }
@@ -138,7 +142,10 @@ pub fn parse_kxkbrc(contents: &str) -> Vec<Rmlvo> {
             }
         }
     }
-    if fields.get("Use").is_some_and(|v| v.eq_ignore_ascii_case("false")) {
+    if fields
+        .get("Use")
+        .is_some_and(|v| v.eq_ignore_ascii_case("false"))
+    {
         return Vec::new();
     }
     let get = |name: &str| fields.get(name).map(String::as_str).unwrap_or("");
@@ -156,7 +163,12 @@ pub fn parse_localectl(output: &str) -> Vec<Rmlvo> {
             })
             .unwrap_or_default()
     };
-    layout_list(&field("X11 Layout"), &field("X11 Variant"), &field("X11 Model"), "")
+    layout_list(
+        &field("X11 Layout"),
+        &field("X11 Variant"),
+        &field("X11 Model"),
+        "",
+    )
 }
 
 /// `busctl` prints Plasma's active layout index as `u 1`.
@@ -210,7 +222,9 @@ fn from_kde() -> Vec<Rmlvo> {
     let Some(config) = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
         .filter(|path| path.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".config")))
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".config"))
+        })
     else {
         return Vec::new();
     };
@@ -223,7 +237,15 @@ fn from_kde() -> Vec<Rmlvo> {
     }
     let active = command_output(
         "busctl",
-        &["--user", "--timeout=1", "call", "org.kde.keyboard", "/Layouts", "org.kde.KeyboardLayouts", "getLayout"],
+        &[
+            "--user",
+            "--timeout=1",
+            "call",
+            "org.kde.keyboard",
+            "/Layouts",
+            "org.kde.KeyboardLayouts",
+            "getLayout",
+        ],
     )
     .and_then(|out| parse_kde_layout_index(&out))
     .and_then(|index| layouts.get(index).cloned());
@@ -378,7 +400,9 @@ pub fn evdev_code_for(letter: char) -> Option<u16> {
         });
     }
     agreed_code(
-        layouts.iter().filter_map(|rmlvo| cache.compiled.get(rmlvo)?.as_ref()),
+        layouts
+            .iter()
+            .filter_map(|rmlvo| cache.compiled.get(rmlvo)?.as_ref()),
         letter,
     )
 }
@@ -419,7 +443,15 @@ mod tests {
     #[test]
     fn qwerty_keeps_the_physical_letter_positions() {
         let Some(us) = codes("us", "") else { return };
-        for (letter, code) in [('v', KEY_V), ('z', KEY_Z), ('a', KEY_A), ('w', KEY_W), ('c', KEY_C), ('k', KEY_K), ('t', KEY_T)] {
+        for (letter, code) in [
+            ('v', KEY_V),
+            ('z', KEY_Z),
+            ('a', KEY_A),
+            ('w', KEY_W),
+            ('c', KEY_C),
+            ('k', KEY_K),
+            ('t', KEY_T),
+        ] {
             assert_eq!(us.get(&letter), Some(&code), "{letter}");
         }
     }
@@ -446,7 +478,9 @@ mod tests {
 
     #[test]
     fn dvorak_paste_uses_the_key_that_types_v() {
-        let Some(dvorak) = codes("us", "dvorak") else { return };
+        let Some(dvorak) = codes("us", "dvorak") else {
+            return;
+        };
         assert_eq!(dvorak.get(&'v'), Some(&KEY_DOT));
         assert_eq!(dvorak.get(&'z'), Some(&KEY_SLASH));
         assert_eq!(dvorak.get(&'w'), Some(&KEY_COMMA));
@@ -457,7 +491,10 @@ mod tests {
         assert_eq!(dvorak.get(&'a'), Some(&KEY_A));
         assert_eq!(dvorak.get(&'k'), Some(&KEY_V));
         // The `us(dvorak)` spelling names the same layout.
-        assert_eq!(letter_codes(&Rmlvo::single("us(dvorak)", "").unwrap()), Some(dvorak));
+        assert_eq!(
+            letter_codes(&Rmlvo::single("us(dvorak)", "").unwrap()),
+            Some(dvorak)
+        );
     }
 
     #[test]
@@ -492,15 +529,26 @@ mod tests {
         );
         assert_eq!(x11.len(), 2);
         assert_eq!(
-            (x11[0].rules.as_str(), x11[0].model.as_str(), x11[0].layout.as_str(), x11[0].variant.as_str()),
+            (
+                x11[0].rules.as_str(),
+                x11[0].model.as_str(),
+                x11[0].layout.as_str(),
+                x11[0].variant.as_str()
+            ),
             ("evdev", "pc105", "de", "nodeadkeys")
         );
-        assert_eq!((x11[1].layout.as_str(), x11[1].variant.as_str()), ("us", ""));
+        assert_eq!(
+            (x11[1].layout.as_str(), x11[1].variant.as_str()),
+            ("us", "")
+        );
 
         let kde = parse_kxkbrc(
             "[$Version]\nupdate_info=kxkb.upd:remove-empty-lists\n\n[Layout]\nLayoutList=fr,us\nModel=pc104\nUse=true\nVariantList=azerty,\n",
         );
-        assert_eq!((kde[0].layout.as_str(), kde[0].variant.as_str()), ("fr", "azerty"));
+        assert_eq!(
+            (kde[0].layout.as_str(), kde[0].variant.as_str()),
+            ("fr", "azerty")
+        );
         assert_eq!(kde[1].layout, "us");
         assert!(parse_kxkbrc("[Layout]\nLayoutList=fr\nUse=false\n").is_empty());
         assert_eq!(parse_kde_layout_index("u 1\n"), Some(1));
@@ -509,7 +557,10 @@ mod tests {
         let locale = parse_localectl(
             "   System Locale: LANG=de_DE.UTF-8\n       VC Keymap: de\n      X11 Layout: de\n       X11 Model: pc105\n",
         );
-        assert_eq!((locale[0].layout.as_str(), locale[0].model.as_str()), ("de", "pc105"));
+        assert_eq!(
+            (locale[0].layout.as_str(), locale[0].model.as_str()),
+            ("de", "pc105")
+        );
         assert!(parse_localectl("   System Locale: LANG=C\n").is_empty());
     }
 

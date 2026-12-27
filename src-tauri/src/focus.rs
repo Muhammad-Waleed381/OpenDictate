@@ -96,7 +96,9 @@ fn release_dock_focus(win: &tauri::WebviewWindow) {
 
     let now = Instant::now();
     {
-        let Ok(mut last) = LAST_RELEASE.lock() else { return };
+        let Ok(mut last) = LAST_RELEASE.lock() else {
+            return;
+        };
         // Do not fight the window manager in a loop.
         if last.is_some_and(|last| now.duration_since(last) < Duration::from_secs(3)) {
             return;
@@ -106,7 +108,7 @@ fn release_dock_focus(win: &tauri::WebviewWindow) {
     crate::dock::hide_if_visible(win);
     std::thread::sleep(Duration::from_millis(60));
     if crate::dock::should_show(win.app_handle()) {
-        // Re-arms custom placement and puts the dock back at its saved spot:
+        // Put the dock back at its saved spot because
         // showing a hidden window can otherwise reset it to the OS origin.
         crate::dock::reposition(win.app_handle());
     }

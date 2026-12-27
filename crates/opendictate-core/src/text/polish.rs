@@ -164,7 +164,7 @@ pub fn polish_text(text: &str, config: &PolishConfig) -> Result<String> {
         None => return Ok(text.to_string()),
     };
     if prompt.keep_words && !keeps_the_words(trimmed, &output) {
-        log::warn!("discarding polish that does not keep the dictated words: {output:?}");
+        log::warn!("discarding polish that does not keep the dictated words");
         return Ok(text.to_string());
     }
     Ok(output)
@@ -360,15 +360,21 @@ fn keeps_the_words(dictated: &str, polished: &str) -> bool {
             .collect()
     }
     let dictated = words(dictated);
+    let polished = words(polished);
+    if polished.is_empty() {
+        return dictated.is_empty();
+    }
     if dictated.len() < 4 {
         return true;
     }
-    let polished = words(polished);
-    if polished.is_empty() || polished.len() > dictated.len() * 2 + 10 {
+    if polished.len() > dictated.len() * 2 + 10 {
         return false;
     }
     let known: std::collections::HashSet<&str> = dictated.iter().map(String::as_str).collect();
-    let kept = polished.iter().filter(|w| known.contains(w.as_str())).count();
+    let kept = polished
+        .iter()
+        .filter(|w| known.contains(w.as_str()))
+        .count();
     kept * 2 >= polished.len()
 }
 
@@ -531,6 +537,14 @@ mod tests {
     }
 
     #[test]
+    fn punctuation_only_polish_cannot_erase_short_or_unspaced_speech() {
+        for words in ["Call Sam", "我们明天开会吧"] {
+            assert!(!keeps_the_words(words, "..."));
+        }
+        assert!(keeps_the_words("Hello", "Hello!"));
+    }
+
+    #[test]
     fn a_reply_instead_of_a_polish_is_rejected() {
         let dictated =
             "um so i was thinking that uh we should like move the meeting to tuesday you know";
@@ -568,8 +582,12 @@ mod tests {
         assert!(prompt.system.starts_with(CUSTOM_PROMPT_INTRO));
         assert!(!prompt.keep_words);
         assert!(prompt.user.contains("Application: Thunderbird"));
-        assert!(prompt.user.contains("\"\"\"\nCan we meet on Friday?\n\"\"\""));
-        assert!(prompt.user.ends_with("Dictation:\n\"\"\"\num yes friday works\n\"\"\""));
+        assert!(prompt
+            .user
+            .contains("\"\"\"\nCan we meet on Friday?\n\"\"\""));
+        assert!(prompt
+            .user
+            .ends_with("Dictation:\n\"\"\"\num yes friday works\n\"\"\""));
     }
 
     #[test]

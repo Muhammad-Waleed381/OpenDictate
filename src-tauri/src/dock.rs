@@ -4,42 +4,11 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Webview
 
 pub const DOCK_SIZE: f64 = 40.0;
 const MARGIN: f64 = 16.0;
-const TOLERANCE: i32 = 2;
+const TOLERANCE: u32 = 2;
 
 static LAST_ASSERT_MS: AtomicU64 = AtomicU64::new(0);
 static CAPTION_WIDTH: AtomicU32 = AtomicU32::new(0);
 static LAST_SHAPED: AtomicU32 = AtomicU32::new(0);
-/// Tracks whether a saved custom position still has to be applied. While the
-/// dock stays on screen it only needs placing once, so it is disarmed after a
-/// successful placement. Hiding re-arms it: showing a hidden window can place
-/// it at the OS default origin (top-left) instead of the saved coordinates.
-#[derive(Debug)]
-struct CustomPlacement(AtomicBool);
-
-impl CustomPlacement {
-    const fn new() -> Self {
-        Self(AtomicBool::new(true))
-    }
-
-    fn armed(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    fn arm(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    fn disarm(&self) {
-        self.0.store(false, Ordering::Relaxed);
-    }
-
-    /// Re-arms the saved-position restore after the dock leaves the screen.
-    fn on_hidden(&self) {
-        self.arm();
-    }
-}
-
-static PLACE_CUSTOM: CustomPlacement = CustomPlacement::new();
 static DRAGGING: AtomicBool = AtomicBool::new(false);
 static LAST_DRAG_POSITION: Mutex<Option<PhysicalPosition<i32>>> = Mutex::new(None);
 /// True from the moment a dictation session shows a state until the dock
@@ -224,7 +193,7 @@ fn clamp_window_position(
     let max_x = ox + width.saturating_sub(win_size.width) as i32;
     let max_strip_y = oy + height.saturating_sub(strip) as i32;
     let x = raw.x.clamp(ox, max_x.max(ox));
-    let strip_y = (raw.y + hidden).clamp(oy, max_strip_y.max(oy));
+    let strip_y = raw.y.saturating_add(hidden).clamp(oy, max_strip_y.max(oy));
     PhysicalPosition::new(x, strip_y - hidden)
 }
 
@@ -252,7 +221,7 @@ fn restore_custom_position(
     let area = monitor_work_area(&monitor);
     let strip = strip_height(win, size);
     let hidden = size.height.saturating_sub(strip) as i32;
-    let raw = PhysicalPosition::new(point.0, point.1 - hidden);
+    let raw = PhysicalPosition::new(point.0, point.1.saturating_sub(hidden));
     Some(clamp_window_position(raw, area, size, strip))
 }
 
@@ -287,7 +256,6 @@ pub fn move_dock(
         *last = Some(position);
     }
     DRAGGING.store(true, Ordering::Relaxed);
-    PLACE_CUSTOM.disarm();
     window
         .set_position(position)
         .map_err(|error| error.to_string())
@@ -363,7 +331,6 @@ fn finish_drag_inner(
     if let Ok(mut last) = LAST_DRAG_POSITION.lock() {
         *last = Some(position);
     }
-    PLACE_CUSTOM.disarm();
     window
         .set_position(position)
         .map_err(|error| error.to_string())?;
@@ -397,7 +364,6 @@ pub fn reposition(app: &AppHandle) {
     if let Ok(mut last) = LAST_DRAG_POSITION.lock() {
         *last = None;
     }
-    PLACE_CUSTOM.arm();
     LAST_ASSERT_MS.store(0, Ordering::Relaxed);
     apply_dock_size(app);
     enforce(app);
@@ -445,11 +411,7 @@ pub fn init(app: &AppHandle) {
             });
         }
         let _ = win.set_size(tauri::LogicalSize::new(210.0, DOCK_SIZE));
-        if should_show(app) {
-            show_if_hidden(&win);
-        } else {
-            hide_if_visible(&win);
-        }
+        apply_dock_size(app);
     }
     #[cfg(target_os = "linux")]
     shape_input(app);
@@ -466,19 +428,15 @@ pub fn init(app: &AppHandle) {
 /// application holding it — and since a space switch only moves the key
 /// window when the frontmost application changes, `Ctrl+W` and `Alt+F4`
 /// closed the application on the space the user had left.
-fn show_if_hidden(win: &WebviewWindow) {
+fn show_if_hidden(win: &WebviewWindow) -> bool {
     match win.is_visible() {
-        Ok(true) => {}
-        _ => {
-            let _ = win.show();
-        }
+        Ok(true) => false,
+        _ => win.show().is_ok(),
     }
 }
 
-/// Hides the dock only when it is actually visible, and re-arms custom
-/// placement so the next show restores the saved coordinates.
+/// Hides the dock only when it is actually visible.
 pub(crate) fn hide_if_visible(win: &WebviewWindow) {
-    PLACE_CUSTOM.on_hidden();
     if let Ok(true) = win.is_visible() {
         let _ = win.hide();
     }
@@ -563,56 +521,86 @@ pub fn ensure(app: &AppHandle) {
     apply_dock_size(app);
 }
 
-/// Parks the dock at the configured anchor position. The window size is constrained
-/// by the config (min/max 210x40) and WebKit's natural height request; the
-/// pill content is aligned so it hugs the corner regardless.
+fn should_place(
+    current: Option<PhysicalPosition<i32>>,
+    target: PhysicalPosition<i32>,
+    shown: bool,
+) -> bool {
+    // A hidden window keeps its old coordinates in `inner_position()` until
+    // the window manager maps it. After `show()`, place it even when those
+    // stale coordinates already match the target: the WM can move the newly
+    // mapped window to its default spot asynchronously. Always compare
+    // against the target afterwards too, so a late WM move is corrected on
+    // the next update instead of being skipped forever.
+    shown
+        || current.is_none_or(|p| {
+            p.x.abs_diff(target.x) > TOLERANCE || p.y.abs_diff(target.y) > TOLERANCE
+        })
+}
+
+/// Window managers can map a shown window at their default spot after
+/// `show()` returns. Re-check placement once the map has settled so saved
+/// coordinates are restored even when the WM moves the window afterwards.
+fn reassert_placement_after_show(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for delay_ms in [100u64, 250, 500] {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            let inner = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                // A retry may race a hide. It must never re-show a window
+                // or start another chain of retries.
+                if let Some(win) = window(&inner) {
+                    if should_show(&inner) && win.is_visible().unwrap_or(false) {
+                        place_dock(&inner, &win, false);
+                    }
+                }
+            });
+        }
+    });
+}
+
 fn apply_dock_size(app: &AppHandle) {
     if let Some(win) = window(app) {
         if !should_show(app) {
             hide_if_visible(&win);
             return;
         }
-        let width = current_width();
         let _ = win.set_always_on_top(true);
-        show_if_hidden(&win);
-        if DRAGGING.load(Ordering::Relaxed) {
-            return;
+        let shown = show_if_hidden(&win);
+        place_dock(app, &win, shown);
+        if shown {
+            reassert_placement_after_show(app);
         }
-        let size = window_size(&win, width);
-        let dock_position = app
-            .try_state::<crate::state::AppState>()
-            .and_then(|s| {
-                s.settings
-                    .lock()
-                    .ok()
-                    .map(|settings| settings.dock_position.clone())
-            })
-            .unwrap_or_else(|| "bottom_right".to_string());
-        let target = if dock_position == "custom" {
-            if !PLACE_CUSTOM.armed() {
-                return;
-            }
-            let saved = custom_position_path(app)
-                .and_then(|path| std::fs::read(path).ok())
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-            saved
-                .and_then(|point| restore_custom_position(&win, size, point))
-                .unwrap_or_else(|| {
-                    calculate_position(&win, size.width, size.height, "bottom_right")
-                })
-        } else {
-            calculate_position(&win, size.width, size.height, &dock_position)
-        };
-        let placed = win
-            .inner_position()
-            .ok()
-            .map(|p| (p.x - target.x).abs() <= TOLERANCE && (p.y - target.y).abs() <= TOLERANCE)
-            .unwrap_or(false);
-        if !placed {
-            let _ = win.set_position(target);
-        } else if dock_position == "custom" {
-            PLACE_CUSTOM.disarm();
-        }
+    }
+}
+
+fn place_dock(app: &AppHandle, win: &WebviewWindow, shown: bool) {
+    if DRAGGING.load(Ordering::Relaxed) {
+        return;
+    }
+    let size = window_size(win, current_width());
+    let dock_position = app
+        .try_state::<crate::state::AppState>()
+        .and_then(|s| {
+            s.settings
+                .lock()
+                .ok()
+                .map(|settings| settings.dock_position.clone())
+        })
+        .unwrap_or_else(|| "bottom_right".to_string());
+    let target = if dock_position == "custom" {
+        let saved = custom_position_path(app)
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        saved
+            .and_then(|point| restore_custom_position(win, size, point))
+            .unwrap_or_else(|| calculate_position(win, size.width, size.height, "bottom_right"))
+    } else {
+        calculate_position(win, size.width, size.height, &dock_position)
+    };
+    if should_place(win.inner_position().ok(), target, shown) {
+        let _ = win.set_position(target);
     }
 }
 
@@ -759,17 +747,36 @@ mod tests {
     }
 
     #[test]
-    fn hiding_custom_dock_rearms_placement() {
-        let placement = CustomPlacement::new();
-        assert!(placement.armed());
-        placement.disarm();
-        assert!(!placement.armed());
+    fn showing_hidden_dock_reapplies_saved_position_with_stale_coordinates() {
+        let target = PhysicalPosition::new(1609, 160);
+        // `inner_position()` can still report the hidden window's old (saved)
+        // coordinates right after show(), then the WM maps it at its default
+        // spot. A show must always issue the placement.
+        assert!(should_place(Some(target), target, true));
+        assert!(!should_place(Some(target), target, false));
+    }
 
-        // `while_dictating` hides the dock between sessions. Showing it again
-        // at the OS default origin must restore the saved position instead of
-        // taking the settled-placement shortcut.
-        placement.on_hidden();
-        assert!(placement.armed());
+    #[test]
+    fn extreme_saved_coordinates_do_not_overflow_drift_checks() {
+        let current = PhysicalPosition::new(-10, -10);
+        let target = PhysicalPosition::new(i32::MAX, 0);
+        assert!(should_place(Some(current), target, false));
+    }
+
+    #[test]
+    fn dock_position_drift_is_corrected_after_placement() {
+        let target = PhysicalPosition::new(1609, 160);
+        assert!(!should_place(
+            Some(PhysicalPosition::new(1610, 162)),
+            target,
+            false
+        ));
+        assert!(should_place(
+            Some(PhysicalPosition::new(0, 0)),
+            target,
+            false
+        ));
+        assert!(should_place(None, target, false));
     }
 
     #[test]

@@ -47,10 +47,7 @@ pub(crate) fn output_of(program: &str, args: &[&str]) -> Option<String> {
                 if !status.success() {
                     return None;
                 }
-                return receiver
-                    .recv_timeout(Duration::from_secs(1))
-                    .ok()
-                    .flatten();
+                return receiver.recv_timeout(Duration::from_secs(1)).ok().flatten();
             }
             Ok(None) if started.elapsed() < HELPER_TIMEOUT => {
                 std::thread::sleep(Duration::from_millis(10));

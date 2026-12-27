@@ -658,7 +658,10 @@ mod tests {
         let dvorak = |letter| (letter == 'v').then_some(52);
         assert_eq!(layout_code_with(("v", uinput::KEY_V), dvorak), 52);
         // An unknown layout, or one without the letter, keeps QWERTY.
-        assert_eq!(layout_code_with(("z", uinput::KEY_Z), |_| None), uinput::KEY_Z);
+        assert_eq!(
+            layout_code_with(("z", uinput::KEY_Z), |_| None),
+            uinput::KEY_Z
+        );
         // Named keys never consult the layout.
         for key in [
             ("Return", uinput::KEY_ENTER),

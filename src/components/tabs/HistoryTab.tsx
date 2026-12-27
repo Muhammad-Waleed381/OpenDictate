@@ -51,9 +51,10 @@ function formatDate(value: string): string {
 function formatDuration(ms: number): string {
   if (!ms || ms <= 0) return "< 1s";
   const sec = ms / 1000;
-  if (sec < 60) return `${sec.toFixed(1)}s`;
-  const mins = Math.floor(sec / 60);
-  const remSec = Math.round(sec % 60);
+  if (ms < 59_950) return `${sec.toFixed(1)}s`;
+  const rounded = Math.round(sec);
+  const mins = Math.floor(rounded / 60);
+  const remSec = rounded % 60;
   return `${mins}m ${remSec}s`;
 }
 
@@ -145,7 +146,7 @@ const HistoryRow = memo(function HistoryRow({
       </TableCell>
       <TableCell className="text-right text-[13px] tabular-nums whitespace-nowrap">
         {wpm ? (
-          <span title={`${(wpm / 40).toFixed(1)}× faster than typing`}>{wpm} WPM</span>
+          <span title={`${(wpm / 40).toFixed(1)}× typing speed`}>{wpm} WPM</span>
         ) : (
           <span className="text-muted-foreground">—</span>
         )}
@@ -211,10 +212,10 @@ function LearnWords({
   const add = async () => {
     setSaving(true);
     try {
-      for (const word of picked) await api.addDictionaryWord(word);
-      toast.success(
-        picked.size === 1 ? `Added "${[...picked][0]}" to your Dictionary` : `Added ${picked.size} words to your Dictionary`,
-      );
+      const added = await api.addDictionaryWords(picked);
+      if (!added) toast.info("These words are already in your Dictionary");
+      else if (picked.size === 1) toast.success(`Added "${[...picked][0]}" to your Dictionary`);
+      else toast.success(`Added ${added} word${added === 1 ? "" : "s"} to your Dictionary`);
       await useStore.getState().refreshAll();
       onDone();
     } catch (e) {
@@ -287,7 +288,7 @@ function ReprocessDialog({
   }, [entry]);
   // Another streaming model would have to replace the one in use.
   const choices = catalog.filter(
-    (m) => m.kind === "stt" && m.installed && !m.streaming && m.id !== current,
+    (m) => m.kind === "stt" && m.installed && m.available && !m.streaming && m.id !== current,
   );
   const label =
     model === CURRENT_MODEL
@@ -365,7 +366,12 @@ export function HistoryTab() {
   const [older, setOlder] = useState<api.HistoryEntry[]>([]);
   const [olderDone, setOlderDone] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [results, setResults] = useState<{ query: string; entries: api.HistoryEntry[] } | null>(null);
+  const [results, setResults] = useState<{
+    query: string;
+    entries: api.HistoryEntry[];
+    done: boolean;
+    loading: boolean;
+  } | null>(null);
   const [searchRun, setSearchRun] = useState(0);
   const [learn, setLearn] = useState<string[] | null>(null);
   const [exported, setExported] = useState<string | null>(null);
@@ -407,9 +413,11 @@ export function HistoryTab() {
       api
         .searchHistory(trimmedQuery)
         .then((entries) => {
-          if (current) setResults({ query: trimmedQuery, entries });
+          if (current) setResults({ query: trimmedQuery, entries, done: entries.length < PAGE, loading: false });
         })
-        .catch(() => {});
+        .catch((error) => {
+          if (current) toast.error(`Could not search history: ${String(error)}`);
+        });
     }, 200);
     return () => {
       current = false;
@@ -423,6 +431,29 @@ export function HistoryTab() {
     const q = trimmedQuery.toLowerCase();
     return loaded.filter((entry) => entry.text.toLowerCase().includes(q));
   }, [loaded, trimmedQuery, results]);
+
+  const matches = results?.query === trimmedQuery ? results : null;
+  const showOlderMatches = async () => {
+    if (!matches || matches.done || matches.loading) return;
+    const beforeId = matches.entries[matches.entries.length - 1]?.id;
+    if (beforeId === undefined) return;
+    const pending = { ...matches, loading: true };
+    setResults(pending);
+    try {
+      const page = await api.searchHistory(matches.query, beforeId);
+      // A different query, edit or new dictation can replace this result
+      // while the older page is in flight.
+      setResults((current) => current !== pending ? current : {
+        query: matches.query,
+        entries: [...matches.entries, ...page],
+        done: page.length < PAGE,
+        loading: false,
+      });
+    } catch (error) {
+      setResults((current) => current === pending ? matches : current);
+      toast.error(String(error));
+    }
+  };
 
   const canShowOlder = !trimmedQuery && history.length >= PAGE && !olderDone;
   const showOlder = async () => {
@@ -446,6 +477,7 @@ export function HistoryTab() {
   // Keeps entries shown outside the newest page in step with an edit or delete.
   const afterChange = useCallback((change: (entries: api.HistoryEntry[]) => api.HistoryEntry[]) => {
     setOlder(change);
+    setResults((current) => current && { ...current, entries: change(current.entries), loading: false });
     setSearchRun((n) => n + 1);
   }, []);
 
@@ -492,6 +524,52 @@ export function HistoryTab() {
     });
   }, []);
 
+  const [playingId, setPlayingId] = useState<number | null>(null);
+  const player = useRef<{ audio: HTMLAudioElement; url: string } | null>(null);
+  const playRequest = useRef<{ id: number } | null>(null);
+  const stopPlaying = useCallback(() => {
+    playRequest.current = null;
+    if (player.current) {
+      player.current.audio.onended = null;
+      player.current.audio.pause();
+      URL.revokeObjectURL(player.current.url);
+      player.current = null;
+    }
+    setPlayingId(null);
+  }, []);
+  useEffect(() => stopPlaying, [stopPlaying]);
+
+  const handlePlay = useCallback(
+    async (id: number) => {
+      const same = playingId === id;
+      stopPlaying();
+      if (same) return;
+      const request = { id };
+      playRequest.current = request;
+      try {
+        const bytes = await api.getHistoryAudio(id);
+        if (playRequest.current !== request) return;
+        const url = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+        const audio = new Audio(url);
+        player.current = { audio, url };
+        audio.onended = stopPlaying;
+        setPlayingId(id);
+        await audio.play();
+      } catch (e) {
+        if (playRequest.current !== request) return;
+        stopPlaying();
+        toast.error(`Could not play the recording: ${String(e)}`);
+      }
+    },
+    [playingId, stopPlaying],
+  );
+
+  const removeDeleted = useCallback((deleted: Set<number>) => {
+    if (playRequest.current && deleted.has(playRequest.current.id)) stopPlaying();
+    setSelectedIds((prev) => new Set([...prev].filter((id) => !deleted.has(id))));
+    afterChange((entries) => entries.filter((entry) => !deleted.has(entry.id)));
+  }, [afterChange, stopPlaying]);
+
   const handleBulkDelete = async () => {
     const count = selectedIds.size;
     if (count === 0) return;
@@ -506,17 +584,21 @@ export function HistoryTab() {
       destructive: true,
     });
     if (!ok) return;
+    const deleted = new Set<number>();
     try {
       for (const id of selectedIds) {
         await api.deleteHistory(id);
+        deleted.add(id);
+        if (playRequest.current?.id === id) stopPlaying();
       }
-      const deleted = new Set(selectedIds);
-      setSelectedIds(new Set());
-      afterChange((entries) => entries.filter((entry) => !deleted.has(entry.id)));
       toast.success(`Deleted ${count} entries`);
-      await useStore.getState().refreshAll();
     } catch (e) {
-      toast.error(String(e));
+      toast.error(`Deleted ${deleted.size} of ${count} entries. ${String(e)}`);
+    } finally {
+      if (deleted.size > 0) {
+        removeDeleted(deleted);
+        await useStore.getState().refreshAll();
+      }
     }
   };
 
@@ -549,44 +631,6 @@ export function HistoryTab() {
     }
   }, []);
 
-  const [playingId, setPlayingId] = useState<number | null>(null);
-  const player = useRef<{ audio: HTMLAudioElement; url: string } | null>(null);
-  const playRequest = useRef(0);
-  const stopPlaying = useCallback(() => {
-    playRequest.current += 1;
-    if (player.current) {
-      player.current.audio.pause();
-      URL.revokeObjectURL(player.current.url);
-      player.current = null;
-    }
-    setPlayingId(null);
-  }, []);
-  useEffect(() => stopPlaying, [stopPlaying]);
-
-  const handlePlay = useCallback(
-    async (id: number) => {
-      const same = playingId === id;
-      stopPlaying();
-      if (same) return;
-      const request = playRequest.current;
-      try {
-        const bytes = await api.getHistoryAudio(id);
-        if (playRequest.current !== request) return;
-        const url = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
-        const audio = new Audio(url);
-        player.current = { audio, url };
-        audio.onended = stopPlaying;
-        setPlayingId(id);
-        await audio.play();
-      } catch (e) {
-        if (playRequest.current !== request) return;
-        stopPlaying();
-        toast.error(`Could not play the recording: ${String(e)}`);
-      }
-    },
-    [playingId, stopPlaying],
-  );
-
   const [reprocessing, setReprocessing] = useState<api.HistoryEntry | null>(null);
   const handleReprocessed = useCallback(
     (id: number, text: string) => {
@@ -615,18 +659,13 @@ export function HistoryTab() {
     if (!ok) return;
     try {
       await api.deleteHistory(id);
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-      afterChange((entries) => entries.filter((entry) => entry.id !== id));
+      removeDeleted(new Set([id]));
       toast.success("Deleted");
       await useStore.getState().refreshAll();
     } catch (e) {
       toast.error(String(e));
     }
-  }, [afterChange]);
+  }, [removeDeleted]);
 
   const [editOriginal, setEditOriginal] = useState("");
   const beginEdit = useCallback((entry: api.HistoryEntry) => {
@@ -664,6 +703,10 @@ export function HistoryTab() {
     if (!ok) return;
     try {
       await api.clearHistory();
+      stopPlaying();
+      setResults(null);
+      setLearn(null);
+      setEditingId(null);
       setSelectedIds(new Set());
       olderRequest.current += 1;
       setOlder([]);
@@ -826,10 +869,10 @@ export function HistoryTab() {
             </TableBody>
           </Table>
           {moreToDraw && <div ref={listEnd} aria-hidden className="h-px" />}
-          {trimmedQuery && results?.query === trimmedQuery && results.entries.length >= PAGE && (
-            <p className="text-center text-xs text-muted-foreground">
-              Showing the newest {PAGE} matches. Add words to narrow the search.
-            </p>
+          {matches && !matches.done && !moreToDraw && (
+            <Button variant="outline" className="self-center" disabled={matches.loading} onClick={showOlderMatches}>
+              {matches.loading ? "Loading…" : "Show older matches"}
+            </Button>
           )}
           {canShowOlder && !moreToDraw && (
             <Button variant="outline" className="self-center" disabled={loadingOlder} onClick={showOlder}>
