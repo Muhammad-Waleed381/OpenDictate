@@ -14,15 +14,15 @@ mod hotkey;
 mod inject;
 #[cfg(target_os = "linux")]
 mod keymap;
-mod recording_queue;
 mod media;
 mod notify;
+mod recording_queue;
 mod recordings;
 mod session;
 mod state;
 mod tray;
-mod update;
 pub mod tray_icon;
+mod update;
 
 use std::sync::{Arc, Mutex};
 

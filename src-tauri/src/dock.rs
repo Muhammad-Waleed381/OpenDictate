@@ -763,8 +763,16 @@ mod tests {
     #[test]
     fn dock_position_drift_is_corrected_after_placement() {
         let target = PhysicalPosition::new(1609, 160);
-        assert!(!should_place(Some(PhysicalPosition::new(1610, 162)), target, false));
-        assert!(should_place(Some(PhysicalPosition::new(0, 0)), target, false));
+        assert!(!should_place(
+            Some(PhysicalPosition::new(1610, 162)),
+            target,
+            false
+        ));
+        assert!(should_place(
+            Some(PhysicalPosition::new(0, 0)),
+            target,
+            false
+        ));
         assert!(should_place(None, target, false));
     }
 

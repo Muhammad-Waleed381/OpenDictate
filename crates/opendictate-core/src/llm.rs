@@ -63,8 +63,14 @@ const ASSET: Option<Asset> = Some(Asset {
     size: 13_681_975,
 });
 #[cfg(not(any(
-    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")),
-    all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    all(
+        target_os = "macos",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
 )))]
 const ASSET: Option<Asset> = None;
@@ -132,13 +138,21 @@ pub fn install_runtime(
         if is_cancelled() {
             return Err(models::cancelled_error());
         }
-        install_from_archive(&archive, &staging, asset.name.ends_with(".zip"), &runtime_dir())
+        install_from_archive(
+            &archive,
+            &staging,
+            asset.name.ends_with(".zip"),
+            &runtime_dir(),
+        )
     })();
     let _ = std::fs::remove_file(&archive);
     let _ = std::fs::remove_dir_all(&staging);
     result?;
     remove_other_builds(&base);
-    log::info!("installed llama-server {BUILD} -> {}", runtime_dir().display());
+    log::info!(
+        "installed llama-server {BUILD} -> {}",
+        runtime_dir().display()
+    );
     Ok(())
 }
 
@@ -153,7 +167,10 @@ fn install_from_archive(archive: &Path, staging: &Path, zip: bool, live: &Path) 
         .iter()
         .find(|path| path.file_name().is_some_and(|name| name == SERVER_EXE))
         .ok_or_else(|| {
-            CoreError::Download(format!("{SERVER_EXE} is missing from {}", archive.display()))
+            CoreError::Download(format!(
+                "{SERVER_EXE} is missing from {}",
+                archive.display()
+            ))
         })?;
     let folder = exe.parent().unwrap_or(staging);
     if live.exists() {
@@ -331,7 +348,10 @@ fn start(model_id: &str) -> Result<Server> {
         .stdout(Stdio::from(log.try_clone().map_err(CoreError::Io)?))
         .stderr(Stdio::from(log));
     hide_window(&mut command);
-    log::info!("starting llama-server with {} on port {port}", model.display());
+    log::info!(
+        "starting llama-server with {} on port {port}",
+        model.display()
+    );
     let child = command
         .spawn()
         .map_err(|e| fail(format!("could not start llama-server: {e}")))?;
@@ -548,7 +568,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(live.join(SERVER_EXE)).unwrap().permissions().mode();
+            let mode = std::fs::metadata(live.join(SERVER_EXE))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o111, 0o111, "the server must stay executable");
         }
         let _ = std::fs::remove_dir_all(&dir);

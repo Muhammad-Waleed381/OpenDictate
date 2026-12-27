@@ -526,7 +526,10 @@ impl AudioRecorder {
         self.release_stream();
         // Only after the stream is gone: the headset's source goes with it.
         #[cfg(target_os = "linux")]
-        self.headset.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.headset
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         *self.started_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.state.store(STATE_IDLE, Ordering::SeqCst);
         Ok(())
@@ -656,7 +659,11 @@ struct Resampler {
 impl Resampler {
     fn new(from: u32, to: u32) -> Self {
         let step = from as f64 / to as f64;
-        let taps = if step > 1.0 { low_pass_taps(step) } else { Vec::new() };
+        let taps = if step > 1.0 {
+            low_pass_taps(step)
+        } else {
+            Vec::new()
+        };
         Self {
             step,
             position: 0.0,
@@ -775,7 +782,11 @@ mod tests {
     fn resampling_keeps_speech_and_removes_what_would_alias() {
         let mut keep = Resampler::new(48_000, 16_000);
         let speech = keep.process(&tone(1_000.0, 48_000, 1.0));
-        assert!((rms(&speech[200..]) - 0.707).abs() < 0.02, "{}", rms(&speech[200..]));
+        assert!(
+            (rms(&speech[200..]) - 0.707).abs() < 0.02,
+            "{}",
+            rms(&speech[200..])
+        );
         let mut remove = Resampler::new(48_000, 16_000);
         let sibilant = remove.process(&tone(12_000.0, 48_000, 1.0));
         assert!(rms(&sibilant[200..]) < 0.02, "{}", rms(&sibilant[200..]));
@@ -787,7 +798,10 @@ mod tests {
         let whole = Resampler::new(44_100, 16_000).process(&input);
         for size in [80, 256, 1024] {
             let mut resampler = Resampler::new(44_100, 16_000);
-            let parts: Vec<f32> = input.chunks(size).flat_map(|c| resampler.process(c)).collect();
+            let parts: Vec<f32> = input
+                .chunks(size)
+                .flat_map(|c| resampler.process(c))
+                .collect();
             assert_eq!(parts.len(), whole.len(), "buffer {size}");
             for (a, b) in parts.iter().zip(&whole) {
                 assert!((a - b).abs() < 1e-3, "buffer {size}");
@@ -797,9 +811,15 @@ mod tests {
 
     #[test]
     fn upsampling_and_matching_rates_keep_the_expected_length() {
-        assert_eq!(Resampler::new(16_000, 16_000).process(&[0.1, 0.2]), vec![0.1, 0.2]);
+        assert_eq!(
+            Resampler::new(16_000, 16_000).process(&[0.1, 0.2]),
+            vec![0.1, 0.2]
+        );
         let mut up = Resampler::new(8_000, 16_000);
-        let total: usize = tone(200.0, 8_000, 1.0).chunks(80).map(|c| up.process(c).len()).sum();
+        let total: usize = tone(200.0, 8_000, 1.0)
+            .chunks(80)
+            .map(|c| up.process(c).len())
+            .sum();
         assert!((total as i64 - 16_000).abs() <= 2, "{total}");
     }
 
@@ -910,14 +930,20 @@ mod tests {
     fn take_front_at_quiet_cuts_in_the_pause_and_keeps_the_rest() {
         let recorder = AudioRecorder::new();
         // 10 s of speech-like noise with a pause from 8.5 s to 8.7 s.
-        let mut audio: Vec<f32> = (0..160_000).map(|i| ((i * 7919) % 200) as f32 / 400.0).collect();
+        let mut audio: Vec<f32> = (0..160_000)
+            .map(|i| ((i * 7919) % 200) as f32 / 400.0)
+            .collect();
         audio[136_000..139_200].fill(0.0);
         recorder.buffer.lock().unwrap().push(&audio);
         let mut watermark = 0u64;
 
         assert!(recorder.take_front_at_quiet(200_000).is_empty());
         let front = recorder.take_front_at_quiet(160_000);
-        assert!((136_000..=139_200).contains(&front.len()), "cut at {}", front.len());
+        assert!(
+            (136_000..=139_200).contains(&front.len()),
+            "cut at {}",
+            front.len()
+        );
         assert_eq!(front[..], audio[..front.len()]);
         // The rest stays buffered, and absolute watermarks still line up.
         assert_eq!(recorder.buffered_samples(), audio.len() - front.len());
@@ -1071,7 +1097,10 @@ mod tests {
         assert!(recorder.start_pulse("opendictate-missing-source").is_err());
         assert!(!recorder.is_recording());
         assert_eq!(recorder.state.load(Ordering::SeqCst), STATE_IDLE);
-        assert!(matches!(*recorder.stream.0.lock().unwrap(), CaptureHandle::None));
+        assert!(matches!(
+            *recorder.stream.0.lock().unwrap(),
+            CaptureHandle::None
+        ));
         assert!(recorder.capture_error().is_some());
         // The default-device start that follows begins from a clean state.
         assert!(recorder.prepare_start().is_ok());

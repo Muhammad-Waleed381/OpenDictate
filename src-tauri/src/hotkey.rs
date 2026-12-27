@@ -187,7 +187,10 @@ fn register_os_shortcut(app: &AppHandle, key: &str) -> Result<(), String> {
             if hold {
                 let active = app
                     .try_state::<AppState>()
-                    .map(|s| s.user_dictation_active.load(std::sync::atomic::Ordering::SeqCst))
+                    .map(|s| {
+                        s.user_dictation_active
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                    })
                     .unwrap_or(false);
                 let now = std::time::Instant::now();
                 let Ok(mut press) = HOLD_PRESS.lock() else {

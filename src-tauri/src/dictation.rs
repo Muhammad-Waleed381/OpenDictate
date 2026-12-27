@@ -14,7 +14,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::recording_queue::RecordingQueue;
 use crate::session::{submit_after_insert, NoiseGate, SpeechBuffer, WorkToken};
-use crate::state::{AppState, HistoryChange, HistoryEntry, KeptAudio, StreamingPipe, TranscriptResult};
+use crate::state::{
+    AppState, HistoryChange, HistoryEntry, KeptAudio, StreamingPipe, TranscriptResult,
+};
 use crate::{db, dock, inject, notify};
 
 const MAX_OFFLINE_SAMPLES: usize = 110 * 16_000;
@@ -166,7 +168,9 @@ fn hand_off_long_part(app: &AppHandle, state: &AppState, token: WorkToken) -> Re
     if recording.worker.is_finished() {
         return Err("the transcription worker stopped".into());
     }
-    let part = state.recorder.take_front_at_quiet(LONG_RECORDING_PART_SAMPLES);
+    let part = state
+        .recorder
+        .take_front_at_quiet(LONG_RECORDING_PART_SAMPLES);
     if part.is_empty() {
         return Ok(());
     }
@@ -424,7 +428,12 @@ pub fn start(app: &AppHandle, state: &AppState, test: bool) -> Result<(), String
     if !test {
         notify::notify("Dictation on", "Recording — use your hotkey to stop");
         play_sound(state, crate::audio::SoundEvent::Listening);
-        if state.settings.lock().map(|s| s.pause_media).unwrap_or(false) {
+        if state
+            .settings
+            .lock()
+            .map(|s| s.pause_media)
+            .unwrap_or(false)
+        {
             crate::media::pause();
         }
         let worker_app = app.clone();
@@ -532,7 +541,11 @@ fn begin_stop_session(
         .lock()
         .map_err(|e| e.to_string())?
         .take();
-    pending.long = state.long_recording.lock().map_err(|e| e.to_string())?.take();
+    pending.long = state
+        .long_recording
+        .lock()
+        .map_err(|e| e.to_string())?
+        .take();
     let handsfree = state.handsfree_active.load(Ordering::SeqCst);
     pending.audio = Some(if let Some(pipe) = pending.pipe.as_mut() {
         // Join the capture producer before its final unread tail. Handsfree
@@ -678,14 +691,13 @@ pub fn cancel(app: &AppHandle, state: &AppState) -> Result<(), String> {
     *state.caption_stream.lock().map_err(|e| e.to_string())? = None;
     *state.continuous_queue.lock().map_err(|e| e.to_string())? = None;
     *state.long_recording.lock().map_err(|e| e.to_string())? = None;
-    let capture_result = if state.handsfree_active.load(Ordering::SeqCst)
-        && state.recorder.is_recording()
-    {
-        state.recorder.clear_buffer();
-        Ok(())
-    } else {
-        cancel_capture(state)
-    };
+    let capture_result =
+        if state.handsfree_active.load(Ordering::SeqCst) && state.recorder.is_recording() {
+            state.recorder.clear_buffer();
+            Ok(())
+        } else {
+            cancel_capture(state)
+        };
     // State is already cleared; finish the UI/media handoff even if stopping
     // the capture device failed, or the app would look stuck in recording.
     crate::media::resume_paused();
@@ -1382,14 +1394,18 @@ fn finish_long_recording(
         // A transcript with gaps may change the meaning of a voice command.
         // Keep it in History for review without inserting or executing it.
         let recovered_text = !parts.text.is_empty();
-        let history_id = insert_history_entry(app, state, HistoryEntry {
-            id: 0,
-            text: parts.text,
-            created_at: db::now_timestamp(),
-            duration_ms: parts.duration_ms,
-            source: "hotkey".into(),
-            has_audio: false,
-        })?;
+        let history_id = insert_history_entry(
+            app,
+            state,
+            HistoryEntry {
+                id: 0,
+                text: parts.text,
+                created_at: db::now_timestamp(),
+                duration_ms: parts.duration_ms,
+                source: "hotkey".into(),
+                has_audio: false,
+            },
+        )?;
         let kept_audio = parts.audio.is_some_and(|audio| {
             match save_history_audio(app, state, history_id, KeptAudio::Long(audio)) {
                 Ok(kept) => kept,
@@ -1851,18 +1867,19 @@ fn edit_selection(
     };
     dock::set_caption(app, Some("Editing the selection…"));
     let config = polish_config(state, None, None, None);
-    let edited = match config.map(|c| opendictate_core::text::edit_text(&selection, instruction, &c)) {
-        Some(Ok(edited)) => edited,
-        Some(Err(error)) => {
-            let _commit = state.sessions.commit_guard(token)?;
-            notify::notify("Selection not changed", &error.to_string());
-            if finish {
-                restore_dock(app, state);
+    let edited =
+        match config.map(|c| opendictate_core::text::edit_text(&selection, instruction, &c)) {
+            Some(Ok(edited)) => edited,
+            Some(Err(error)) => {
+                let _commit = state.sessions.commit_guard(token)?;
+                notify::notify("Selection not changed", &error.to_string());
+                if finish {
+                    restore_dock(app, state);
+                }
+                return Ok(Some(String::new()));
             }
-            return Ok(Some(String::new()));
-        }
-        None => return Ok(None),
-    };
+            None => return Ok(None),
+        };
     ensure_current(state, token)?;
     // The selection is still selected: the paste replaces it.
     commit_text(app, state, &edited, duration_ms, token, continuous, finish)?;
@@ -2174,7 +2191,10 @@ fn handle_voice_action_or_snippet(
         if result.is_none() {
             notify::notify(
                 "Snippet not found",
-                &format!("No snippet named \"{}\". Inserted your words as text.", snippet.name),
+                &format!(
+                    "No snippet named \"{}\". Inserted your words as text.",
+                    snippet.name
+                ),
             );
         }
         return Ok(result);
@@ -3007,7 +3027,13 @@ mod session_regressions {
 
     #[test]
     fn terminal_app_names_include_modern_terminal_ids() {
-        for name in ["kgx", "org.gnome.Console", "WindowsTerminal", "pwsh", "Alacritty"] {
+        for name in [
+            "kgx",
+            "org.gnome.Console",
+            "WindowsTerminal",
+            "pwsh",
+            "Alacritty",
+        ] {
             assert!(inject::is_terminal_app_name(name), "{name}");
         }
         assert!(!inject::is_terminal_app_name("Code"));
@@ -3204,7 +3230,9 @@ mod session_regressions {
             long_recording: Arc::new(std::sync::Mutex::new(None)),
             recorder: Arc::new(opendictate_core::audio::capture::AudioRecorder::new()),
             test_mode: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            db: Arc::new(std::sync::Mutex::new(rusqlite::Connection::open_in_memory().unwrap())),
+            db: Arc::new(std::sync::Mutex::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            )),
             settings: Arc::new(std::sync::Mutex::new(crate::state::Settings {
                 stt_model: "nonexistent-model-id".into(),
                 ..Default::default()

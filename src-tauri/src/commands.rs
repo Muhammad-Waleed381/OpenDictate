@@ -452,9 +452,11 @@ pub async fn cancel_recording(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn is_recording(app: AppHandle) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || dictation::recording_status(&app.state::<AppState>()))
-        .await
-        .map_err(|e| format!("recording status worker failed: {e}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        dictation::recording_status(&app.state::<AppState>())
+    })
+    .await
+    .map_err(|e| format!("recording status worker failed: {e}"))
 }
 
 fn current_gpu_mode(state: &AppState) -> String {
@@ -505,7 +507,10 @@ fn patched_settings(
     }
     if let Some(gpu) = settings.gpu {
         let gpu = gpu.trim().to_lowercase();
-        if !matches!(gpu.as_str(), "" | "off" | "auto" | "cuda" | "coreml" | "vulkan") {
+        if !matches!(
+            gpu.as_str(),
+            "" | "off" | "auto" | "cuda" | "coreml" | "vulkan"
+        ) {
             return Err("gpu must be one of: off, auto, cuda, coreml, vulkan".into());
         }
         if !gpu.is_empty() {
@@ -607,7 +612,10 @@ fn patched_settings(
         current.builtin_polish_model = model;
     }
     if let Some(provider) = settings.polish_provider {
-        if !matches!(provider.as_str(), "off" | "groq" | "local_server" | "built_in") {
+        if !matches!(
+            provider.as_str(),
+            "off" | "groq" | "local_server" | "built_in"
+        ) {
             return Err("unsupported polish provider".into());
         }
         current.polish_provider = provider;
@@ -653,10 +661,7 @@ fn patched_settings(
         current.keep_audio = value;
     }
     if let Some(visibility) = settings.dock_visibility {
-        if matches!(
-            visibility.as_str(),
-            "always" | "while_dictating" | "never"
-        ) {
+        if matches!(visibility.as_str(), "always" | "while_dictating" | "never") {
             current.dock_visibility = visibility;
         }
     }
@@ -737,11 +742,13 @@ fn validate_hotkey(hotkey: &str) -> Result<(), String> {
     match function_key {
         Some(13..=24) => Ok(()),
         Some(_) if strong_modifier || shift => Ok(()),
-        Some(_) => Err(format!("{} needs a modifier such as Ctrl or Alt", key.to_uppercase())),
+        Some(_) => Err(format!(
+            "{} needs a modifier such as Ctrl or Alt",
+            key.to_uppercase()
+        )),
         None if strong_modifier => Ok(()),
         None if shift => Err(
-            "Shift alone would trigger while typing. Add Ctrl, Alt or Super to the hotkey."
-                .into(),
+            "Shift alone would trigger while typing. Add Ctrl, Alt or Super to the hotkey.".into(),
         ),
         None => Err("the hotkey needs a modifier such as Ctrl or Alt".into()),
     }
@@ -822,9 +829,8 @@ fn apply_settings_with(
         return Err("stop the active recording before changing microphones".into());
     }
     let handsfree_running = state.handsfree_active.load(Ordering::SeqCst);
-    let restart_handsfree = handsfree_running
-        && (mic_changed
-            || previous.wake_words != next.wake_words);
+    let restart_handsfree =
+        handsfree_running && (mic_changed || previous.wake_words != next.wake_words);
     // A hotkey that failed at startup has no binding yet. Every save retries
     // it, but only a change of the hotkey itself (or the user re-picking it)
     // may fail the save: otherwise one unavailable key would block every
@@ -1057,8 +1063,14 @@ mod settings_session_tests {
         assert_eq!(hotkey_step(key, key, None, false), HotkeyStep::Retry);
         // Picking it again, or a new key, must report a failure.
         assert_eq!(hotkey_step(key, key, None, true), HotkeyStep::Register);
-        assert_eq!(hotkey_step(key, "ctrl+k", Some(key), false), HotkeyStep::Register);
-        assert_eq!(hotkey_step(key, "ctrl+k", None, false), HotkeyStep::Register);
+        assert_eq!(
+            hotkey_step(key, "ctrl+k", Some(key), false),
+            HotkeyStep::Register
+        );
+        assert_eq!(
+            hotkey_step(key, "ctrl+k", None, false),
+            HotkeyStep::Register
+        );
     }
 
     #[test]
@@ -1089,7 +1101,17 @@ mod settings_session_tests {
         ] {
             assert!(validate_hotkey(ok).is_ok(), "{ok} should be accepted");
         }
-        for bad in ["", "  ", "shift+a", "shift+space", "a", "space", "f5", "ctrl+alt", "shift"] {
+        for bad in [
+            "",
+            "  ",
+            "shift+a",
+            "shift+space",
+            "a",
+            "space",
+            "f5",
+            "ctrl+alt",
+            "shift",
+        ] {
             assert!(validate_hotkey(bad).is_err(), "{bad} should be rejected");
         }
         assert!(patched_settings(
@@ -1271,7 +1293,11 @@ pub async fn reprocess_history(
 /// The application the last dictation went into, for naming it in a mode.
 #[tauri::command]
 pub fn last_active_app(state: State<AppState>) -> Option<opendictate_core::text::ActiveApp> {
-    state.last_active_app.lock().ok().and_then(|app| app.clone())
+    state
+        .last_active_app
+        .lock()
+        .ok()
+        .and_then(|app| app.clone())
 }
 
 /// The focused application after `delay_ms`, so the user can switch to it
@@ -1295,7 +1321,8 @@ pub fn get_history_before(
     state: State<AppState>,
 ) -> Result<Vec<crate::state::HistoryEntry>, String> {
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let entries = db::get_history_before(&conn, before_id, HISTORY_PAGE).map_err(|e| e.to_string())?;
+    let entries =
+        db::get_history_before(&conn, before_id, HISTORY_PAGE).map_err(|e| e.to_string())?;
     drop(conn);
     Ok(with_audio(&state, entries))
 }

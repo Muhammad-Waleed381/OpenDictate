@@ -368,7 +368,10 @@ fn keeps_the_words(dictated: &str, polished: &str) -> bool {
         return false;
     }
     let known: std::collections::HashSet<&str> = dictated.iter().map(String::as_str).collect();
-    let kept = polished.iter().filter(|w| known.contains(w.as_str())).count();
+    let kept = polished
+        .iter()
+        .filter(|w| known.contains(w.as_str()))
+        .count();
     kept * 2 >= polished.len()
 }
 
@@ -568,8 +571,12 @@ mod tests {
         assert!(prompt.system.starts_with(CUSTOM_PROMPT_INTRO));
         assert!(!prompt.keep_words);
         assert!(prompt.user.contains("Application: Thunderbird"));
-        assert!(prompt.user.contains("\"\"\"\nCan we meet on Friday?\n\"\"\""));
-        assert!(prompt.user.ends_with("Dictation:\n\"\"\"\num yes friday works\n\"\"\""));
+        assert!(prompt
+            .user
+            .contains("\"\"\"\nCan we meet on Friday?\n\"\"\""));
+        assert!(prompt
+            .user
+            .ends_with("Dictation:\n\"\"\"\num yes friday works\n\"\"\""));
     }
 
     #[test]

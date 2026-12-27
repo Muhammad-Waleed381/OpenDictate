@@ -21,7 +21,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Muhammad-Waleed381/OpenDictate/releases/latest";
-const LATEST_RELEASE_PAGE: &str = "https://github.com/Muhammad-Waleed381/OpenDictate/releases/latest";
+const LATEST_RELEASE_PAGE: &str =
+    "https://github.com/Muhammad-Waleed381/OpenDictate/releases/latest";
 const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Installers are only fetched from this repository's release downloads.
 const DOWNLOAD_PREFIX: &str =
@@ -185,7 +186,10 @@ fn fetch_latest_release() -> Result<LatestRelease, String> {
     agent
         .get(LATEST_RELEASE_API)
         // GitHub rejects requests without a User-Agent.
-        .header("User-Agent", concat!("OpenDictate/", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            concat!("OpenDictate/", env!("CARGO_PKG_VERSION")),
+        )
         .header("Accept", "application/vnd.github+json")
         .call()
         .map_err(|e| format!("could not reach GitHub: {e}"))?
@@ -262,11 +266,15 @@ fn download_verified(
         .new_agent();
     let mut response = agent
         .get(url)
-        .header("User-Agent", concat!("OpenDictate/", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            concat!("OpenDictate/", env!("CARGO_PKG_VERSION")),
+        )
         .call()
         .map_err(|e| format!("download failed: {e}"))?;
     let mut reader = response.body_mut().as_reader();
-    let mut file = std::fs::File::create(dest).map_err(|e| format!("could not save the update: {e}"))?;
+    let mut file =
+        std::fs::File::create(dest).map_err(|e| format!("could not save the update: {e}"))?;
     let result = (|| {
         let mut hasher = Sha256::new();
         let mut buffer = vec![0u8; 64 * 1024];
@@ -284,11 +292,16 @@ fn download_verified(
             downloaded += read as u64;
             on_progress(downloaded);
         }
-        file.flush().map_err(|e| format!("could not save the update: {e}"))?;
+        file.flush()
+            .map_err(|e| format!("could not save the update: {e}"))?;
         if total > 0 && downloaded != total {
             return Err("the download was incomplete".to_string());
         }
-        let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let actual: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         if actual != expected {
             return Err("the download did not match its checksum, so it was discarded".to_string());
         }
@@ -467,7 +480,11 @@ fn install(method: &Method, package: &Path, digest: &str) -> Result<(), String> 
             let _ = std::fs::remove_dir_all(&unpacked);
             std::fs::create_dir_all(&unpacked).map_err(|e| e.to_string())?;
             run(
-                Command::new("tar").arg("-xzf").arg(package).arg("-C").arg(&unpacked),
+                Command::new("tar")
+                    .arg("-xzf")
+                    .arg(package)
+                    .arg("-C")
+                    .arg(&unpacked),
                 "unpacking the update",
             )?;
             let fresh = std::fs::read_dir(&unpacked)
@@ -487,8 +504,7 @@ fn install(method: &Method, package: &Path, digest: &str) -> Result<(), String> 
                 "copying the update into place",
             )
             .map_err(|e| format!("{e} (is {} writable?)", parent.display()))?;
-            std::fs::rename(bundle, &old)
-                .map_err(|e| format!("could not replace the app: {e}"))?;
+            std::fs::rename(bundle, &old).map_err(|e| format!("could not replace the app: {e}"))?;
             if let Err(e) = std::fs::rename(&staged, bundle) {
                 let _ = std::fs::rename(&old, bundle);
                 return Err(format!("could not replace the app: {e}"));
@@ -548,12 +564,18 @@ fn run_install(app: &AppHandle) -> Result<(), String> {
     let total = asset.size;
     let mut last_report = std::time::Instant::now();
     report(app, "downloading", 0, total);
-    download_verified(&asset.browser_download_url, &digest, &package, total, |done| {
-        if last_report.elapsed() >= std::time::Duration::from_millis(100) {
-            last_report = std::time::Instant::now();
-            report(app, "downloading", done, total);
-        }
-    })?;
+    download_verified(
+        &asset.browser_download_url,
+        &digest,
+        &package,
+        total,
+        |done| {
+            if last_report.elapsed() >= std::time::Duration::from_millis(100) {
+                last_report = std::time::Instant::now();
+                report(app, "downloading", done, total);
+            }
+        },
+    )?;
     // The download can take minutes, and a dictation or a model download may
     // have started meanwhile. The app exits right after installing, which
     // would kill either one, so check again and block new ones from here on.
@@ -593,8 +615,7 @@ fn ready_to_apply(dictating: bool, decoding: bool, downloads: usize) -> Result<(
     }
     if downloads > 0 {
         return Err(
-            "A model download is in progress. Let it finish or cancel it, then update."
-                .to_string(),
+            "A model download is in progress. Let it finish or cancel it, then update.".to_string(),
         );
     }
     Ok(())
@@ -632,7 +653,11 @@ impl Drop for ApplyingGuard {
 /// start between the check and the flag.
 fn begin_applying(app: &AppHandle) -> Result<ApplyingGuard, String> {
     let state = app.state::<crate::state::AppState>();
-    let _transition = state.sessions.transition.lock().map_err(|e| e.to_string())?;
+    let _transition = state
+        .sessions
+        .transition
+        .lock()
+        .map_err(|e| e.to_string())?;
     let downloads = state.active_downloads.lock().map_err(|e| e.to_string())?;
     let (dictating, decoding) = busy_state(&state);
     ready_to_apply(dictating, decoding, downloads.len())?;
@@ -647,7 +672,11 @@ pub async fn install_update(
 ) -> Result<(), String> {
     // Fail before a long download; `run_install` checks again at the end.
     let (dictating, decoding) = busy_state(&state);
-    let downloads = state.active_downloads.lock().map_err(|e| e.to_string())?.len();
+    let downloads = state
+        .active_downloads
+        .lock()
+        .map_err(|e| e.to_string())?
+        .len();
     ready_to_apply(dictating, decoding, downloads)?;
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || run_install(&handle))
@@ -723,8 +752,11 @@ mod tests {
         );
         for arch in ["x86_64", "aarch64"] {
             assert_eq!(
-                name(Method::MacBundle("/Applications/OpenDictate.app".into()), arch)
-                    .as_deref(),
+                name(
+                    Method::MacBundle("/Applications/OpenDictate.app".into()),
+                    arch
+                )
+                .as_deref(),
                 Some("OpenDictate_universal.app.tar.gz")
             );
         }
@@ -733,9 +765,8 @@ mod tests {
     #[test]
     fn the_cuda_build_only_updates_to_cuda_packages() {
         let assets = release_assets();
-        let name = |method: Method| {
-            pick_asset(&method, "x86_64", true, &assets).map(|a| a.name.clone())
-        };
+        let name =
+            |method: Method| pick_asset(&method, "x86_64", true, &assets).map(|a| a.name.clone());
         assert_eq!(
             name(Method::Deb).as_deref(),
             Some("OpenDictate_0.4.0_amd64-cuda.deb")
@@ -762,12 +793,21 @@ mod tests {
     #[test]
     fn only_a_well_formed_sha256_digest_is_accepted() {
         let hex = "a".repeat(64);
-        assert_eq!(parse_digest(Some(&format!("sha256:{hex}"))), Some(hex.clone()));
+        assert_eq!(
+            parse_digest(Some(&format!("sha256:{hex}"))),
+            Some(hex.clone())
+        );
         assert_eq!(
             parse_digest(Some(&format!("sha256:{}", hex.to_uppercase()))),
             Some(hex)
         );
-        for bad in [None, Some(""), Some("sha1:abc"), Some("sha256:abc"), Some("sha256:zz")] {
+        for bad in [
+            None,
+            Some(""),
+            Some("sha1:abc"),
+            Some("sha256:abc"),
+            Some("sha256:zz"),
+        ] {
             assert_eq!(parse_digest(bad), None);
         }
     }
@@ -793,7 +833,10 @@ mod tests {
     }
 
     fn sha256_hex(bytes: &[u8]) -> String {
-        Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     #[test]
@@ -817,8 +860,8 @@ mod tests {
         assert!(!dest.exists());
 
         // Neither may a download that is shorter than the release says.
-        let error = download_verified(&url, &sha256_hex(&body), &dest, size + 1, |_| {})
-            .unwrap_err();
+        let error =
+            download_verified(&url, &sha256_hex(&body), &dest, size + 1, |_| {}).unwrap_err();
         assert!(error.contains("incomplete"), "{error}");
         assert!(!dest.exists());
         let _ = std::fs::remove_dir_all(dir);
@@ -837,9 +880,14 @@ mod tests {
 
         install(&Method::AppImage(target.clone()), &package, "").unwrap();
 
-        assert!(std::fs::read_to_string(&target).unwrap().contains("new version"));
+        assert!(std::fs::read_to_string(&target)
+            .unwrap()
+            .contains("new version"));
         assert!(!package.exists());
-        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o111, 0o111);
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o111,
+            0o111
+        );
         std::thread::sleep(std::time::Duration::from_millis(1300));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -847,9 +895,15 @@ mod tests {
     #[test]
     fn nothing_running_may_be_killed_by_the_restart_after_installing() {
         assert!(ready_to_apply(false, false, 0).is_ok());
-        assert!(ready_to_apply(true, false, 0).unwrap_err().contains("dictation"));
-        assert!(ready_to_apply(false, true, 0).unwrap_err().contains("transcription"));
-        assert!(ready_to_apply(false, false, 1).unwrap_err().contains("download"));
+        assert!(ready_to_apply(true, false, 0)
+            .unwrap_err()
+            .contains("dictation"));
+        assert!(ready_to_apply(false, true, 0)
+            .unwrap_err()
+            .contains("transcription"));
+        assert!(ready_to_apply(false, false, 1)
+            .unwrap_err()
+            .contains("download"));
     }
 
     /// A sandbox for the privileged install script: only the tools it needs,
@@ -865,14 +919,21 @@ mod tests {
     impl ScriptSandbox {
         fn new(name: &str, managers: &[&str]) -> Self {
             use std::os::unix::fs::PermissionsExt;
-            let root = std::env::temp_dir().join(format!(
-                "od-pkexec-{name}-{}",
-                std::process::id()
-            ));
+            let root =
+                std::env::temp_dir().join(format!("od-pkexec-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             let bin = root.join("bin");
             std::fs::create_dir_all(&bin).unwrap();
-            for tool in ["sh", "mktemp", "chmod", "sha256sum", "cut", "rm", "cat", "touch"] {
+            for tool in [
+                "sh",
+                "mktemp",
+                "chmod",
+                "sha256sum",
+                "cut",
+                "rm",
+                "cat",
+                "touch",
+            ] {
                 let found = ["/usr/bin", "/bin"]
                     .iter()
                     .map(|dir| Path::new(dir).join(tool))
@@ -935,7 +996,10 @@ mod tests {
         let first = log.lines().next().unwrap();
         assert!(first.starts_with("apt-get install -y /"), "{log}");
         assert!(first.ends_with("/opendictate-update.deb"), "{log}");
-        assert!(!first.contains("OpenDictate_9.9.9"), "installed the user-writable file: {log}");
+        assert!(
+            !first.contains("OpenDictate_9.9.9"),
+            "installed the user-writable file: {log}"
+        );
         assert!(log.contains("package-bytes"), "{log}");
         // The private copy is removed afterwards.
         let copy = first.rsplit(' ').next().unwrap();
@@ -956,9 +1020,8 @@ mod tests {
     #[test]
     fn only_a_readable_regular_file_is_handed_to_the_installer() {
         let sandbox = ScriptSandbox::new("notfile", &["apt-get"]);
-        let command = |path: &Path| {
-            privileged_install_command("/usr/bin/env", &Method::Deb, path, "0")
-        };
+        let command =
+            |path: &Path| privileged_install_command("/usr/bin/env", &Method::Deb, path, "0");
         assert!(command(&sandbox.root).is_err());
         assert!(command(&sandbox.root.join("missing.deb")).is_err());
         assert!(command(Path::new("/dev/zero")).is_err());

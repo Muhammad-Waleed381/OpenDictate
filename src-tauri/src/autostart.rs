@@ -236,7 +236,11 @@ mod tests {
 
     #[test]
     fn appimage_variables_are_only_trusted_inside_their_own_mount() {
-        let image = || Some(std::path::PathBuf::from("/home/me/Apps/OpenDictate.AppImage"));
+        let image = || {
+            Some(std::path::PathBuf::from(
+                "/home/me/Apps/OpenDictate.AppImage",
+            ))
+        };
         let check = |exe: &str, appdir: &str, appimage| {
             trusted_appimage(exe.as_ref(), appdir.as_ref(), appimage)
         };
@@ -269,7 +273,11 @@ mod tests {
             None
         );
         for appdir in ["", "/", "relative/dir"] {
-            assert_eq!(check("/usr/bin/opendictate", appdir, image()), None, "{appdir:?}");
+            assert_eq!(
+                check("/usr/bin/opendictate", appdir, image()),
+                None,
+                "{appdir:?}"
+            );
         }
     }
 

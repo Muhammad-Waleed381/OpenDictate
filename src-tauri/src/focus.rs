@@ -96,7 +96,9 @@ fn release_dock_focus(win: &tauri::WebviewWindow) {
 
     let now = Instant::now();
     {
-        let Ok(mut last) = LAST_RELEASE.lock() else { return };
+        let Ok(mut last) = LAST_RELEASE.lock() else {
+            return;
+        };
         // Do not fight the window manager in a loop.
         if last.is_some_and(|last| now.duration_since(last) < Duration::from_secs(3)) {
             return;

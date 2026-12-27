@@ -90,8 +90,7 @@ impl Provider {
             Provider::Cuda => {
                 #[cfg(target_os = "linux")]
                 {
-                    std::path::Path::new("/proc/driver/nvidia").exists()
-                        || which("nvidia-smi")
+                    std::path::Path::new("/proc/driver/nvidia").exists() || which("nvidia-smi")
                 }
                 #[cfg(target_os = "windows")]
                 {
@@ -152,7 +151,9 @@ fn which(bin: &str) -> bool {
                 if dir.join(bin).is_file() {
                     return true;
                 }
-                extensions.iter().any(|ext| dir.join(format!("{bin}{ext}")).is_file())
+                extensions
+                    .iter()
+                    .any(|ext| dir.join(format!("{bin}{ext}")).is_file())
             })
         })
         .unwrap_or(false)
@@ -161,9 +162,7 @@ fn which(bin: &str) -> bool {
 #[cfg(all(target_os = "linux", not(target_os = "windows")))]
 fn which(bin: &str) -> bool {
     std::env::var_os("PATH")
-        .map(|p| {
-            std::env::split_paths(&p).any(|dir| dir.join(bin).is_file())
-        })
+        .map(|p| std::env::split_paths(&p).any(|dir| dir.join(bin).is_file()))
         .unwrap_or(false)
 }
 
@@ -240,7 +239,12 @@ mod tests {
 
     #[test]
     fn as_str_roundtrips() {
-        for p in [Provider::Cpu, Provider::Cuda, Provider::CoreMl, Provider::Vulkan] {
+        for p in [
+            Provider::Cpu,
+            Provider::Cuda,
+            Provider::CoreMl,
+            Provider::Vulkan,
+        ] {
             assert_eq!(Provider::from_request(p.as_str()), p);
         }
     }

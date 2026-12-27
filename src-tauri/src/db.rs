@@ -534,7 +534,10 @@ mod tests {
         stats_tables(&conn);
         history_rows(&conn, &["Kubernetes rollout notes"]);
         let filler: Vec<String> = (0..600).map(|i| format!("note {i}")).collect();
-        history_rows(&conn, &filler.iter().map(String::as_str).collect::<Vec<_>>());
+        history_rows(
+            &conn,
+            &filler.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
         assert!(get_history(&conn).unwrap().iter().all(|e| e.id != 1));
         let found = search_history(&conn, "kubernetes", 500).unwrap();
         assert_eq!(found.len(), 1);
@@ -547,7 +550,11 @@ mod tests {
         stats_tables(&conn);
         history_rows(&conn, &["50% done", "500 done", "snake_case", "snakeXcase"]);
         let texts = |q| -> Vec<String> {
-            search_history(&conn, q, 500).unwrap().into_iter().map(|e| e.text).collect()
+            search_history(&conn, q, 500)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.text)
+                .collect()
         };
         assert_eq!(texts("50%"), vec!["50% done"]);
         assert_eq!(texts("snake_case"), vec!["snake_case"]);

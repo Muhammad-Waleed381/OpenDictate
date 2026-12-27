@@ -126,9 +126,7 @@ fn url_host(value: &str) -> &str {
     let authority = value.split(['/', '?', '#']).next().unwrap_or(value);
     let authority = authority.trim_end_matches(['.', ',', ';', '!', '?']);
     match authority.rsplit_once(':') {
-        Some((host, port))
-            if !port.is_empty() && port.chars().all(|ch| ch.is_ascii_digit()) =>
-        {
+        Some((host, port)) if !port.is_empty() && port.chars().all(|ch| ch.is_ascii_digit()) => {
             host
         }
         _ => authority,
@@ -161,14 +159,13 @@ fn looks_like_url(value: &str) -> bool {
 /// Some are also real top-level domains (`.md`, `.rs`, `.py`, `.sh`); those
 /// sites stay reachable with a scheme, `www.`, or "open website <x>".
 const FILE_EXTENSIONS: &[&str] = &[
-    "7z", "avi", "bak", "bat", "bmp", "c", "cc", "cfg", "cjs", "conf", "cpp", "cs", "css",
-    "csv", "dart", "deb", "dll", "dmg", "doc", "docx", "env", "exe", "gif", "go", "gz", "h",
-    "heic", "hpp", "htm", "html", "ico", "ini", "ipynb", "jar", "java", "jpeg", "jpg", "js",
-    "json", "jsx", "kt", "less", "lock", "log", "lua", "m4a", "md", "mjs", "mkv", "mov", "mp3",
-    "mp4", "odt", "ods", "ogg", "pdf", "php", "pl", "png", "ppt", "pptx", "ps1", "py", "rar",
-    "rb", "rpm", "rs", "rtf", "sass", "scss", "sh", "sql", "svg", "swift", "tar", "tgz", "tif",
-    "tiff", "toml", "ts", "tsv", "tsx", "txt", "vue", "wav", "webm", "webp", "xls", "xlsx",
-    "xml", "yaml", "yml", "zip",
+    "7z", "avi", "bak", "bat", "bmp", "c", "cc", "cfg", "cjs", "conf", "cpp", "cs", "css", "csv",
+    "dart", "deb", "dll", "dmg", "doc", "docx", "env", "exe", "gif", "go", "gz", "h", "heic",
+    "hpp", "htm", "html", "ico", "ini", "ipynb", "jar", "java", "jpeg", "jpg", "js", "json", "jsx",
+    "kt", "less", "lock", "log", "lua", "m4a", "md", "mjs", "mkv", "mov", "mp3", "mp4", "odt",
+    "ods", "ogg", "pdf", "php", "pl", "png", "ppt", "pptx", "ps1", "py", "rar", "rb", "rpm", "rs",
+    "rtf", "sass", "scss", "sh", "sql", "svg", "swift", "tar", "tgz", "tif", "tiff", "toml", "ts",
+    "tsv", "tsx", "txt", "vue", "wav", "webm", "webp", "xls", "xlsx", "xml", "yaml", "yml", "zip",
 ];
 
 /// Whether a bare "open <x>" or "go to <x>" target should open in a browser.
@@ -194,10 +191,33 @@ const SENTENCE_PUNCTUATION: &[char] = &['.', ',', '!', '?', ';', ':', '\u{2026}'
 /// also begin ordinary sentences, so they only act on a name known here; any
 /// other application is reached with the unambiguous "switch to" or "open app".
 const KNOWN_APPS: &[&str] = &[
-    "brave", "browser", "chrome", "code", "console", "cursor", "discord", "edge", "figma",
-    "file manager", "files", "finder", "firefox", "google chrome", "notion", "obsidian", "safari",
-    "slack", "spotify", "teams", "telegram", "terminal", "visual studio code", "vs code", "vscode",
-    "whatsapp", "zoom",
+    "brave",
+    "browser",
+    "chrome",
+    "code",
+    "console",
+    "cursor",
+    "discord",
+    "edge",
+    "figma",
+    "file manager",
+    "files",
+    "finder",
+    "firefox",
+    "google chrome",
+    "notion",
+    "obsidian",
+    "safari",
+    "slack",
+    "spotify",
+    "teams",
+    "telegram",
+    "terminal",
+    "visual studio code",
+    "vs code",
+    "vscode",
+    "whatsapp",
+    "zoom",
 ];
 
 fn is_known_app(target: &str) -> bool {

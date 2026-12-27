@@ -394,7 +394,10 @@ mod tests {
         audio.extend(vec![0.5f32; 8_000]);
         let result = apply_energy_vad(&audio);
         // Speech begins inside frame 33, which starts at sample 15,840.
-        assert_eq!(result.trimmed_audio.len(), 24_000 - (15_840 - ONSET_PADDING_SAMPLES));
+        assert_eq!(
+            result.trimmed_audio.len(),
+            24_000 - (15_840 - ONSET_PADDING_SAMPLES)
+        );
     }
 
     #[test]
@@ -414,11 +417,17 @@ mod tests {
         let low = sensitivity_to_silero_threshold(0.0);
         let mid = sensitivity_to_silero_threshold(0.5);
         let high = sensitivity_to_silero_threshold(1.0);
-        assert!(low > mid && mid > high, "silero thresholds must decrease with sensitivity");
+        assert!(
+            low > mid && mid > high,
+            "silero thresholds must decrease with sensitivity"
+        );
 
         let elow = sensitivity_to_energy_threshold(0.0);
         let ehigh = sensitivity_to_energy_threshold(1.0);
-        assert!(elow > ehigh, "energy thresholds must decrease with sensitivity");
+        assert!(
+            elow > ehigh,
+            "energy thresholds must decrease with sensitivity"
+        );
     }
 
     /// Deterministic white noise with the given RMS.
@@ -493,7 +502,10 @@ mod tests {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(crate::stt::models::vad_model_path);
         if !path.exists() {
-            eprintln!("Silero VAD model not installed at {}, skipping", path.display());
+            eprintln!(
+                "Silero VAD model not installed at {}, skipping",
+                path.display()
+            );
             return None;
         }
         SileroVad::with_threshold(&path, threshold).ok()
@@ -543,7 +555,9 @@ mod tests {
     #[test]
     fn energy_vad_respects_sensitivity() {
         let quiet: Vec<f32> = vec![0.0f32; 8_000];
-        let speech: Vec<f32> = (0..16_000).map(|i| (i as f32 * 0.05).sin() * 0.08).collect();
+        let speech: Vec<f32> = (0..16_000)
+            .map(|i| (i as f32 * 0.05).sin() * 0.08)
+            .collect();
         let mut audio = quiet.clone();
         audio.extend_from_slice(&speech);
         audio.extend_from_slice(&quiet);

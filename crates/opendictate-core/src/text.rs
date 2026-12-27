@@ -1,7 +1,9 @@
 pub mod actions;
-pub mod polish;
 pub mod modes;
-pub use actions::{command_key, parse_voice_action, to_camel_case, to_snake_case, to_title_case, VoiceAction};
+pub mod polish;
+pub use actions::{
+    command_key, parse_voice_action, to_camel_case, to_snake_case, to_title_case, VoiceAction,
+};
 pub use modes::{match_mode, parse_edit_instruction, preset_modes, ActiveApp, Mode, ModeStyle};
 pub use polish::{edit_text, polish_text, PolishConfig, PolishContext, PolishMode, PolishProvider};
 
@@ -112,20 +114,18 @@ pub fn correct_dictionary_terms(text: &str, terms: &[String]) -> String {
                     return None;
                 }
                 let mut possessive = false;
-                let same = tokens[index..end]
-                    .iter()
-                    .zip(&term.tokens)
-                    .enumerate()
-                    .all(|(offset, (token, expected))| {
+                let same = tokens[index..end].iter().zip(&term.tokens).enumerate().all(
+                    |(offset, (token, expected))| {
                         if token.lower == *expected {
                             return true;
                         }
                         // "iphone's" is the term "iPhone" plus a possessive.
                         let last = index + offset + 1 == end;
-                        possessive = last
-                            && token.lower.strip_suffix("'s") == Some(expected.as_str());
+                        possessive =
+                            last && token.lower.strip_suffix("'s") == Some(expected.as_str());
                         possessive
-                    });
+                    },
+                );
                 // Words in different clauses are not a phrase: "new. York".
                 let same_clause = tokens[index..end].windows(2).all(|pair| {
                     text[pair[0].end..pair[1].start]
@@ -219,8 +219,22 @@ pub fn map_spoken_punctuation(text: &str) -> String {
                     .contains(|c: char| ".,;:!?".contains(c))
                 && matches!(
                     tokens[index - 1].lower.as_str(),
-                    "a" | "an" | "the" | "this" | "that" | "each" | "every" | "my" | "your"
-                        | "our" | "their" | "his" | "her" | "its" | "grace" | "trial" | "time"
+                    "a" | "an"
+                        | "the"
+                        | "this"
+                        | "that"
+                        | "each"
+                        | "every"
+                        | "my"
+                        | "your"
+                        | "our"
+                        | "their"
+                        | "his"
+                        | "her"
+                        | "its"
+                        | "grace"
+                        | "trial"
+                        | "time"
                 )
         };
         if let Some((length, symbol)) = matched.filter(|(_, symbol)| !names_the_word(*symbol)) {
@@ -413,8 +427,18 @@ fn is_number_word(word: &str) -> bool {
     !word.is_empty() && word.chars().all(|c| c.is_ascii_digit())
         || matches!(
             word,
-            "zero" | "oh" | "one" | "two" | "three" | "four" | "five" | "six" | "seven" | "eight"
-                | "nine" | "ten"
+            "zero"
+                | "oh"
+                | "one"
+                | "two"
+                | "three"
+                | "four"
+                | "five"
+                | "six"
+                | "seven"
+                | "eight"
+                | "nine"
+                | "ten"
         )
 }
 
@@ -913,10 +937,20 @@ mod tests {
 
     #[test]
     fn dictionary_terms_respect_clauses_quotes_and_possessives() {
-        let terms = vec!["New York".to_string(), "iPhone".to_string(), "Node.js".to_string()];
+        let terms = vec![
+            "New York".to_string(),
+            "iPhone".to_string(),
+            "Node.js".to_string(),
+        ];
         let fix = |text: &str| super::correct_dictionary_terms(text, &terms);
-        assert_eq!(fix("I went to new. York is nice."), "I went to new. York is nice.");
-        assert_eq!(fix("the iphone's battery and 'iphone' here"), "the iPhone's battery and 'iPhone' here");
+        assert_eq!(
+            fix("I went to new. York is nice."),
+            "I went to new. York is nice."
+        );
+        assert_eq!(
+            fix("the iphone's battery and 'iphone' here"),
+            "the iPhone's battery and 'iPhone' here"
+        );
         assert_eq!(fix("use node.js here"), "use Node.js here");
     }
 
@@ -965,7 +999,10 @@ mod tests {
         assert_eq!(map("What is this, question mark?"), "What is this?");
         assert_eq!(map("Look at this exclamation mark"), "Look at this!");
         assert_eq!(map("I said that, period."), "I said that.");
-        assert_eq!(map("I said this. Comma, then more"), "I said this, then more");
+        assert_eq!(
+            map("I said this. Comma, then more"),
+            "I said this, then more"
+        );
         // A determiner right before the word still names it.
         assert_eq!(map("the period ended"), "the period ended");
         assert_eq!(map("add a comma here"), "add a comma here");

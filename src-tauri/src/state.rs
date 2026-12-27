@@ -142,7 +142,12 @@ pub const GPU_BUILD: bool = cfg!(feature = "gpu-shared");
 pub const VULKAN_BUILD: bool = opendictate_core::stt::ggml::GPU_BUILD;
 
 fn default_gpu() -> String {
-    if GPU_BUILD || VULKAN_BUILD { "auto" } else { "off" }.to_string()
+    if GPU_BUILD || VULKAN_BUILD {
+        "auto"
+    } else {
+        "off"
+    }
+    .to_string()
 }
 
 fn default_check_updates() -> bool {
@@ -413,7 +418,6 @@ pub struct AppState {
     /// Where kept recordings are stored.
     pub recordings_dir: std::path::PathBuf,
 }
-
 
 /// An utterance's audio and the session it belongs to.
 pub type PendingAudio = (crate::session::WorkToken, KeptAudio);

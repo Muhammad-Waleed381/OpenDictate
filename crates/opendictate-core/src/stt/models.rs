@@ -167,14 +167,14 @@ const PARAKEET_EU: Languages = Languages {
 /// Whisper's language codes. Large-v3 and Turbo know all of them; the older
 /// tokenizers (Base, Small) stop before the last one, Cantonese.
 const WHISPER_CODES: &[&str] = &[
-        "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv",
-        "it", "id", "hi", "fi", "vi", "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no",
-        "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa", "lv", "bn", "sr",
-        "az", "sl", "kn", "et", "mk", "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw",
-        "gl", "mr", "pa", "si", "km", "sn", "yo", "so", "af", "oc", "ka", "be", "tg", "sd", "gu",
-        "am", "yi", "lo", "uz", "fo", "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl",
-        "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su", "yue",
-    ];
+    "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it",
+    "id", "hi", "fi", "vi", "he", "uk", "el", "ms", "cs", "ro", "da", "hu", "ta", "no", "th", "ur",
+    "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa", "lv", "bn", "sr", "az", "sl", "kn",
+    "et", "mk", "br", "eu", "is", "hy", "ne", "mn", "bs", "kk", "sq", "sw", "gl", "mr", "pa", "si",
+    "km", "sn", "yo", "so", "af", "oc", "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo",
+    "ht", "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl", "mg", "as", "tt", "haw", "ln",
+    "ha", "ba", "jw", "su", "yue",
+];
 const WHISPER_TURBO_LANGS: Languages = Languages {
     codes: WHISPER_CODES,
     auto: true,
@@ -223,9 +223,8 @@ const NEMOTRON_35_LANGS: Languages = Languages {
     forced: true,
 };
 pub const NEMOTRON_35_LANGUAGE_CODES: &[&str] = &[
-    "ar", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hi", "hr", "hu", "it",
-    "ja", "ko", "lt", "lv", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk",
-    "vi", "zh",
+    "ar", "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hi", "hr", "hu", "it", "ja",
+    "ko", "lt", "lv", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi", "zh",
 ];
 const OMNILINGUAL_LANGS: Languages = Languages {
     codes: &[],
@@ -1008,7 +1007,10 @@ const EXTERNAL_DATA_MARKER: &[u8] = b"\x0a\x08location\x12";
 /// the buffer is therefore complete, and the rest is carried to the next read.
 const EXTERNAL_DATA_SCAN_OVERLAP: usize = 512;
 
-fn scan_onnx_external_data(mut reader: impl Read, chunk_size: usize) -> std::io::Result<Vec<String>> {
+fn scan_onnx_external_data(
+    mut reader: impl Read,
+    chunk_size: usize,
+) -> std::io::Result<Vec<String>> {
     const OVERLAP: usize = EXTERNAL_DATA_SCAN_OVERLAP;
     let finder = memchr::memmem::Finder::new(EXTERNAL_DATA_MARKER);
     let mut buf = vec![0u8; chunk_size + OVERLAP];
@@ -1201,7 +1203,12 @@ pub(crate) fn missing_onnx_external_data(onnx_path: &Path) -> Option<String> {
 
 /// The model file whose name contains `needle`, at least `min` bytes,
 /// preferring `<needle>.int8.onnx`/`<needle>.onnx` and then int8 builds.
-pub(crate) fn find_part(dir: &Path, needle: &str, extensions: &[&str], min: u64) -> Option<PathBuf> {
+pub(crate) fn find_part(
+    dir: &Path,
+    needle: &str,
+    extensions: &[&str],
+    min: u64,
+) -> Option<PathBuf> {
     for ext in extensions {
         for name in [format!("{needle}.int8{ext}"), format!("{needle}{ext}")] {
             let candidate = dir.join(name);
@@ -1320,7 +1327,13 @@ fn is_qwen3_ready_in(dir: &Path) -> bool {
     });
     tokenizer_ok
         && parts.iter().all(Option::is_some)
-        && external_data_complete(&parts.iter().flatten().map(PathBuf::as_path).collect::<Vec<_>>())
+        && external_data_complete(
+            &parts
+                .iter()
+                .flatten()
+                .map(PathBuf::as_path)
+                .collect::<Vec<_>>(),
+        )
 }
 
 fn is_moonshine_ready_in(dir: &Path) -> bool {
@@ -1502,8 +1515,7 @@ fn source_outdated(def: &ModelDef) -> bool {
             source != def.url
                 && source != archive_name(def.url)
                 && !(id == STT_MODEL_ID
-                    && (source == PARAKEET_ARCHIVE
-                        || source == archive_name(PARAKEET_ARCHIVE)))
+                    && (source == PARAKEET_ARCHIVE || source == archive_name(PARAKEET_ARCHIVE)))
         }
         // Installed before markers existed: only entries whose archive
         // changed since then are out of date.
@@ -1743,11 +1755,12 @@ pub(crate) fn download_verified(
             Err(_) if is_cancelled() => return Err(AttemptError::Fatal(cancelled_error())),
             // 416: the range starts at or past the end; start over.
             Err(ureq::Error::StatusCode(416)) if *received > 0 => {
-                file.set_len(0).and_then(|_| {
-                    use std::io::Seek;
-                    file.seek(std::io::SeekFrom::Start(0)).map(|_| ())
-                })
-                .map_err(|e| AttemptError::Fatal(e.into()))?;
+                file.set_len(0)
+                    .and_then(|_| {
+                        use std::io::Seek;
+                        file.seek(std::io::SeekFrom::Start(0)).map(|_| ())
+                    })
+                    .map_err(|e| AttemptError::Fatal(e.into()))?;
                 *hasher = sha2::Sha256::new();
                 *received = 0;
                 return Err(AttemptError::Retry(CoreError::Download(format!(
@@ -1781,7 +1794,10 @@ pub(crate) fn download_verified(
         };
         let content_length = header("content-length").and_then(|s| s.parse::<u64>().ok());
         if response.status().as_u16() == 206 {
-            match header("content-range").as_deref().and_then(parse_content_range) {
+            match header("content-range")
+                .as_deref()
+                .and_then(parse_content_range)
+            {
                 Some((start, size)) if start == *received => {
                     if let Some(size) = size {
                         *total = size;
@@ -1881,8 +1897,7 @@ pub(crate) fn download_verified(
                 let Some(backoff) = DOWNLOAD_BACKOFF_MS.get(attempt) else {
                     break;
                 };
-                let until =
-                    std::time::Instant::now() + std::time::Duration::from_millis(*backoff);
+                let until = std::time::Instant::now() + std::time::Duration::from_millis(*backoff);
                 while std::time::Instant::now() < until {
                     if is_cancelled() {
                         break;
@@ -2299,14 +2314,12 @@ fn place_moonshine(id: &str, files: &[PathBuf], dest: &Path) -> Result<()> {
 
 fn placer_for(id: &str) -> Option<Placer> {
     Some(match family(id)? {
-        Family::DefaultCtc
-        | Family::Omnilingual
-        | Family::StreamingCtc
-        | Family::SenseVoice => place_nemo_ctc,
-        Family::Transducer
-        | Family::StreamingTransducer
-        | Family::Caption
-        | Family::Kws => place_transducer,
+        Family::DefaultCtc | Family::Omnilingual | Family::StreamingCtc | Family::SenseVoice => {
+            place_nemo_ctc
+        }
+        Family::Transducer | Family::StreamingTransducer | Family::Caption | Family::Kws => {
+            place_transducer
+        }
         Family::Whisper => place_whisper,
         Family::Cohere | Family::Canary => place_encoder_decoder,
         Family::Qwen3 => place_qwen3,
@@ -2387,7 +2400,8 @@ fn download_and_install(
     on_progress: &mut dyn FnMut(&str, u64, u64),
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<()> {
-    let place = placer_for(id).ok_or_else(|| CoreError::Download(format!("unknown model '{id}'")))?;
+    let place =
+        placer_for(id).ok_or_else(|| CoreError::Download(format!("unknown model '{id}'")))?;
     let base = models_dir();
     std::fs::create_dir_all(&base).map_err(CoreError::Io)?;
     let archive_path = archive_path_for(id);
@@ -2405,14 +2419,7 @@ fn download_and_install(
         if is_cancelled() {
             return Err(cancelled_error());
         }
-        install_from_archive(
-            id,
-            &archive_path,
-            &extract_dir,
-            is_cancelled,
-            place,
-            url,
-        )
+        install_from_archive(id, &archive_path, &extract_dir, is_cancelled, place, url)
     })();
     clean_after(&archive_path, &extract_dir);
     result
@@ -2460,7 +2467,10 @@ fn install_language_model(
     let model_current = is_gguf_ready_in(&model_dir_for(id)) && !source_outdated(def);
     let total = runtime + if model_current { 0 } else { def.size_bytes };
     if runtime > 0 {
-        crate::llm::install_runtime(&mut |received, _| on_progress(id, received, total), is_cancelled)?;
+        crate::llm::install_runtime(
+            &mut |received, _| on_progress(id, received, total),
+            is_cancelled,
+        )?;
     }
     if model_current {
         return Ok(());
@@ -3326,18 +3336,30 @@ mod tests {
     #[test]
     fn catalog_includes_omnilingual_and_cohere_with_company() {
         let catalog = catalog();
-        let omni = catalog.iter().find(|m| m.id == OMNILINGUAL_ASR_MODEL_ID).expect("omnilingual in catalog");
+        let omni = catalog
+            .iter()
+            .find(|m| m.id == OMNILINGUAL_ASR_MODEL_ID)
+            .expect("omnilingual in catalog");
         assert_eq!(omni.company.as_deref(), Some("Meta"));
         assert_eq!(omni.engine_key.as_deref(), Some("omnilingual"));
 
-        let cohere = catalog.iter().find(|m| m.id == COHERE_TRANSCRIBE_MODEL_ID).expect("cohere in catalog");
+        let cohere = catalog
+            .iter()
+            .find(|m| m.id == COHERE_TRANSCRIBE_MODEL_ID)
+            .expect("cohere in catalog");
         assert_eq!(cohere.company.as_deref(), Some("Cohere"));
         assert_eq!(cohere.engine_key.as_deref(), Some("cohere"));
 
-        let parakeet = catalog.iter().find(|m| m.id == STT_MODEL_ID).expect("parakeet in catalog");
+        let parakeet = catalog
+            .iter()
+            .find(|m| m.id == STT_MODEL_ID)
+            .expect("parakeet in catalog");
         assert_eq!(parakeet.company.as_deref(), Some("NVIDIA"));
 
-        let whisper = catalog.iter().find(|m| m.id == WHISPER_TURBO_MODEL_ID).expect("whisper in catalog");
+        let whisper = catalog
+            .iter()
+            .find(|m| m.id == WHISPER_TURBO_MODEL_ID)
+            .expect("whisper in catalog");
         assert_eq!(whisper.company.as_deref(), Some("OpenAI"));
     }
 
@@ -3350,7 +3372,10 @@ mod tests {
         std::fs::write(model_dir.join("tokens.txt"), vec![0u8; 200]).unwrap();
         let _root = TestModelRoot::new(&tmp);
         let initial_catalog = catalog();
-        let parakeet = initial_catalog.iter().find(|m| m.id == STT_MODEL_ID).unwrap();
+        let parakeet = initial_catalog
+            .iter()
+            .find(|m| m.id == STT_MODEL_ID)
+            .unwrap();
         assert!(parakeet.installed);
         assert_eq!(parakeet.disk_bytes, 2_000_200);
         let whisper = initial_catalog
@@ -3361,24 +3386,36 @@ mod tests {
         assert_eq!(whisper.disk_bytes, 0);
 
         // Omnilingual installed
-        let omni_dir = tmp.join("opendictate").join("models").join(OMNILINGUAL_ASR_MODEL_ID);
+        let omni_dir = tmp
+            .join("opendictate")
+            .join("models")
+            .join(OMNILINGUAL_ASR_MODEL_ID);
         std::fs::create_dir_all(&omni_dir).unwrap();
         std::fs::write(omni_dir.join("model.int8.onnx"), vec![0u8; 1_500_000]).unwrap();
         std::fs::write(omni_dir.join("tokens.txt"), vec![0u8; 150]).unwrap();
 
         // Cohere installed
-        let cohere_dir = tmp.join("opendictate").join("models").join(COHERE_TRANSCRIBE_MODEL_ID);
+        let cohere_dir = tmp
+            .join("opendictate")
+            .join("models")
+            .join(COHERE_TRANSCRIBE_MODEL_ID);
         std::fs::create_dir_all(&cohere_dir).unwrap();
         std::fs::write(cohere_dir.join("encoder.int8.onnx"), vec![0u8; 1_500_000]).unwrap();
         std::fs::write(cohere_dir.join("decoder.int8.onnx"), vec![0u8; 1_500_000]).unwrap();
         std::fs::write(cohere_dir.join("tokens.txt"), vec![0u8; 150]).unwrap();
 
         let updated_catalog = catalog();
-        let omni = updated_catalog.iter().find(|m| m.id == OMNILINGUAL_ASR_MODEL_ID).unwrap();
+        let omni = updated_catalog
+            .iter()
+            .find(|m| m.id == OMNILINGUAL_ASR_MODEL_ID)
+            .unwrap();
         assert!(omni.installed);
         assert_eq!(omni.disk_bytes, 1_500_150);
 
-        let cohere = updated_catalog.iter().find(|m| m.id == COHERE_TRANSCRIBE_MODEL_ID).unwrap();
+        let cohere = updated_catalog
+            .iter()
+            .find(|m| m.id == COHERE_TRANSCRIBE_MODEL_ID)
+            .unwrap();
         assert!(cohere.installed);
         assert_eq!(cohere.disk_bytes, 3_000_150);
 
@@ -3569,7 +3606,9 @@ mod tests {
         .unwrap();
         let requests = server.join().unwrap();
         assert!(
-            requests[1].to_ascii_lowercase().contains("range: bytes=70000-"),
+            requests[1]
+                .to_ascii_lowercase()
+                .contains("range: bytes=70000-"),
             "second request must resume: {}",
             requests[1]
         );
@@ -3664,7 +3703,9 @@ mod tests {
             ],
         );
         let extract = extract_dir_for(id);
-        assert!(install_from_archive(id, &broken, &extract, &|| false, place_transducer, "b").is_err());
+        assert!(
+            install_from_archive(id, &broken, &extract, &|| false, place_transducer, "b").is_err()
+        );
         assert_eq!(std::fs::read(live.join("encoder.onnx")).unwrap()[0], 1);
         assert!(!staging_dir_for(id).exists());
 
@@ -3679,8 +3720,15 @@ mod tests {
                 ("m/test_wavs/0.wav", vec![0u8; 64]),
             ],
         );
-        install_from_archive(id, &good, &extract, &|| false, place_transducer, "good.tar.bz2")
-            .unwrap();
+        install_from_archive(
+            id,
+            &good,
+            &extract,
+            &|| false,
+            place_transducer,
+            "good.tar.bz2",
+        )
+        .unwrap();
         assert_eq!(std::fs::read(live.join("encoder.onnx")).unwrap()[0], 3);
         assert!(!live.join("test_wavs").exists());
         assert!(!staging_dir_for(id).exists() && !retired_dir_for(id).exists());
@@ -3894,7 +3942,9 @@ mod tests {
                 assert!(placer_for(def.id).is_none(), "{}", def.id);
                 continue;
             }
-            assert!(def.url.starts_with("https://github.com/k2-fsa/sherpa-onnx/releases/download/"));
+            assert!(def
+                .url
+                .starts_with("https://github.com/k2-fsa/sherpa-onnx/releases/download/"));
             if def.family != Family::Vad {
                 assert!(placer_for(def.id).is_some(), "{}", def.id);
             }
@@ -3917,13 +3967,22 @@ mod tests {
         assert_eq!(engine_kind(QWEN3_ASR_MODEL_ID), ModelKind::Qwen3Asr);
         assert_eq!(engine_kind(MOONSHINE_TINY_MODEL_ID), ModelKind::Moonshine);
         assert_eq!(engine_kind(SENSE_VOICE_MODEL_ID), ModelKind::SenseVoice);
-        assert_eq!(engine_kind(PARAKEET_TDT_V2_MODEL_ID), ModelKind::NemoTransducer);
-        assert_eq!(engine_kind(PARAKEET_TDT_ULTRA_MODEL_ID), ModelKind::NemoTransducer);
+        assert_eq!(
+            engine_kind(PARAKEET_TDT_V2_MODEL_ID),
+            ModelKind::NemoTransducer
+        );
+        assert_eq!(
+            engine_kind(PARAKEET_TDT_ULTRA_MODEL_ID),
+            ModelKind::NemoTransducer
+        );
         assert_eq!(
             engine_kind(PARAKEET_TDT_110M_TRANSDUCER_MODEL_ID),
             ModelKind::NemoTransducer
         );
-        assert_eq!(engine_kind(WHISPER_DISTIL_LARGE_V35_MODEL_ID), ModelKind::Whisper);
+        assert_eq!(
+            engine_kind(WHISPER_DISTIL_LARGE_V35_MODEL_ID),
+            ModelKind::Whisper
+        );
         assert_eq!(engine_kind(STT_MODEL_ID), ModelKind::NemoCtc);
         assert!(is_streaming_model(NEMOTRON_STREAMING_EN_MODEL_ID));
         assert!(is_streaming_model(NEMOTRON_35_STREAMING_MODEL_ID));
@@ -3931,14 +3990,29 @@ mod tests {
 
     #[test]
     fn language_setting_maps_to_what_each_model_takes() {
-        assert_eq!(effective_language(WHISPER_DISTIL_LARGE_V35_MODEL_ID, "de"), "en");
+        assert_eq!(
+            effective_language(WHISPER_DISTIL_LARGE_V35_MODEL_ID, "de"),
+            "en"
+        );
         assert_eq!(effective_language(WHISPER_BASE_MULTI_MODEL_ID, "de"), "de");
-        assert_eq!(effective_language(WHISPER_BASE_MULTI_MODEL_ID, "auto"), "auto");
+        assert_eq!(
+            effective_language(WHISPER_BASE_MULTI_MODEL_ID, "auto"),
+            "auto"
+        );
         // Unsupported codes would exit the process inside sherpa-onnx.
-        assert_eq!(effective_language(WHISPER_BASE_MULTI_MODEL_ID, "yue"), "auto");
-        assert_eq!(effective_language(WHISPER_SMALL_MULTI_MODEL_ID, "yue"), "auto");
+        assert_eq!(
+            effective_language(WHISPER_BASE_MULTI_MODEL_ID, "yue"),
+            "auto"
+        );
+        assert_eq!(
+            effective_language(WHISPER_SMALL_MULTI_MODEL_ID, "yue"),
+            "auto"
+        );
         assert_eq!(effective_language(WHISPER_TURBO_MODEL_ID, "yue"), "yue");
-        assert_eq!(effective_language(WHISPER_BASE_MULTI_MODEL_ID, "fil"), "auto");
+        assert_eq!(
+            effective_language(WHISPER_BASE_MULTI_MODEL_ID, "fil"),
+            "auto"
+        );
         assert_eq!(effective_language(WHISPER_TURBO_MODEL_ID, ""), "auto");
         assert_eq!(effective_language(PARAKEET_TDT_06B_MODEL_ID, "de"), "auto");
         assert_eq!(effective_language(CANARY_180M_FLASH_MODEL_ID, "fr"), "fr");
@@ -3946,9 +4020,18 @@ mod tests {
             streaming_language(NEMOTRON_35_STREAMING_MODEL_ID, "ja").as_deref(),
             Some("ja")
         );
-        assert_eq!(streaming_language(NEMOTRON_35_STREAMING_MODEL_ID, "auto"), None);
-        assert_eq!(streaming_language(NEMOTRON_35_STREAMING_MODEL_ID, "xx"), None);
-        assert_eq!(streaming_language(NEMOTRON_STREAMING_EN_MODEL_ID, "de"), None);
+        assert_eq!(
+            streaming_language(NEMOTRON_35_STREAMING_MODEL_ID, "auto"),
+            None
+        );
+        assert_eq!(
+            streaming_language(NEMOTRON_35_STREAMING_MODEL_ID, "xx"),
+            None
+        );
+        assert_eq!(
+            streaming_language(NEMOTRON_STREAMING_EN_MODEL_ID, "de"),
+            None
+        );
         assert_eq!(streaming_language(QWEN3_ASR_MODEL_ID, "de"), None);
     }
 
@@ -4007,7 +4090,10 @@ mod tests {
         let start = file_bytes.len() - record.len();
         file_bytes[start..].copy_from_slice(&record);
         std::fs::write(&path, &file_bytes).unwrap();
-        assert_eq!(onnx_external_data_files(&path).unwrap(), vec!["tail.data".to_string()]);
+        assert_eq!(
+            onnx_external_data_files(&path).unwrap(),
+            vec!["tail.data".to_string()]
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -4057,7 +4143,10 @@ mod tests {
             )
             .unwrap_or_else(|e| panic!("{part}: {e}"));
         }
-        assert_eq!(std::fs::read(model_dir.join("shared.weights")).unwrap(), vec![9u8; 2048]);
+        assert_eq!(
+            std::fs::read(model_dir.join("shared.weights")).unwrap(),
+            vec![9u8; 2048]
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

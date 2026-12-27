@@ -225,7 +225,10 @@ impl Spotter {
                 continue;
             }
             let spellings = phrase_spellings(trimmed, &vocab)?;
-            log::info!("KWS mapped keyword '{trimmed}' -> {} spellings", spellings.len());
+            log::info!(
+                "KWS mapped keyword '{trimmed}' -> {} spellings",
+                spellings.len()
+            );
             for tokenized in spellings {
                 if keyword_map
                     .insert(tokenized.clone(), trimmed.to_string())
@@ -301,7 +304,16 @@ mod tests {
 
     #[test]
     fn a_word_gets_every_vocabulary_spelling_with_the_shortest_first() {
-        let v = vocab(&["\u{2581}", "\u{2581}Y", "ELLOW", "E", "LLOW", "Y", "EL", "LOW"]);
+        let v = vocab(&[
+            "\u{2581}",
+            "\u{2581}Y",
+            "ELLOW",
+            "E",
+            "LLOW",
+            "Y",
+            "EL",
+            "LOW",
+        ]);
         let spellings = phrase_spellings("yellow", &v).unwrap();
         assert_eq!(spellings[0], "\u{2581}Y ELLOW");
         assert!(spellings.contains(&"\u{2581}Y EL LOW".to_string()));
@@ -350,8 +362,9 @@ mod tests {
         let v = letters();
         let spellings = phrase_spellings("hey, dictate!", &v).unwrap();
         assert!(!spellings.is_empty());
-        assert!(spellings.iter().all(|s| s.starts_with("\u{2581}H")
-            || s.starts_with("\u{2581} H")));
+        assert!(spellings
+            .iter()
+            .all(|s| s.starts_with("\u{2581}H") || s.starts_with("\u{2581} H")));
         assert_eq!(
             phrase_spellings("agent", &v).unwrap(),
             phrase_spellings("\"agent.\"", &v).unwrap()
@@ -371,7 +384,10 @@ mod tests {
             assert!(phrase_spellings(phrase, &v).is_err(), "{phrase}");
         }
         for phrase in ["hey dictate", "computer", "start dictation"] {
-            assert!(!phrase_spellings(phrase, &v).unwrap().is_empty(), "{phrase}");
+            assert!(
+                !phrase_spellings(phrase, &v).unwrap().is_empty(),
+                "{phrase}"
+            );
         }
     }
 
