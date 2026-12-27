@@ -3,9 +3,8 @@
 Usage: python3 scripts/check-version.py v0.4.2 [repo root]
 
 The version lives in package.json, package-lock.json, src-tauri/tauri.conf.json,
-src-tauri/Cargo.toml (directly, or inherited with `version.workspace = true`
-from the root Cargo.toml), and Cargo.lock. A tag that disagrees with any of
-them would ship installers that report the wrong version to the updater or
+Cargo.toml, both workspace member manifests and Cargo.lock. A tag that
+disagrees with any of them would report the wrong version to the updater or
 leave the lockfiles out of sync with the release tag.
 """
 import json
@@ -26,14 +25,15 @@ def versions(root: Path) -> dict[str, str]:
     tauri = json.loads((root / 'src-tauri/tauri.conf.json').read_text(encoding='utf-8'))
     found['src-tauri/tauri.conf.json'] = tauri.get('version', '')
 
-    cargo = tomllib.loads((root / 'src-tauri/Cargo.toml').read_text(encoding='utf-8'))
-    version = cargo['package'].get('version')
-    if isinstance(version, dict) and version.get('workspace'):
-        workspace = tomllib.loads((root / 'Cargo.toml').read_text(encoding='utf-8'))
-        version = workspace['workspace']['package']['version']
-        found['src-tauri/Cargo.toml (workspace)'] = version
-    else:
-        found['src-tauri/Cargo.toml'] = version
+    workspace = tomllib.loads((root / 'Cargo.toml').read_text(encoding='utf-8'))
+    found['Cargo.toml'] = workspace['workspace']['package']['version']
+    for member in ('src-tauri', 'crates/opendictate-core'):
+        manifest = f'{member}/Cargo.toml'
+        cargo = tomllib.loads((root / manifest).read_text(encoding='utf-8'))
+        version = cargo['package'].get('version')
+        if isinstance(version, dict) and version.get('workspace'):
+            version = found['Cargo.toml']
+        found[manifest] = version
 
     cargo_lock = tomllib.loads((root / 'Cargo.lock').read_text(encoding='utf-8'))
     locked = {
