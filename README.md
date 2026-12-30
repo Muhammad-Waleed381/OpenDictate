@@ -36,7 +36,7 @@
 - **Types into any app.** Email, chat, documents, your code editor, the terminal, AI coding tools. One shortcut, everywhere.
 - **Words appear as you speak.** Live models type each phrase while you talk. The others transcribe the moment you stop, in a fraction of the time you spoke.
 - **Private by design.** Speech recognition runs on your computer. Your voice never leaves it, and there's no account or telemetry.
-- **27 speech models.** NVIDIA Parakeet and Nemotron, OpenAI Whisper, Cohere Transcribe 2, Qwen3-ASR, Meta Omnilingual and more, from 30 MB to 1.9 GB. English by default, and over 1,600 languages across them.
+- **27 speech models plus 38 Telegram TinyASR packs.** NVIDIA Parakeet and Nemotron, OpenAI Whisper, Cohere Transcribe 2, Qwen3-ASR, Meta Omnilingual and more, from 30 MB to 1.9 GB. English by default, and over 1,600 languages across them.
 - **AI polish built in.** Optional cleanup of filler words and rambling, a different style for each app, and editing selected text by voice, with a small model that also runs on your computer.
 - **Made for heavy writers.** Voice commands, a personal dictionary, snippets, history with search, and stats.
 - **Free and open source** under the MIT licence. No paid tier.
@@ -77,7 +77,7 @@ How it compares with two popular alternatives, from their public sites, docs and
 | **Source code** | Open (MIT) | Open (MIT) | Closed |
 | **Account** | None | Only for its cloud features | Licence key for Pro |
 | **Platforms** | Windows, macOS, Linux | Windows, macOS, Linux, iOS | macOS, Windows, Linux (Wayland only), iOS, Android |
-| **Local speech models** | Parakeet, Whisper, Cohere Transcribe 2, Canary, SenseVoice, Qwen3-ASR, Moonshine, Omnilingual, Nemotron | Whisper, Parakeet, Nemotron, Cohere Transcribe 2 | Whisper; Parakeet and Cohere Transcribe 2 with Pro |
+| **Local speech models** | Parakeet, Whisper, Cohere Transcribe 2, Canary, SenseVoice, Qwen3-ASR, Moonshine, Omnilingual, Nemotron, TinyASR | Whisper, Parakeet, Nemotron, Cohere Transcribe 2 | Whisper; Parakeet and Cohere Transcribe 2 with Pro |
 | **AI polish on your computer** | Yes, built in (Qwen3.5) | Yes, built in | Yes (S1-mini, English) |
 | **A different style per app** | Yes (Modes) | Yes (tone per kind of app) | Yes (Modes, with Pro) |
 | **Edit selected text by voice** | Yes | Yes | Yes (Super mode) |
@@ -159,7 +159,11 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 
 ## Speech models
 
-Pick and download models in the **Models** tab: 27 speech models from NVIDIA, OpenAI, Cohere, Alibaba, Meta and Useful Sensors. Most come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) model releases; Cohere Transcribe 2 and Parakeet TDT 0.6B v3 run on [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). They run on your CPU (the transcribe.cpp models can use the GPU; see [GPU acceleration](#gpu-acceleration)).
+[Telegram TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) offers 38 CPU-only language packs. Choose **Telegram** in **Models**, select a pack, and download it once. Choose **Use** under **While you speak** for live typing or **After you stop** for full-recording transcription. Both use your dictionary. Parakeet remains the default.
+
+**Settings → Language → Auto** uses TinyLID locally to choose among the languages in the selected pack. Live detection buffers about two seconds of audio before the first words appear. After a pause ends a phrase, Auto listens for the language again. Choose a writing system explicitly when a pack offers several for the same language. Pick a specific language for faster startup or short phrases. Each pack includes its own voice detector and language identifier. The [Rust runtime](https://github.com/dkaraush/tinyasr) and model weights are distributed under Apache 2.0.
+
+The **Models** tab also offers 27 speech models from NVIDIA, OpenAI, Cohere, Alibaba, Meta and Useful Sensors. Most come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) model releases; Cohere Transcribe 2 and Parakeet TDT 0.6B v3 run on [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). They run on your CPU (the transcribe.cpp models can use the GPU; see [GPU acceleration](#gpu-acceleration)).
 
 Speeds were measured on a 4-core laptop CPU (Intel Core i5-8350U, no GPU) with real speech, as time spent per second of audio. **0.1× means 10 seconds of speech takes about 1 second.** Newer CPUs are faster.
 
