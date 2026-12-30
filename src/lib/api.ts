@@ -65,6 +65,7 @@ export interface Settings {
   input_target: "text" | "terminal";
   heatmap_color: string;
   vad_sensitivity: number;
+  tinyasr_live?: boolean;
   continuous: boolean;
   hold_to_talk: boolean;
   autostart: boolean;
@@ -129,6 +130,7 @@ export type SettingsPatch = Partial<
     | "input_target"
     | "heatmap_color"
     | "vad_sensitivity"
+    | "tinyasr_live"
     | "continuous"
     | "hold_to_talk"
     | "autostart"

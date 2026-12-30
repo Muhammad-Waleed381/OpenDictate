@@ -391,7 +391,7 @@ pub fn start(app: &AppHandle, state: &AppState, test: bool) -> Result<(), String
     }
     state.user_dictation_active.store(true, Ordering::SeqCst);
 
-    let streaming = !test && models::is_streaming_model(&model_id);
+    let streaming = !test && uses_live_model(state, &model_id);
     let continuous =
         !test && !streaming && state.settings.lock().map(|s| s.continuous).unwrap_or(false);
     let setup = if streaming {
@@ -446,7 +446,10 @@ pub fn start(app: &AppHandle, state: &AppState, test: bool) -> Result<(), String
             .ok();
     }
     spawn_level_emitter(app, state, token);
-    if !test && models::is_caption_model_ready() {
+    if !test
+        && !(streaming && models::speech_engine_key(&model_id) == Some("tinyasr"))
+        && models::is_caption_model_ready()
+    {
         spawn_caption_loop(app, state, token);
     }
     spawn_capture_guard(app, token, !streaming && !continuous, !test);
@@ -617,7 +620,10 @@ impl PendingStop {
                     .ok_or_else(|| "streaming session is missing".to_string())?;
                 pipe.recognizer.accept(&pipe.session, &audio);
                 pipe.recognizer.finish(&pipe.session);
-                let raw = pipe.recognizer.result(&pipe.session);
+                let raw = pipe
+                    .recognizer
+                    .checked_result(&pipe.session)
+                    .map_err(|e| e.to_string())?;
                 let duration_ms = pipe.session.started_at.elapsed().as_millis() as u64;
                 let _inference = state.sessions.inference.lock().map_err(|e| e.to_string())?;
                 return finalize_transcript(
@@ -913,12 +919,18 @@ fn spawn_continuous_loop(
     Ok(())
 }
 
+fn uses_live_model(state: &AppState, id: &str) -> bool {
+    models::is_streaming_model(id)
+        || (models::speech_engine_key(id) == Some("tinyasr")
+            && state.settings.lock().is_ok_and(|s| s.tinyasr_live))
+}
+
 pub fn warmup_current_model(state: &AppState) {
     let model_id = selected_model_id(state);
     if !models::is_model_installed(&model_id) {
         return;
     }
-    if models::is_streaming_model(&model_id) {
+    if uses_live_model(state, &model_id) {
         let _ = warmup_streaming(state);
     } else {
         let _ = load_engine(state);
@@ -942,7 +954,11 @@ pub fn warmup_streaming(state: &AppState) -> Result<Arc<StreamingRecognizer>, St
     let recognizer = Arc::new(
         StreamingRecognizer::new_with_provider(
             &models::model_dir_for(&model_id),
-            Some("nemo_transducer"),
+            if models::speech_engine_key(&model_id) == Some("tinyasr") {
+                Some("tinyasr")
+            } else {
+                Some("nemo_transducer")
+            },
             provider,
         )
         .map_err(|e| e.to_string())?,
@@ -2108,6 +2124,15 @@ pub fn invalidate_model_cache(state: &AppState, id: &str) {
             }
         }
         _ if models::speech_engine_key(id).is_some() => {
+            if models::speech_engine_key(id) == Some("tinyasr") {
+                let mut cache = state
+                    .streaming_engine
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if cache.as_ref().is_some_and(|c| c.model_id == id) {
+                    *cache = None;
+                }
+            }
             let _loading = state
                 .stt_engine_load
                 .lock()
@@ -2125,7 +2150,7 @@ pub fn invalidate_model_cache(state: &AppState, id: &str) {
 /// The provider the requested model actually uses after fallback, or
 /// `None` while that model is not loaded.
 pub fn active_provider(state: &AppState, model_id: &str) -> Option<String> {
-    if models::is_streaming_model(model_id) {
+    if uses_live_model(state, model_id) {
         let cache = state.streaming_engine.lock().ok()?;
         cache
             .as_ref()
@@ -3264,6 +3289,18 @@ mod session_regressions {
             pending_audio: Arc::new(std::sync::Mutex::new(None)),
             recordings_dir: std::env::temp_dir().join("opendictate-test-recordings"),
         }
+    }
+
+    #[test]
+    fn tiny_live_preference_is_scoped_to_dual_mode_packs() {
+        let state = test_state();
+        let id = "tinyasr-hi-mr-ur";
+        assert!(!uses_live_model(&state, id));
+        state.settings.lock().unwrap().tinyasr_live = true;
+        assert!(uses_live_model(&state, id));
+        assert!(!uses_live_model(&state, models::STT_MODEL_ID));
+        state.settings.lock().unwrap().tinyasr_live = false;
+        assert!(uses_live_model(&state, models::PARAKEET_STREAMING_MODEL_ID));
     }
 
     #[test]

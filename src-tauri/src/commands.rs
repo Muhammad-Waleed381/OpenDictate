@@ -577,6 +577,9 @@ fn patched_settings(
             current.vad_sensitivity = value;
         }
     }
+    if let Some(value) = settings.tinyasr_live {
+        current.tinyasr_live = value;
+    }
     if let Some(value) = settings.continuous {
         current.continuous = value;
     }
@@ -925,7 +928,7 @@ fn apply_settings_with(
             format!("{error}; rollback errors: {}", rollback_errors.join("; "))
         });
     }
-    if previous.gpu != next.gpu {
+    if previous.gpu != next.gpu || previous.tinyasr_live != next.tinyasr_live {
         let _loading = state.stt_engine_load.lock().map_err(|e| e.to_string())?;
         *state.stt_engine.lock().map_err(|e| e.to_string())? = None;
         *state.streaming_engine.lock().map_err(|e| e.to_string())? = None;
