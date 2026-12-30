@@ -174,6 +174,7 @@ pub enum ModelKind {
     SenseVoice,
     /// A GGUF model run by transcribe.cpp (see [`super::ggml`]).
     Ggml,
+    TinyAsr,
 }
 
 impl ModelKind {
@@ -197,14 +198,16 @@ impl ModelKind {
             ModelKind::NemoCtc
             | ModelKind::NemoTransducer
             | ModelKind::OmnilingualCtc
+            | ModelKind::TinyAsr
             | ModelKind::Ggml => None,
         }
     }
 }
 
 pub struct SttEngine {
-    /// The sherpa-onnx recognizer; `None` for a transcribe.cpp model.
+    /// The sherpa-onnx recognizer, absent for TinyASR and transcribe.cpp.
     recognizer: Option<OfflineRecognizer>,
+    tiny: Option<Box<super::tiny::Tiny>>,
     ggml: Option<super::ggml::GgmlEngine>,
     kind: ModelKind,
     /// A TDT model, which decodes with beam search (see [`is_tdt`]).
@@ -298,6 +301,18 @@ impl SttEngine {
             )));
         }
 
+        if kind == ModelKind::TinyAsr {
+            return Ok(Self {
+                tiny: Some(Box::new(super::tiny::Tiny::load(model_dir, language)?)),
+                ggml: None,
+                recognizer: None,
+                provider: "cpu",
+                kind,
+                tdt: false,
+                hotword_tokenizer: None,
+                qwen3_language: None,
+            });
+        }
         if kind == ModelKind::Ggml {
             let ggml = super::ggml::GgmlEngine::load(model_dir, language, provider.gguf_gpu())?;
             log::info!(
@@ -308,6 +323,7 @@ impl SttEngine {
             return Ok(Self {
                 recognizer: None,
                 provider: ggml.provider,
+                tiny: None,
                 ggml: Some(ggml),
                 kind,
                 tdt: false,
@@ -686,7 +702,9 @@ impl SttEngine {
                     ..Default::default()
                 }
             }
-            ModelKind::Ggml => unreachable!("transcribe.cpp models return above"),
+            ModelKind::TinyAsr | ModelKind::Ggml => {
+                unreachable!("non-ONNX models return above")
+            }
         };
 
         if tdt {
@@ -742,6 +760,7 @@ impl SttEngine {
 
         Ok(Self {
             recognizer: Some(recognizer),
+            tiny: None,
             ggml: None,
             kind,
             tdt,
@@ -753,12 +772,11 @@ impl SttEngine {
         })
     }
 
-    /// The sherpa-onnx recognizer. Only transcribe.cpp engines lack one, and
-    /// every public entry point hands those to [`super::ggml`] first.
+    /// TinyASR and transcribe.cpp return before reaching the ONNX path.
     fn recognizer(&self) -> &OfflineRecognizer {
         self.recognizer
             .as_ref()
-            .expect("sherpa-onnx path taken by a transcribe.cpp engine")
+            .expect("non-ONNX engine on the sherpa-onnx path")
     }
 
     /// Leave fillers, repetitions and false starts out of transcripts, for
@@ -771,7 +789,7 @@ impl SttEngine {
 
     /// Whether the engine decodes with beam search.
     pub fn uses_beam_search(&self) -> bool {
-        self.tdt
+        self.tdt || self.tiny.is_some()
     }
 
     /// Hotwords in the form the native decoder takes, when it takes any.
@@ -805,6 +823,9 @@ impl SttEngine {
     pub fn transcribe(&self, audio: &[f32], hotwords: Option<&str>) -> Result<String> {
         if audio.len() < MIN_AUDIO_SAMPLES {
             return Ok(String::new());
+        }
+        if let Some(tiny) = &self.tiny {
+            return tiny.transcribe(audio, hotwords);
         }
         if let Some(ggml) = &self.ggml {
             return ggml.transcribe(audio, hotwords);
@@ -845,11 +866,11 @@ impl SttEngine {
         if chunks.is_empty() {
             return Ok(Vec::new());
         }
-        if let Some(ggml) = &self.ggml {
+        if self.ggml.is_some() || self.tiny.is_some() {
             return chunks
                 .iter()
                 .filter(|chunk| chunk.len() >= MIN_AUDIO_SAMPLES)
-                .map(|chunk| ggml.transcribe(chunk, hotwords))
+                .map(|chunk| self.transcribe(chunk, hotwords))
                 .filter(|text| !matches!(text, Ok(t) if t.is_empty()))
                 .collect();
         }
