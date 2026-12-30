@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["vendor/tinyasr"]
 resolver = "2"
 members = ["crates/opendictate-core", "src-tauri"]
 
@@ -13,3 +14,7 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 incremental = false
+
+# The pure Rust inference kernels need vectorization even in desktop dev builds.
+[profile.dev.package.tinyasr]
+opt-level = 3
