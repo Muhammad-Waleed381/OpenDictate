@@ -8,8 +8,9 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { toast } from "@/components/ui/toast";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
-import { AudioLines, Box, Captions, Check, Download, Loader2, RefreshCw, Search, Trash2, WandSparkles, X } from "lucide-react";
+import { Send, AudioLines, Box, Captions, Check, Download, Loader2, RefreshCw, Search, Trash2, WandSparkles, X } from "lucide-react";
 import { formatBytes, cn } from "@/lib/utils";
+import { languageName } from "@/lib/languageNames";
 import { DEFAULT_POLISH_MODEL } from "@/components/BuiltInPolish";
 
 function modelSize(model: { installed: boolean; disk_bytes: number; size_bytes: number }): number | null {
@@ -49,6 +50,7 @@ const RECOMMENDED: Record<string, string> = {
 export function languageSummary(model: api.ModelInfo): string | null {
   if (model.kind !== "stt" || !model.languages) return null;
   const codes = model.languages;
+  if (model.engine_key === "tinyasr" && codes.length > 1) return "Auto language detection";
   if (codes.length === 0) return model.language_auto ? "Many languages" : null;
   if (codes.length === 1 && codes[0] === "en") return "English";
   if (codes.length === 1) return "1 language";
@@ -90,6 +92,7 @@ export function CohereLogo({ className = "size-3.5" }: { className?: string }) {
 
 export function CompanyLogo({ company, className = "size-3.5" }: { company: string; className?: string }) {
   const norm = company.trim().toLowerCase();
+  if (norm === "telegram") return <Send className={className} aria-hidden />;
   if (norm.includes("nvidia")) return <NvidiaLogo className={className} />;
   if (norm.includes("openai") || norm.includes("whisper")) return <OpenAiLogo className={className} />;
   if (norm.includes("meta")) return <MetaLogo className={className} />;
@@ -123,10 +126,11 @@ export function ModelCard() {
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
-  const [view, setView] = useState<"streaming" | "non-streaming">(() => {
-    const active = catalog.find((m) => m.id === settings?.stt_model);
-    return active?.streaming ? "streaming" : "non-streaming";
-  });
+  const [tinyPack, setTinyPack] = useState("");
+  const active = catalog.find((m) => m.id === settings?.stt_model);
+  const activeView = active?.streaming || (active?.engine_key === "tinyasr" && settings?.tinyasr_live)
+    ? "streaming" : "non-streaming";
+  const [view, setView] = useState<"streaming" | "non-streaming">(activeView);
 
   const isModelDownloading = (id: string) =>
     startingDownloads.includes(id) || modelProgress.some((p) => p.file === id);
@@ -140,12 +144,9 @@ export function ModelCard() {
   // was streaming. Re-sync once the catalog/settings arrive.
   // The catalog gets a new array after every refresh, so depending on it would
   // switch the user's tab whenever a download finished.
-  const catalogLoaded = catalog.length > 0;
   useEffect(() => {
-    const active = catalog.find((m) => m.id === settings?.stt_model);
-    if (active) setView(active.streaming ? "streaming" : "non-streaming");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [catalogLoaded, settings?.stt_model]);
+    if (active) setView(activeView);
+  }, [active?.id, activeView]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -227,7 +228,11 @@ export function ModelCard() {
   const handleUse = async (modelId: string, engineKey: string) => {
     if (useStore.getState().recording || useStore.getState().recordingBusy || isModelDownloading(modelId)) return;
     try {
-      await api.setSettings({ engine: engineKey, stt_model: modelId });
+      await api.setSettings({
+        engine: engineKey, stt_model: modelId,
+        ...(engineKey === "tinyasr" && { tinyasr_live: view === "streaming" }),
+      });
+      if (engineKey === "tinyasr") setTinyPack(modelId);
       await useStore.getState().refreshAll();
       api.warmupModel(engineKey).catch(() => {});
     } catch (e) {
@@ -276,7 +281,7 @@ export function ModelCard() {
   const captionCancelling = captionModel ? isModelCancelling(captionModel.id) : false;
   const q = searchQuery.trim().toLowerCase();
 
-  const COMPANY_ORDER = ["NVIDIA", "OpenAI", "Meta", "Cohere", "Next-gen Kaldi", "Silero"];
+  const COMPANY_ORDER = ["NVIDIA", "Telegram", "OpenAI", "Meta", "Cohere", "Next-gen Kaldi", "Silero"];
   const availableCompanies = Array.from(
     new Set(
       sttModels
@@ -293,23 +298,34 @@ export function ModelCard() {
   });
 
   const tabModels = sttModels
-    .filter((m) => m.streaming === (view === "streaming"))
+    .filter((m) => m.engine_key === "tinyasr" || m.streaming === (view === "streaming"))
     .filter((m) => (selectedCompany ? m.company === selectedCompany : true));
 
-  const visibleModels = q
+  const matches = q
     ? tabModels.filter(
         (m) =>
           m.name.toLowerCase().includes(q) ||
           m.id.toLowerCase().includes(q) ||
           (m.engine_key ?? "").toLowerCase().includes(q) ||
-          (m.company ?? "").toLowerCase().includes(q)
+          (m.company ?? "").toLowerCase().includes(q) ||
+          (m.engine_key === "tinyasr" && m.languages?.some((code) =>
+            code.toLowerCase() === q || languageName(code).toLowerCase().includes(q)))
       )
     : tabModels;
+  // Both modes share one installation. Bulk download includes only the displayed pack.
+  const packs = matches.filter((m) => m.engine_key === "tinyasr");
+  const pack = packs.find((m) => m.id === tinyPack)
+    ?? packs.find((m) => isModelDownloading(m.id))
+    ?? packs.find((m) => m.id === settings?.stt_model)
+    ?? packs.find((m) => m.installed)
+    ?? packs.find((m) => m.id === "tinyasr-en-ru-uk")
+    ?? packs[0];
+  const visibleModels = matches.filter((m) => m.engine_key !== "tinyasr" || m === pack);
   const missingCount = visibleModels.filter((m) => m.available && !m.installed).length;
   const otherTab = view === "streaming" ? "non-streaming" : "streaming";
   const otherTabMatches = q
     ? sttModels
-        .filter((m) => m.streaming === (otherTab === "streaming"))
+        .filter((m) => m.engine_key !== "tinyasr" && m.streaming === (otherTab === "streaming"))
         .filter((m) => (selectedCompany ? m.company === selectedCompany : true))
         .filter(
           (m) =>
@@ -324,9 +340,11 @@ export function ModelCard() {
   const firstAvailable = sortedModels.findIndex((m) => !m.installed);
   const hasInstalled = sortedModels.some((m) => m.installed);
 
+  const regular = sttModels.filter((m) => m.engine_key !== "tinyasr");
+  const grouped = Number(regular.length !== sttModels.length);
   const viewCounts = {
-    streaming: sttModels.filter((m) => m.streaming).length,
-    "non-streaming": sttModels.filter((m) => !m.streaming).length,
+    streaming: regular.filter((m) => m.streaming).length + grouped,
+    "non-streaming": regular.filter((m) => !m.streaming).length + grouped,
   };
   const installedCount = sortedModels.filter((m) => m.installed).length;
 
@@ -385,7 +403,8 @@ export function ModelCard() {
     }
     const progress = modelProgress.find((p) => p.file === model.id);
     const isActive =
-      model.engine_key != null && settings?.engine === model.engine_key && settings?.stt_model === model.id;
+      model.engine_key != null && settings?.engine === model.engine_key && settings?.stt_model === model.id &&
+      (model.engine_key !== "tinyasr" || Boolean(settings.tinyasr_live) === (view === "streaming"));
     const busy = isModelDownloading(model.id);
     const cancelling = isModelCancelling(model.id);
     const recommended = RECOMMENDED[model.id];
@@ -395,6 +414,26 @@ export function ModelCard() {
       !modelsStatus?.gpu_active &&
       (modelsStatus?.streaming_rtf_x100 ?? 0) > 150;
 
+    if (model === pack) {
+      listRows.push(
+        <label key="tinyasr-pack" className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
+          TinyASR language pack
+          <select className="min-w-0 max-w-full rounded-md border border-border bg-background px-2 py-1"
+            value={pack.id} onChange={(event) => setTinyPack(event.target.value)}>
+            {packs.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name.replace("TinyASR · ", "")}
+                {isModelDownloading(m.id) ? " · Downloading" : m.installed ? " · Installed" : ""}
+              </option>
+            ))}
+          </select>
+          <span className="text-xs text-muted-foreground">
+            {pack.languages?.length === 1 ? "Single-language pack." : "Auto detects speech within this pack."}
+            {" "}One download covers both modes.
+          </span>
+        </label>
+      );
+    }
     listRows.push(
       <ModelRow
         key={model.id}

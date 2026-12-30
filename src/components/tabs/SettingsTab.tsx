@@ -1,3 +1,4 @@
+import { languageName, LANGUAGE_NAMES } from "@/lib/languageNames";
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -264,37 +265,6 @@ function hotkeyKeys(hotkey: string): string[] {
   return formatHotkey(hotkey).split(" ").filter(Boolean);
 }
 
-// Every language the multilingual models accept: Whisper Turbo takes all of
-// them, Cohere Transcribe takes all but Hindi and Urdu.
-const LANGUAGE_NAMES: Record<string, string> = {
-  ar: "Arabic",
-  zh: "Chinese",
-  nl: "Dutch",
-  en: "English",
-  fr: "French",
-  de: "German",
-  el: "Greek",
-  hi: "Hindi",
-  it: "Italian",
-  ja: "Japanese",
-  ko: "Korean",
-  pl: "Polish",
-  pt: "Portuguese",
-  es: "Spanish",
-  ur: "Urdu",
-  vi: "Vietnamese",
-};
-
-/** English name of a language code, for codes outside LANGUAGE_NAMES. */
-function languageName(code: string): string {
-  if (LANGUAGE_NAMES[code]) return LANGUAGE_NAMES[code];
-  try {
-    return new Intl.DisplayNames(["en"], { type: "language" }).of(code) ?? code;
-  } catch {
-    return code;
-  }
-}
-
 // Spots on the screen picture, top row first, so arrow keys read left to right.
 const DOCK_SPOTS = [
   { value: "top_left", label: "Top left", spot: "top-3 left-1" },
@@ -366,6 +336,8 @@ export function SettingsTab() {
   const activeModel = catalog.find(
     (m) => m.id === (settings?.stt_model || "parakeet-tdt-ctc-110m-int8"),
   );
+  const tiny = activeModel?.engine_key === "tinyasr";
+  const autoLabel = tiny ? "Auto (detect speech)" : "Auto (system default)";
   const languages = languageChoices(activeModel, Object.keys(LANGUAGE_NAMES));
   const languageOptions = [...languages.codes].sort((a, b) =>
     languageName(a).localeCompare(languageName(b)),
@@ -840,15 +812,15 @@ export function SettingsTab() {
       <SettingRow
         label="Language"
         htmlFor="language"
-        description={languages.hint ?? "The language you speak."}
+        description={tiny ? "Auto detects speech within this pack. Choose a language to set a specific writing system." : languages.hint ?? "The language you speak."}
         control={
           <Select value={language} onValueChange={handleLanguageChange} disabled={!languages.enabled}>
             <SelectTrigger className="w-64" id="language">
               <Languages className="text-brand" aria-hidden />
-              <SelectValue>{language === "auto" ? "Auto (system default)" : languageName(language)}</SelectValue>
+              <SelectValue>{language === "auto" ? autoLabel : languageName(language)}</SelectValue>
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="auto">Auto (system default)</SelectItem>
+              <SelectItem value="auto">{autoLabel}</SelectItem>
               {languageOptions.map((code) => (
                 <SelectItem key={code} value={code}>
                   {languageName(code)}
