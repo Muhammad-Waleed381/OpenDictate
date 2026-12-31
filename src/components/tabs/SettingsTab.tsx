@@ -812,7 +812,7 @@ export function SettingsTab() {
       <SettingRow
         label="Language"
         htmlFor="language"
-        description={tiny ? "Auto detects speech within this pack. Choose a language to set a specific writing system." : languages.hint ?? "The language you speak."}
+        description={tiny ? "Auto detects the spoken language. Pick a language for faster startup or short phrases." : languages.hint ?? "The language you speak."}
         control={
           <Select value={language} onValueChange={handleLanguageChange} disabled={!languages.enabled}>
             <SelectTrigger className="w-64" id="language">

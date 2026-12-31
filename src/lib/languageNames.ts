@@ -1,3 +1,5 @@
+// Every language the multilingual models accept: Whisper Turbo takes all of
+// them, Cohere Transcribe takes all but Hindi and Urdu.
 export const LANGUAGE_NAMES: Record<string, string> = {
   ar: "Arabic",
   zh: "Chinese",
@@ -17,18 +19,8 @@ export const LANGUAGE_NAMES: Record<string, string> = {
   vi: "Vietnamese",
 };
 
-// TinyASR also uses script and dialect tags outside standard locale codes.
-const tinyLanguageNames: Record<string, string> = {
-  "ar-Levantine": "Levantine Arabic", "ar-Gulf": "Gulf Arabic",
-  sr_latn: "Serbian (Latin)", "hi-Deva": "Hindi (Devanagari)",
-  "mr-Deva": "Marathi (Devanagari)", "ja-Hira": "Japanese (Hiragana)",
-  "ja-Kana": "Japanese (Katakana)", "ku-Kurmanji": "Kurdish (Kurmanji)",
-  "ku-Sorani": "Kurdish (Sorani)", "no-Bokmål": "Norwegian (Bokmål)",
-  "no-Nynorsk": "Norwegian (Nynorsk)", "uz-Latin-Russian": "Uzbek (Latin / Russian)",
-};
-
+/** English name of a language code, for codes outside LANGUAGE_NAMES. */
 export function languageName(code: string): string {
-  if (tinyLanguageNames[code]) return tinyLanguageNames[code];
   if (LANGUAGE_NAMES[code]) return LANGUAGE_NAMES[code];
   try {
     return new Intl.DisplayNames(["en"], { type: "language" }).of(code) ?? code;
