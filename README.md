@@ -36,7 +36,7 @@
 - **Types into any app.** Email, chat, documents, your code editor, the terminal, AI coding tools. One shortcut, everywhere.
 - **Words appear as you speak.** Live models type each phrase while you talk. The others transcribe the moment you stop, in a fraction of the time you spoke.
 - **Private by design.** Speech recognition runs on your computer. Your voice never leaves it, and there's no account or telemetry.
-- **27 speech models plus 38 Telegram TinyASR packs.** NVIDIA Parakeet and Nemotron, OpenAI Whisper, Cohere Transcribe 2, Qwen3-ASR, Meta Omnilingual and more, from 30 MB to 1.9 GB. English by default, and over 1,600 languages across them.
+- **28 speech models.** NVIDIA Parakeet and Nemotron, OpenAI Whisper, Telegram TinyASR, Cohere Transcribe 2, Qwen3-ASR, Meta Omnilingual and more, from 30 MB to 1.9 GB. English by default, and over 1,600 languages across them.
 - **AI polish built in.** Optional cleanup of filler words and rambling, a different style for each app, and editing selected text by voice, with a small model that also runs on your computer.
 - **Made for heavy writers.** Voice commands, a personal dictionary, snippets, history with search, and stats.
 - **Free and open source** under the MIT licence. No paid tier.
@@ -159,9 +159,9 @@ Commands work when you say them on their own. Ordinary sentences are typed as te
 
 ## Speech models
 
-[Telegram TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) offers 38 CPU-only language packs. Choose **Telegram** in **Models**, select a pack, and download it once. Choose **Use** under **While you speak** for live typing or **After you stop** for full-recording transcription. Both use your dictionary. Parakeet remains the default.
+[Telegram TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) adds one compact 33 MB CPU-only model for English, Russian and Ukrainian. Choose **Telegram** in **Models** and download it once. Choose **Use** under **While you speak** for live typing or **After you stop** for full-recording transcription. Both modes use your dictionary. Parakeet remains the default.
 
-**Settings → Language → Auto** uses TinyLID locally to choose among the languages in the selected pack. Live detection buffers about two seconds of audio before the first words appear. After a pause ends a phrase, Auto listens for the language again. Choose a writing system explicitly when a pack offers several for the same language. Pick a specific language for faster startup or short phrases. Each pack includes its own voice detector and language identifier. The [Rust runtime](https://github.com/dkaraush/tinyasr) and model weights are distributed under Apache 2.0.
+**Settings → Language → Auto** uses TinyLID locally to choose between English, Russian and Ukrainian. Live detection buffers about two seconds of audio before the first words appear. After a pause ends a phrase, Auto listens for the language again. Pick a specific language for faster startup or short phrases. The model includes its own voice detector and language identifier. The [Rust runtime](https://github.com/dkaraush/tinyasr) and model weights are distributed under Apache 2.0.
 
 The **Models** tab also offers 27 speech models from NVIDIA, OpenAI, Cohere, Alibaba, Meta and Useful Sensors. Most come from the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) model releases; Cohere Transcribe 2 and Parakeet TDT 0.6B v3 run on [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp). They run on your CPU (the transcribe.cpp models can use the GPU; see [GPU acceleration](#gpu-acceleration)).
 
