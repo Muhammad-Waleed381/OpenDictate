@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { AudioLines, Cpu, Gauge, GripVertical, Palette, Wrench } from "lucide-react";
+import { AudioLines, Cpu, Gauge, GripVertical, Languages, Palette, Sparkles, Wrench } from "lucide-react";
 import { create } from "zustand";
 
 /**
@@ -20,6 +20,31 @@ export interface ReleaseHighlights {
 }
 
 export const WHATS_NEW: Record<string, ReleaseHighlights> = {
+  "0.5.3": {
+    summary: "Telegram TinyASR arrives as one compact multilingual model, plus a broad round of fixes across the app. Happy New Year from OpenDictate!",
+    highlights: [
+      {
+        icon: AudioLines,
+        title: "TinyASR speech model",
+        body: "Choose Telegram in Models and download one 33 MB model for English, Russian and Ukrainian. Use While you speak for live typing or After you stop for full-recording transcription.",
+      },
+      {
+        icon: Languages,
+        title: "Automatic language detection",
+        body: "With Language set to Auto, TinyASR identifies English, Russian or Ukrainian using TinyLID and listens again after each phrase. Pick a specific language for faster startup.",
+      },
+      {
+        icon: Wrench,
+        title: "A steadier app all around",
+        body: "Your Custom dock position sticks every time, History search reaches older and multilingual matches, and dictation, dictionary imports, model updates and microphone selection are more reliable.",
+      },
+      {
+        icon: Sparkles,
+        title: "Happy New Year!",
+        body: "Thank you for typing with OpenDictate this year. Here's to clearer, calmer dictation in 2027.",
+      },
+    ],
+  },
   "0.5.2": {
     summary: "A dock you can drag anywhere, longer recordings that keep going, and a lighter startup.",
     highlights: [
