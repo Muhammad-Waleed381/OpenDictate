@@ -832,16 +832,26 @@ describe("interaction regressions", () => {
         cmd === "search_history" ? Promise.resolve(args?.beforeId ? [entry(3, "old note")] : newestPage)
           : defaultInvoke(cmd, args));
       const { container } = render(<HistoryTab />);
+      const rows = () => container.querySelectorAll("tbody tr").length;
+      const scroll = (globalThis as unknown as { scrollListEnd: () => void }).scrollListEnd;
       fireEvent.change(screen.getByPlaceholderText(/Search/), { target: { value: "note" } });
       await screen.findByText("note 1000");
-      const scroll = (globalThis as unknown as { scrollListEnd: () => void }).scrollListEnd;
-      act(() => { for (let i = 0; i < 9; i++) scroll(); });
+      // The list-end observer attaches after the async search result paints;
+      // scroll it inside waitFor so a fast machine cannot outrun the effect.
+      await waitFor(() => {
+        act(() => scroll());
+        expect(rows()).toBeGreaterThan(50);
+      });
+      act(() => { for (let i = 0; i < 8; i++) scroll(); });
+      expect(rows()).toBe(500);
       const more = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Show older matches");
       expect(more).toBeDefined();
       await act(async () => { fireEvent.click(more!); });
       expect(ipc.invoke).toHaveBeenCalledWith("search_history", { query: "note", beforeId: 501 });
-      act(() => scroll());
-      expect(container.textContent).toContain("old note");
+      await waitFor(() => {
+        act(() => scroll());
+        expect(container.textContent).toContain("old note");
+      });
       fireEvent.change(screen.getByPlaceholderText(/Search/), { target: { value: "" } });
       expect(container.textContent).not.toContain("old note");
     }, 15000);
