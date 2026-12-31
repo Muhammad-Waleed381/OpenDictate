@@ -128,6 +128,7 @@ enum Family {
     SenseVoice,
     /// One GGUF file run by transcribe.cpp instead of sherpa-onnx.
     Ggml,
+    TinyAsr,
     /// A GGUF language model for the built-in AI polish. Installing one also
     /// installs llama.cpp's server, which runs it.
     Llm,
@@ -251,6 +252,12 @@ struct ModelDef {
     /// Archive file names this entry used before. An install from one of
     /// them (or with no source marker, for pre-marker installs) is outdated.
     replaced_archives: bool,
+}
+
+include!("tiny_catalog.rs");
+
+fn all_models() -> impl Iterator<Item = &'static ModelDef> {
+    MODELS.iter().chain(TINY_MODELS)
 }
 
 const MODELS: &[ModelDef] = &[
@@ -771,7 +778,7 @@ const WHISPER_MEDIUM_EN_SHA256: Option<&str> =
     Some("73d95c169a410b5f23a79f8901374b26e0a16a09ea7f02b5e1db983f4cdfdd67");
 
 fn model_def(id: &str) -> Option<&'static ModelDef> {
-    MODELS.iter().find(|m| m.id == id)
+    all_models().find(|m| m.id == id)
 }
 
 /// Platform-appropriate model storage. Never panics: a machine with no
@@ -947,6 +954,7 @@ pub fn engine_kind(id: &str) -> ModelKind {
         Some(Family::Qwen3) => ModelKind::Qwen3Asr,
         Some(Family::Moonshine) => ModelKind::Moonshine,
         Some(Family::SenseVoice) => ModelKind::SenseVoice,
+        Some(Family::TinyAsr) => ModelKind::TinyAsr,
         Some(Family::Ggml) => ModelKind::Ggml,
         _ => ModelKind::NemoCtc,
     }
@@ -977,7 +985,7 @@ pub fn effective_language(id: &str, setting: &str) -> String {
 pub fn streaming_language(id: &str, setting: &str) -> Option<String> {
     let def = model_def(id)?;
     let setting = setting.trim();
-    (def.streaming
+    ((def.streaming || def.family == Family::TinyAsr)
         && def.languages.forced
         && !setting.is_empty()
         && setting != "auto"
@@ -1399,6 +1407,7 @@ fn is_family_ready_in(family: Family, dir: &Path) -> bool {
         Family::Cohere | Family::Canary => is_encoder_decoder_ready_in(dir),
         Family::Qwen3 => is_qwen3_ready_in(dir),
         Family::Moonshine => is_moonshine_ready_in(dir),
+        Family::TinyAsr => tiny_ready(dir),
         Family::Ggml => is_gguf_ready_in(dir),
         // The GGUF model stays installed even if the shared llama-server
         // runtime is missing; outdated/ensure handle the runtime separately.
@@ -1467,9 +1476,7 @@ pub fn is_vad_ready() -> bool {
 }
 
 pub fn is_stt_model_ready() -> bool {
-    MODELS
-        .iter()
-        .any(|m| m.kind == "stt" && is_model_installed(m.id))
+    all_models().any(|m| m.kind == "stt" && is_model_installed(m.id))
 }
 
 pub fn is_model_installed(id: &str) -> bool {
@@ -1569,8 +1576,7 @@ pub fn model_disk_bytes(id: &str) -> u64 {
 }
 
 pub fn catalog() -> Vec<ModelInfo> {
-    MODELS
-        .iter()
+    all_models()
         .map(|def| model_info(def, model_disk_bytes(def.id)))
         .collect()
 }
@@ -1588,7 +1594,7 @@ fn model_info(def: &ModelDef, disk_bytes: u64) -> ModelInfo {
         kind: def.kind.to_string(),
         engine_key: def.engine_key.map(|s| s.to_string()),
         company: def.company.map(|s| s.to_string()),
-        size_bytes: def.size_bytes,
+        size_bytes: download_size(def),
         disk_bytes,
         installed,
         // transcribe.cpp requires specific x86 CPU features (see `ggml::cpu_supported`),
@@ -2331,7 +2337,7 @@ fn placer_for(id: &str) -> Option<Placer> {
         Family::Qwen3 => place_qwen3,
         Family::Moonshine => place_moonshine,
         // A single file, installed by `install_single_file`.
-        Family::Ggml | Family::Llm | Family::Vad => return None,
+        Family::TinyAsr | Family::Ggml | Family::Llm | Family::Vad => return None,
     })
 }
 
@@ -2442,6 +2448,98 @@ fn expected_for(def: &ModelDef) -> Option<Expected<'static>> {
     })
 }
 
+fn download_size(def: &ModelDef) -> u64 {
+    if def.family == Family::TinyAsr {
+        def.size_bytes + TINY_HELPERS.iter().map(|asset| asset.2).sum::<u64>()
+    } else {
+        def.size_bytes
+    }
+}
+
+// Persist lengths from the verified gzip streams. Checking the small headers
+// and lengths avoids rehashing every installed pack on each status refresh.
+const TINY_LENGTHS: &str = ".tiny-lengths";
+
+fn tiny_ready(dir: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(dir.join(TINY_LENGTHS)) else {
+        return false;
+    };
+    let Ok(lengths) = serde_json::from_slice::<[u64; 3]>(&bytes) else {
+        return false;
+    };
+    let files: [(&str, &[u8]); 3] = [
+        ("model.tzf", b"TZF"),
+        ("silero_vad.onnx", b"\x08\x08\x12\x06silero"),
+        ("tinylid.bin", b"TLID"),
+    ];
+    files
+        .into_iter()
+        .zip(lengths)
+        .all(|((name, header), size)| {
+            let path = dir.join(name);
+            let mut prefix = [0; 10];
+            size >= 1_000_000
+                && valid_file_size(&path, size) == Some(size)
+                && File::open(path)
+                    .and_then(|mut f| f.read_exact(&mut prefix))
+                    .is_ok()
+                && prefix.starts_with(header)
+        })
+}
+
+fn install_tiny(
+    def: &ModelDef,
+    progress: &mut dyn FnMut(&str, u64, u64),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
+    let id = def.id;
+    let staging = staging_dir_for(id);
+    std::fs::create_dir_all(&staging)?;
+    let compressed = staging.join("asset.gz");
+    let mut offset = 0;
+    let total = download_size(def);
+    let mut lengths = Vec::new();
+    let pack = (
+        "model.tzf",
+        def.url,
+        def.size_bytes,
+        def.sha256.expect("pinned TinyASR pack"),
+    );
+    for (name, url, size, sha256) in std::iter::once(pack).chain(TINY_HELPERS.iter().copied()) {
+        if cancelled() {
+            return Err(cancelled_error());
+        }
+        download_verified(
+            url,
+            &compressed,
+            Some(Expected { size, sha256 }),
+            &mut |n, _| progress(id, offset + n, total),
+            cancelled,
+            DOWNLOAD_INACTIVITY,
+        )?;
+        let mut decoder = flate2::read::GzDecoder::new(File::open(&compressed)?);
+        lengths.push(std::io::copy(
+            &mut decoder,
+            &mut File::create(staging.join(name))?,
+        )?);
+        drop(decoder);
+        std::fs::remove_file(&compressed)?;
+        offset += size;
+    }
+    if cancelled() {
+        return Err(cancelled_error());
+    }
+    std::fs::write(
+        staging.join(TINY_LENGTHS),
+        serde_json::to_vec(&lengths).map_err(std::io::Error::other)?,
+    )?;
+    if !is_model_ready_in(id, &staging) {
+        return Err(CoreError::Download(format!("Incomplete TinyASR pack {id}")));
+    }
+    std::fs::write(staging.join(SOURCE_MARKER), def.url)?;
+    swap_into_place(id, &staging, &model_dir_for(id))
+}
+
 fn install_catalog_model(
     id: &str,
     on_progress: &mut dyn FnMut(&str, u64, u64),
@@ -2449,7 +2547,9 @@ fn install_catalog_model(
 ) -> Result<()> {
     let def = model_def(id).ok_or_else(|| CoreError::Download(format!("unknown model '{id}'")))?;
     clean_install_artifacts(id);
-    let result = if def.family == Family::Ggml {
+    let result = if def.family == Family::TinyAsr {
+        install_tiny(def, on_progress, is_cancelled)
+    } else if def.family == Family::Ggml {
         install_single_file(def, on_progress, is_cancelled)
     } else if def.family == Family::Llm {
         install_language_model(def, on_progress, is_cancelled)
@@ -3937,20 +4037,113 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "downloads a pinned TinyASR pack and its two helpers (39 MB)"]
+    fn tiny_download_and_load() {
+        let tmp = fixture("tiny-download");
+        let _root = TestModelRoot::new(&tmp);
+        let id = "tinyasr-en-ru-uk";
+        let expected = download_size(model_def(id).unwrap());
+        let mut received = 0;
+        ensure_model(id, &mut |file, n, total| {
+            assert_eq!(file, id);
+            assert_eq!(total, expected);
+            received = n;
+        })
+        .unwrap();
+        assert_eq!(received, expected);
+        assert!(is_model_installed(id));
+        assert!(!is_model_outdated(id));
+        let dir = model_dir_for(id);
+        let engine = super::super::tiny::Tiny::load(&dir, None).unwrap();
+        assert!(engine.transcribe(&[0.0; 16000], None).unwrap().is_empty());
+        drop(engine);
+        remove_model(id).unwrap();
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn tiny_packs_share_modes_and_require_complete_installs() {
+        assert_eq!(TINY_MODELS.len(), 38);
+        let mut ids = HashSet::new();
+        for def in TINY_MODELS {
+            assert!(ids.insert(def.id));
+            assert_eq!(engine_kind(def.id), ModelKind::TinyAsr);
+            assert_eq!(download_size(def), def.size_bytes + 5_814_857);
+            assert_eq!(effective_language(def.id, "auto"), "auto");
+            assert_eq!(streaming_language(def.id, "auto"), None);
+            for &lang in def.languages.codes {
+                assert_eq!(effective_language(def.id, lang), lang);
+                assert_eq!(streaming_language(def.id, lang).as_deref(), Some(lang));
+            }
+        }
+        let id = "tinyasr-hi-mr-ur";
+        assert_eq!(effective_language(id, "fr"), "auto");
+        assert_eq!(streaming_language(id, "fr"), None);
+        let tmp = fixture("tinyasr");
+        let _root = TestModelRoot::new(&tmp);
+        let dir = model_dir_for(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["model.tzf", "silero_vad.onnx", "tinylid.bin"] {
+            assert!(!is_model_installed(id));
+            File::create(dir.join(name))
+                .unwrap()
+                .set_len(2_000_000)
+                .unwrap();
+        }
+        assert!(
+            !is_model_installed(id),
+            "zero-filled files are not usable packs"
+        );
+        std::fs::write(dir.join(TINY_LENGTHS), "[2000000,2000000,2000000]").unwrap();
+        assert!(!is_model_installed(id), "invalid file headers");
+        for (file, header) in [
+            ("model.tzf", "TZF3"),
+            ("silero_vad.onnx", "\x08\x08\x12\x06silero"),
+            ("tinylid.bin", "TLID"),
+        ] {
+            File::options()
+                .write(true)
+                .open(dir.join(file))
+                .unwrap()
+                .write_all(header.as_bytes())
+                .unwrap();
+        }
+        assert!(is_model_installed(id));
+        File::options()
+            .write(true)
+            .open(dir.join("model.tzf"))
+            .unwrap()
+            .set_len(1_999_999)
+            .unwrap();
+        assert!(!is_model_installed(id), "truncated after install");
+        remove_model(id).unwrap();
+        assert!(!dir.exists());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
     fn every_catalog_entry_is_pinned_and_dispatchable() {
-        for def in MODELS {
+        for def in all_models() {
             if let Some(sha) = def.sha256 {
                 assert_eq!(sha.len(), 64, "{}", def.id);
                 assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()), "{}", def.id);
             }
             assert!(def.size_bytes > 0, "{}", def.id);
-            if matches!(def.family, Family::Ggml | Family::Llm) {
+            if matches!(def.family, Family::TinyAsr | Family::Ggml | Family::Llm) {
                 // One file from Hugging Face, pinned to a commit and a digest.
                 let rest = def.url.strip_prefix("https://huggingface.co/").unwrap();
                 let revision = rest.split('/').nth(3).unwrap();
                 assert_eq!(rest.split('/').nth(2), Some("resolve"), "{}", def.id);
                 assert_eq!(revision.len(), 40, "{}", def.id);
-                assert!(def.url.ends_with(".gguf"), "{}", def.id);
+                assert!(
+                    def.url.ends_with(if def.family == Family::TinyAsr {
+                        ".tzf.gz"
+                    } else {
+                        ".gguf"
+                    }),
+                    "{}",
+                    def.id
+                );
                 assert!(def.sha256.is_some(), "{}", def.id);
                 assert!(placer_for(def.id).is_none(), "{}", def.id);
                 continue;

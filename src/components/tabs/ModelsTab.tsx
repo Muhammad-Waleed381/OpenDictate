@@ -40,7 +40,7 @@ export function ModelsTab() {
     ? [
         activeModel.company,
         languageSummary(activeModel),
-        activeModel.streaming ? "Types while you speak" : "Transcribes after you stop",
+        activeModel.streaming || (activeModel.engine_key === "tinyasr" && settings?.tinyasr_live) ? "Types while you speak" : "Transcribes after you stop",
       ]
     : [];
 

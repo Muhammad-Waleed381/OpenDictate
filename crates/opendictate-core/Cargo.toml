@@ -20,6 +20,7 @@ gpu-shared = ["sherpa-onnx/shared"]
 vulkan = ["transcribe-cpp/vulkan", "transcribe-cpp/dynamic-backends"]
 
 [dependencies]
+tinyasr = { path = "../../vendor/tinyasr" }
 bzip2 = "0.5"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 cpal = "0.15"

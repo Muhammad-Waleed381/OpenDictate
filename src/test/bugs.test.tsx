@@ -98,6 +98,39 @@ describe("dictionary imports", () => {
 });
 
 describe("model lifecycle regressions", () => {
+  it("finds TinyASR packs by script and keeps a newly activated pack after search", async () => {
+    const tiny = { engine_key: "tinyasr", company: "Telegram", installed: true };
+    useStore.setState({ catalog: [
+      model("tinyasr-fr-de", { ...tiny, languages: ["fr", "de"] }),
+      model("tinyasr-hi-mr-ur", { ...tiny, languages: ["hi", "hi-Deva", "mr", "ur"] }),
+    ] });
+    render(<ModelCard />);
+    const filter = screen.getByPlaceholderText("Filter models");
+    const picker = () => screen.getByRole("combobox", { name: /TinyASR language pack/ });
+    fireEvent.change(picker(), { target: { value: "tinyasr-fr-de" } });
+    fireEvent.change(filter, { target: { value: "Devanagari" } });
+    expect(picker()).toHaveValue("tinyasr-hi-mr-ur");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Use" })); });
+    fireEvent.change(filter, { target: { value: "" } });
+    expect(picker()).toHaveValue("tinyasr-hi-mr-ur");
+  });
+
+  it("groups TinyASR packs and reuses the chosen installation in live mode", async () => {
+    const packs = ["en-ru-uk", "fr-de"].map((id) => model("tinyasr-" + id, {
+      installed: true, company: "Telegram", engine_key: "tinyasr",
+    }));
+    useStore.setState({ catalog: packs });
+    render(<ModelCard />);
+    expect(screen.getAllByRole("button", { name: "Use" })).toHaveLength(1);
+    const picker = screen.getByRole("combobox", { name: /TinyASR language pack/ });
+    fireEvent.change(picker, { target: { value: "tinyasr-fr-de" } });
+    fireEvent.click(screen.getByRole("radio", { name: "While you speak" }));
+    fireEvent.click(screen.getByRole("button", { name: "Use" }));
+    await waitFor(() => expect(ipc.invoke).toHaveBeenCalledWith("set_settings", {
+      settings: { engine: "tinyasr", stt_model: "tinyasr-fr-de", tinyasr_live: true },
+    }));
+  });
+
   it("uses decimal units for catalog download sizes", () => {
     useStore.setState({ catalog: [model("default", { size_bytes: 104_337_827 })] });
     render(<ModelCard />);

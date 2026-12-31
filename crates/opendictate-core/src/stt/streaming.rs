@@ -15,21 +15,23 @@ use crate::error::{CoreError, Result};
 /// Parakeet 560ms this cuts the wait after stopping by about 30%.
 const FINISH_FLUSH_SAMPLES: usize = SAMPLE_RATE as usize * 7 / 10;
 
-/// Streaming (online) recognizer backed by sherpa-onnx `OnlineRecognizer`
+/// Streaming recognizer backed by TinyASR or sherpa-onnx `OnlineRecognizer`
 /// (NeMo/parakeet unified transducer and FastConformer CTC models).
 ///
 /// The sherpa-onnx crate declares `OnlineRecognizer`/`OnlineStream` as
 /// `Send + Sync`; access to a session is serialized through a mutex in the
 /// app.
 pub struct StreamingRecognizer {
-    recognizer: OnlineRecognizer,
+    recognizer: Option<OnlineRecognizer>,
+    tiny: Option<std::sync::Arc<super::tiny::Tiny>>,
     hotword_tokenizer: Option<super::hotwords::HotwordTokenizer>,
     /// Provider the recognizer actually came up on (after fallback).
     pub provider: &'static str,
 }
 
 pub struct StreamingSession {
-    stream: OnlineStream,
+    stream: Option<OnlineStream>,
+    tiny: Option<super::tiny::Live>,
     finished: std::sync::atomic::AtomicBool,
     hotwords: Option<String>,
     /// Language forced on a multilingual model (Nemotron 3.5); `None` detects.
@@ -51,6 +53,16 @@ impl StreamingRecognizer {
         model_type: Option<&str>,
         requested: Provider,
     ) -> Result<Self> {
+        if model_type == Some("tinyasr") {
+            return Ok(Self {
+                recognizer: None,
+                tiny: Some(std::sync::Arc::new(super::tiny::Tiny::load(
+                    model_dir, None,
+                )?)),
+                hotword_tokenizer: None,
+                provider: "cpu",
+            });
+        }
         let requested = requested.for_onnx();
         match Self::build(model_dir, model_type, requested) {
             Ok(r) => Ok(r),
@@ -69,7 +81,7 @@ impl StreamingRecognizer {
     /// to let sherpa auto-detect (required for non-NeMo engines like
     /// zipformer, where a wrong hint aborts feature setup).
     pub fn new_for(model_dir: &Path, model_type: Option<&str>) -> Result<Self> {
-        Self::build(model_dir, model_type, Provider::Cpu)
+        Self::new_with_provider(model_dir, model_type, Provider::Cpu)
     }
 
     /// The small live-caption model. It needs little CPU and runs next to the
@@ -237,7 +249,8 @@ impl StreamingRecognizer {
         );
 
         Ok(Self {
-            recognizer,
+            recognizer: Some(recognizer),
+            tiny: None,
             hotword_tokenizer,
             provider: provider.as_str(),
         })
@@ -263,16 +276,26 @@ impl StreamingRecognizer {
             .hotword_tokenizer
             .as_ref()
             .and_then(|tokenizer| hotwords.and_then(|words| tokenizer.prepare(words)));
-        let stream = match native_hotwords.as_deref() {
-            Some(words) => self.recognizer.create_stream_with_hotwords(words),
-            None => self.recognizer.create_stream(),
-        };
-        if let Some(language) = language {
-            // Kept across `Reset`: sherpa stores options on the stream.
-            stream.set_option("language", language);
-        }
+        let stream = self.recognizer.as_ref().map(|recognizer| {
+            let stream = match native_hotwords.as_deref() {
+                Some(words) => recognizer.create_stream_with_hotwords(words),
+                None => recognizer.create_stream(),
+            };
+            if let Some(language) = language {
+                stream.set_option("language", language);
+            }
+            stream
+        });
+        let tiny = self.tiny.as_ref().map(|engine| {
+            super::tiny::Live::new(
+                engine.clone(),
+                language.map(str::to_owned),
+                hotwords.map(str::to_owned),
+            )
+        });
         StreamingSession {
             stream,
+            tiny,
             finished: std::sync::atomic::AtomicBool::new(false),
             hotwords: hotwords.map(str::to_string),
             language: language.map(str::to_string),
@@ -280,43 +303,68 @@ impl StreamingRecognizer {
         }
     }
 
-    /// Feeds a chunk of waveform samples into the session. Does NOT decode:
+    /// TinyASR decodes during the feed. For sherpa, feed without decoding:
     /// engines differ in how many feature frames a decode consumes
     /// (zipformer wants 39, NeMo accepts fewer), so decoding here would
     /// underflow the buffer on small feeds. Callers gate decoding through
     /// [`Self::is_ready`] / [`Self::drain`]. The capture-buffer watermark is
     /// owned by the caller.
     pub fn accept(&self, session: &StreamingSession, samples: &[f32]) {
-        if !samples.is_empty() {
-            session.stream.accept_waveform(16000, samples);
+        if !samples.is_empty() && !session.finished.load(std::sync::atomic::Ordering::SeqCst) {
+            if let Some(tiny) = &session.tiny {
+                tiny.feed(Some(samples.to_vec()));
+            } else if let Some(stream) = &session.stream {
+                stream.accept_waveform(16000, samples);
+            }
         }
     }
 
     pub fn decode(&self, session: &StreamingSession) {
-        self.recognizer.decode(&session.stream);
+        if let (Some(r), Some(s)) = (&self.recognizer, &session.stream) {
+            r.decode(s);
+        }
     }
 
     pub fn is_ready(&self, session: &StreamingSession) -> bool {
-        self.recognizer.is_ready(&session.stream)
+        self.recognizer
+            .as_ref()
+            .zip(session.stream.as_ref())
+            .is_some_and(|(r, s)| r.is_ready(s))
     }
 
     pub fn is_endpoint(&self, session: &StreamingSession) -> bool {
-        self.recognizer.is_endpoint(&session.stream)
+        if let Some(tiny) = &session.tiny {
+            return tiny.is_endpoint();
+        }
+        self.recognizer
+            .as_ref()
+            .zip(session.stream.as_ref())
+            .is_some_and(|(r, s)| r.is_endpoint(s))
     }
 
     pub fn result(&self, session: &StreamingSession) -> String {
-        self.recognizer
-            .get_result(&session.stream)
+        self.checked_result(session).unwrap_or_default()
+    }
+
+    pub fn checked_result(&self, session: &StreamingSession) -> Result<String> {
+        if let Some(tiny) = &session.tiny {
+            return tiny.result();
+        }
+        Ok(self
+            .recognizer
+            .as_ref()
+            .zip(session.stream.as_ref())
+            .and_then(|(r, s)| r.get_result(s))
             .map(|r| r.text.trim().to_string())
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     /// Decodes every buffered frame so `result` reflects all accepted audio.
     /// Call before reading the final hypothesis (the online decoder lags
     /// behind acceptance by design).
     pub fn drain(&self, session: &StreamingSession) {
-        while self.recognizer.is_ready(&session.stream) {
-            self.recognizer.decode(&session.stream);
+        while self.is_ready(session) {
+            self.decode(session);
         }
     }
 
@@ -329,10 +377,15 @@ impl StreamingRecognizer {
         {
             return;
         }
-        session
-            .stream
-            .accept_waveform(SAMPLE_RATE as i32, &vec![0.0; FINISH_FLUSH_SAMPLES]);
-        session.stream.input_finished();
+        if let Some(tiny) = &session.tiny {
+            tiny.feed(None);
+            return;
+        }
+        let Some(stream) = &session.stream else {
+            return;
+        };
+        stream.accept_waveform(SAMPLE_RATE as i32, &vec![0.0; FINISH_FLUSH_SAMPLES]);
+        stream.input_finished();
         self.drain(session);
     }
 
@@ -408,13 +461,15 @@ impl StreamingRecognizer {
     /// utterance clock. The capture watermark is owned by the caller and is
     /// NOT reset here.
     pub fn reset(&self, session: &mut StreamingSession) {
-        if session.finished.load(std::sync::atomic::Ordering::SeqCst) {
+        if session.tiny.is_some() || session.finished.load(std::sync::atomic::Ordering::SeqCst) {
             *session = self.create_session_with_language(
                 session.hotwords.as_deref(),
                 session.language.as_deref(),
             );
         } else {
-            self.recognizer.reset(&session.stream);
+            if let (Some(r), Some(s)) = (&self.recognizer, &session.stream) {
+                r.reset(s);
+            }
             session.started_at = std::time::Instant::now();
         }
     }

@@ -19,6 +19,7 @@ pub struct SettingsPatch {
     pub input_target: Option<String>,
     pub heatmap_color: Option<String>,
     pub vad_sensitivity: Option<f32>,
+    pub tinyasr_live: Option<bool>,
     pub continuous: Option<bool>,
     pub hold_to_talk: Option<bool>,
     pub autostart: Option<bool>,
@@ -75,6 +76,8 @@ pub struct Settings {
     pub heatmap_color: String,
     #[serde(default = "default_vad_sensitivity")]
     pub vad_sensitivity: f32,
+    #[serde(default)]
+    pub tinyasr_live: bool,
     #[serde(default)]
     pub continuous: bool,
     #[serde(default)]
@@ -250,6 +253,7 @@ impl Default for Settings {
             input_target: default_input_target(),
             heatmap_color: default_heatmap_color(),
             vad_sensitivity: default_vad_sensitivity(),
+            tinyasr_live: false,
             continuous: false,
             hold_to_talk: false,
             autostart: false,

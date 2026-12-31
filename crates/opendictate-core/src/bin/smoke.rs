@@ -9,7 +9,7 @@ use opendictate_core::stt::streaming::StreamingRecognizer;
 /// `smoke file <model-dir> <kind> <wav> [language] [hotwords]` transcribes a
 /// 16 kHz wav with any engine kind, without a microphone. `<kind>` is
 /// whisper, nemo-ctc, transducer, omnilingual, cohere, canary, qwen3,
-/// moonshine, sense-voice, ggml (a GGUF for transcribe.cpp), or streaming
+/// moonshine, sense-voice, tinyasr, tinyasr-live, ggml (a GGUF for transcribe.cpp), or streaming
 /// (online NeMo transducer/CTC). `OPENDICTATE_GPU` takes a GPU setting
 /// (off, auto, cuda, vulkan) for the offline engines; the default is off.
 fn transcribe_file(args: &[String]) -> Result<(), String> {
@@ -25,10 +25,17 @@ fn transcribe_file(args: &[String]) -> Result<(), String> {
     let audio = wave.samples();
     let seconds = audio.len() as f32 / 16_000.0;
     let dir = std::path::Path::new(dir);
-    if kind == "streaming" {
+    if kind == "streaming" || kind == "tinyasr-live" {
         let started = std::time::Instant::now();
-        let recognizer = StreamingRecognizer::new_for(dir, Some("nemo_transducer"))
-            .map_err(|e| e.to_string())?;
+        let recognizer = StreamingRecognizer::new_for(
+            dir,
+            Some(if kind == "tinyasr-live" {
+                "tinyasr"
+            } else {
+                "nemo_transducer"
+            }),
+        )
+        .map_err(|e| e.to_string())?;
         println!("loaded in {:?}", started.elapsed());
         let mut session =
             recognizer.create_session_with_language(hotwords.as_deref(), language.as_deref());
@@ -68,6 +75,7 @@ fn transcribe_file(args: &[String]) -> Result<(), String> {
         "qwen3" => ModelKind::Qwen3Asr,
         "moonshine" => ModelKind::Moonshine,
         "sense-voice" => ModelKind::SenseVoice,
+        "tinyasr" => ModelKind::TinyAsr,
         "ggml" => ModelKind::Ggml,
         other => return Err(format!("unknown kind '{other}'")),
     };
