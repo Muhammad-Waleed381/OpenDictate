@@ -3292,9 +3292,9 @@ mod session_regressions {
     }
 
     #[test]
-    fn tiny_live_preference_is_scoped_to_dual_mode_packs() {
+    fn tiny_live_preference_is_scoped_to_tinyasr() {
         let state = test_state();
-        let id = "tinyasr-hi-mr-ur";
+        let id = "tinyasr-en-ru-uk";
         assert!(!uses_live_model(&state, id));
         state.settings.lock().unwrap().tinyasr_live = true;
         assert!(uses_live_model(&state, id));

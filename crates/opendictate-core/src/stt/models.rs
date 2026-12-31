@@ -4062,21 +4062,19 @@ mod tests {
     }
 
     #[test]
-    fn tiny_packs_share_modes_and_require_complete_installs() {
-        assert_eq!(TINY_MODELS.len(), 38);
-        let mut ids = HashSet::new();
-        for def in TINY_MODELS {
-            assert!(ids.insert(def.id));
-            assert_eq!(engine_kind(def.id), ModelKind::TinyAsr);
-            assert_eq!(download_size(def), def.size_bytes + 5_814_857);
-            assert_eq!(effective_language(def.id, "auto"), "auto");
-            assert_eq!(streaming_language(def.id, "auto"), None);
-            for &lang in def.languages.codes {
-                assert_eq!(effective_language(def.id, lang), lang);
-                assert_eq!(streaming_language(def.id, lang).as_deref(), Some(lang));
-            }
+    fn tiny_model_shares_modes_and_requires_complete_installs() {
+        assert_eq!(TINY_MODELS.len(), 1);
+        let def = &TINY_MODELS[0];
+        assert_eq!(def.id, "tinyasr-en-ru-uk");
+        assert_eq!(engine_kind(def.id), ModelKind::TinyAsr);
+        assert_eq!(download_size(def), def.size_bytes + 5_814_857);
+        assert_eq!(effective_language(def.id, "auto"), "auto");
+        assert_eq!(streaming_language(def.id, "auto"), None);
+        for &lang in def.languages.codes {
+            assert_eq!(effective_language(def.id, lang), lang);
+            assert_eq!(streaming_language(def.id, lang).as_deref(), Some(lang));
         }
-        let id = "tinyasr-hi-mr-ur";
+        let id = def.id;
         assert_eq!(effective_language(id, "fr"), "auto");
         assert_eq!(streaming_language(id, "fr"), None);
         let tmp = fixture("tinyasr");
