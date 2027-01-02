@@ -1,0 +1,80 @@
+name: Refresh website
+
+on:
+  # The Release workflow publishes with GITHUB_TOKEN, which does not
+  # trigger a second workflow via the release event.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-release
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: >-
+      github.repository == 'Muhammad-Waleed381/OpenDictate' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'release' && !github.event.release.prerelease) ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      # Do not check out or execute anything from the triggering run.
+      - name: Read the latest stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_TAG: ${{ github.event.workflow_run.head_branch || github.event.release.tag_name }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            gh api "repos/$GITHUB_REPOSITORY/releases/latest" > release.json
+            tag=$(jq -er '.tag_name' release.json)
+            if [[ -z "$EXPECTED_TAG" || "$tag" == "$EXPECTED_TAG" ]]; then
+              echo "Checking $tag on opendictate.dev"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::GitHub's latest stable release does not match the published tag."
+          exit 1
+
+      - name: Refresh and verify production
+        env:
+          WEBSITE_RELEASE_TOKEN: ${{ secrets.WEBSITE_RELEASE_TOKEN }}
+        run: |
+          site=https://opendictate.dev
+          tag=$(jq -r '.tag_name' release.json)
+          jq -r '.assets[].browser_download_url | select(test("[.](AppImage|deb|rpm|dmg|exe|msi)$"))' release.json > installers
+          test -s installers
+          for delay in 3 10 20 40 60; do
+            status=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' \
+              -X POST -H "Authorization: Bearer $WEBSITE_RELEASE_TOKEN" "$site/api/releases/refresh") || status=000
+            if [[ "$status" == 401 ]]; then
+              echo "::error::Check WEBSITE_RELEASE_TOKEN and the website's token digest."
+              exit 1
+            fi
+            sleep "$delay"
+            if [[ "$status" == 204 ]] &&
+              curl -fsS --max-time 20 "$site/" -o home.html &&
+              curl -fsS --max-time 20 "$site/changelog" -o changelog.html &&
+              grep -Fq "id=\"${tag//./-}\"" changelog.html &&
+              grep -Fq "\"softwareVersion\":\"${tag#v}\"" home.html; then
+              missing=0
+              while IFS= read -r url; do
+                grep -Fq "href=\"$url\"" home.html || missing=1
+              done < installers
+              if [[ "$missing" == 0 ]]; then
+                echo "Verified $tag, the changelog and $(wc -l < installers) installer links."
+                exit 0
+              fi
+            fi
+          done
+          echo "::error::The website did not pick up the latest stable release."
+          exit 1
